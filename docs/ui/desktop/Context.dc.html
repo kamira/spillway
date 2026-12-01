@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>Spillway Context 視窗</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#2450D8}a:hover{color:#1A3BA6}
+</style>
+</helmet>
+<div style="width: 960px; height: 640px; display: flex; flex-direction: column; background: #F5F6F8; border: 1px solid #B8BEC9; box-sizing: border-box; overflow: hidden; font-family: 'Segoe UI Variable', 'Segoe UI', 'Noto Sans TC', 'Microsoft JhengHei', system-ui, sans-serif; font-size: 13px; color: #15171C; line-height: 1.45">
+  <div style="height: 36px; display: flex; align-items: center; justify-content: space-between; background: #FFFFFF; border-bottom: 1px solid #E2E5EA; padding-left: 12px; flex-shrink: 0">
+    <div style="font-size: 12px; color: #3F4550">Context — 09:41:07 · coding → codex-cli</div>
+    <div style="display: flex">
+      <button aria-label="最小化" style="width: 46px; height: 36px; border: 0; background: transparent"><svg width="10" height="10" viewBox="0 0 10 10" stroke="#3F4550" aria-hidden="true"><path d="M0 5h10"/></svg></button>
+      <button aria-label="最大化" style="width: 46px; height: 36px; border: 0; background: transparent"><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="#3F4550" aria-hidden="true"><rect x="0.5" y="0.5" width="9" height="9"/></svg></button>
+      <a href="Ledger.dc.html" aria-label="關閉，回到帳本" style="width: 46px; height: 36px; display: flex; align-items: center; justify-content: center"><svg width="10" height="10" viewBox="0 0 10 10" stroke="#3F4550" aria-hidden="true"><path d="M0 0l10 10M10 0L0 10"/></svg></a>
+    </div>
+  </div>
+  <div style="display: flex; align-items: center; gap: 16px; padding: 10px 16px; background: #FFFFFF; border-bottom: 1px solid #E2E5EA; flex-wrap: wrap">
+    <span><span style="color: #5B616E">Route</span> coding</span>
+    <span><span style="color: #5B616E">成員</span> codex-cli（slot 1）</span>
+    <span><span style="color: #5B616E">Token</span> 3,120 / 842</span>
+    <span><span style="color: #5B616E">耗時</span> 18.2 s</span>
+    <span style="font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: #E5F3EC; color: #1A6B43">成功</span>
+    <span style="margin-left: auto; display: flex; gap: 6px; align-items: center">
+      <label style="display: flex; align-items: center; gap: 6px; margin-right: 6px"><input type="checkbox" checked style="width: 16px; height: 16px">自動換行</label>
+      <button aria-label="上一筆" style="min-height: 28px; padding: 0 10px; border-radius: 6px; border: 1px solid #CDD2DA; background: #FFFFFF; font: inherit; cursor: pointer">‹ 上一筆</button>
+      <button aria-label="下一筆" style="min-height: 28px; padding: 0 10px; border-radius: 6px; border: 1px solid #CDD2DA; background: #FFFFFF; font: inherit; cursor: pointer">下一筆 ›</button>
+    </span>
+  </div>
+  <div style="flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 12px 16px">
+    <section style="display: flex; flex-direction: column; gap: 6px; min-height: 0">
+      <div style="display: flex; justify-content: space-between; align-items: center"><h2 style="margin: 0; font-size: 13px; font-weight: 600">請求</h2><button style="min-height: 26px; padding: 0 10px; border-radius: 6px; border: 1px solid #CDD2DA; background: #FFFFFF; font: inherit; font-size: 12px; cursor: pointer">複製</button></div>
+      <div style="flex: 1; background: #FFFFFF; border: 1px solid #E2E5EA; border-radius: 6px; padding: 12px; font-family: Consolas, ui-monospace, monospace; font-size: 12px; color: #3F4550; white-space: pre-wrap">[請求內容，純文字顯示，不執行任何標記]</div>
+    </section>
+    <section style="display: flex; flex-direction: column; gap: 6px; min-height: 0">
+      <div style="display: flex; justify-content: space-between; align-items: center"><h2 style="margin: 0; font-size: 13px; font-weight: 600">回應</h2><button style="min-height: 26px; padding: 0 10px; border-radius: 6px; border: 1px solid #CDD2DA; background: #FFFFFF; font: inherit; font-size: 12px; cursor: pointer">複製</button></div>
+      <div style="flex: 1; background: #FFFFFF; border: 1px solid #E2E5EA; border-radius: 6px; padding: 12px; font-family: Consolas, ui-monospace, monospace; font-size: 12px; color: #3F4550; white-space: pre-wrap">[回應內容]</div>
+    </section>
+  </div>
+  <div style="height: 26px; background: #FFFFFF; border-top: 1px solid #E2E5EA; display: flex; align-items: center; gap: 20px; padding: 0 16px; font-size: 12px; color: #5B616E; flex-shrink: 0">
+    <span>保存至 12/08</span>
+    <a href="Logs.dc.html">相關日誌 3 筆</a>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":960,"height":640}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>

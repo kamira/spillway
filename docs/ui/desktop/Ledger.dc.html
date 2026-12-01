@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>Spillway 帳本</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#2450D8}a:hover{color:#1A3BA6}
+</style>
+</helmet>
+<div style="width: 1280px; height: 800px; display: flex; flex-direction: column; background: #F5F6F8; border: 1px solid #B8BEC9; box-sizing: border-box; overflow: hidden; font-family: 'Segoe UI Variable', 'Segoe UI', 'Noto Sans TC', 'Microsoft JhengHei', system-ui, sans-serif; font-size: 13px; color: #15171C; line-height: 1.45">
+  <div style="height: 36px; display: flex; align-items: center; justify-content: space-between; background: #FFFFFF; border-bottom: 1px solid #E2E5EA; padding-left: 12px; flex-shrink: 0">
+    <div style="font-size: 12px; color: #3F4550">Spillway 溢流閘 — 帳本</div>
+    <div style="display: flex">
+      <button aria-label="最小化" style="width: 46px; height: 36px; border: 0; background: transparent"><svg width="10" height="10" viewBox="0 0 10 10" stroke="#3F4550" aria-hidden="true"><path d="M0 5h10"/></svg></button>
+      <button aria-label="最大化" style="width: 46px; height: 36px; border: 0; background: transparent"><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="#3F4550" aria-hidden="true"><rect x="0.5" y="0.5" width="9" height="9"/></svg></button>
+      <button aria-label="關閉（縮到系統匣）" style="width: 46px; height: 36px; border: 0; background: transparent"><svg width="10" height="10" viewBox="0 0 10 10" stroke="#3F4550" aria-hidden="true"><path d="M0 0l10 10M10 0L0 10"/></svg></button>
+    </div>
+  </div>
+  <div style="flex: 1; display: flex; min-height: 0">
+    <nav aria-label="主選單" style="width: 200px; background: #15171C; padding: 14px 10px; display: flex; flex-direction: column; gap: 2px; box-sizing: border-box; flex-shrink: 0">
+      <a href="Main.dc.html" style="display: flex; align-items: center; min-height: 38px; padding: 0 12px; border-radius: 6px; text-decoration: none; color: #C9CDD6">總覽</a>
+      <a href="Members.dc.html" style="display: flex; align-items: center; min-height: 38px; padding: 0 12px; border-radius: 6px; text-decoration: none; color: #C9CDD6">成員</a>
+      <a href="Routes.dc.html" style="display: flex; align-items: center; min-height: 38px; padding: 0 12px; border-radius: 6px; text-decoration: none; color: #C9CDD6">Route 與群組</a>
+      <a href="Mcp.dc.html" style="display: flex; align-items: center; min-height: 38px; padding: 0 12px; border-radius: 6px; text-decoration: none; color: #C9CDD6">MCP 設定</a>
+      <a href="Ledger.dc.html" style="display: flex; align-items: center; min-height: 38px; padding: 0 12px; border-radius: 6px; text-decoration: none; background: #2450D8; color: #FFFFFF">帳本</a>
+      <a href="Logs.dc.html" style="display: flex; align-items: center; min-height: 38px; padding: 0 12px; border-radius: 6px; text-decoration: none; color: #C9CDD6">日誌</a>
+      <a href="Settings.dc.html" style="display: flex; align-items: center; min-height: 38px; padding: 0 12px; border-radius: 6px; text-decoration: none; color: #C9CDD6">設定</a>
+    </nav>
+    <main style="flex: 1; min-width: 0; padding: 20px 24px; display: flex; flex-direction: column; gap: 12px; overflow: hidden">
+      <div style="display: flex; align-items: flex-end; justify-content: space-between">
+        <h1 style="margin: 0; font-size: 20px; font-weight: 600">帳本</h1>
+        <button style="min-height: 34px; padding: 0 14px; border-radius: 6px; border: 1px solid #CDD2DA; background: #FFFFFF; font: inherit; font-weight: 600; cursor: pointer">匯出 CSV…</button>
+      </div>
+      <div style="display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap">
+        <label style="display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #5B616E">期間<select style="min-height: 30px; border: 1px solid #CDD2DA; border-radius: 6px; font: inherit; font-size: 13px; color: #15171C; padding: 0 8px"><option>近 24 小時</option></select></label>
+        <label style="display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #5B616E">Route<select style="min-height: 30px; border: 1px solid #CDD2DA; border-radius: 6px; font: inherit; font-size: 13px; color: #15171C; padding: 0 8px"><option>全部</option></select></label>
+        <label style="display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #5B616E">成員<select style="min-height: 30px; border: 1px solid #CDD2DA; border-radius: 6px; font: inherit; font-size: 13px; color: #15171C; padding: 0 8px"><option>全部</option></select></label>
+        <label style="display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #5B616E">結果<select style="min-height: 30px; border: 1px solid #CDD2DA; border-radius: 6px; font: inherit; font-size: 13px; color: #15171C; padding: 0 8px"><option>全部</option></select></label>
+      </div>
+      <section style="background: #FFFFFF; border: 1px solid #E2E5EA; border-radius: 8px; overflow: hidden">
+        <table style="width: 100%; border-collapse: collapse">
+          <thead>
+            <tr style="text-align: left; font-size: 12px; color: #5B616E; background: #F5F6F8">
+              <th style="padding: 7px 14px; font-weight: 600">時間</th>
+              <th style="padding: 7px 10px; font-weight: 600">Route</th>
+              <th style="padding: 7px 10px; font-weight: 600">成員</th>
+              <th style="padding: 7px 10px; font-weight: 600">Slot</th>
+              <th style="padding: 7px 10px; font-weight: 600">Token 入／出</th>
+              <th style="padding: 7px 10px; font-weight: 600">花費</th>
+              <th style="padding: 7px 10px; font-weight: 600">耗時</th>
+              <th style="padding: 7px 14px; font-weight: 600">結果</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr style="background: #E8EEFC">
+              <td style="padding: 7px 14px; font-family: Consolas, ui-monospace, monospace; font-size: 12px">09:41:07</td><td style="padding: 7px 10px">coding</td><td style="padding: 7px 10px">codex-cli</td><td style="padding: 7px 10px">1</td><td style="padding: 7px 10px">3,120 / 842</td><td style="padding: 7px 10px">—</td><td style="padding: 7px 10px">18.2 s</td><td style="padding: 7px 14px; color: #1A6B43">成功</td>
+            </tr>
+            <tr>
+              <td style="padding: 7px 14px; font-family: Consolas, ui-monospace, monospace; font-size: 12px; border-top: 1px solid #EEF0F3">09:41:06</td><td style="padding: 7px 10px; border-top: 1px solid #EEF0F3">coding</td><td style="padding: 7px 10px; border-top: 1px solid #EEF0F3">claude-cli</td><td style="padding: 7px 10px; border-top: 1px solid #EEF0F3">1</td><td style="padding: 7px 10px; border-top: 1px solid #EEF0F3">—</td><td style="padding: 7px 10px; border-top: 1px solid #EEF0F3">—</td><td style="padding: 7px 10px; border-top: 1px solid #EEF0F3">—</td><td style="padding: 7px 14px; border-top: 1px solid #EEF0F3; color: #9A4508">略過（冷卻）</td>
+            </tr>
+            <tr>
+              <td style="padding: 7px 14px; font-family: Consolas, ui-monospace, monospace; font-size: 12px; border-top: 1px solid #EEF0F3">09:38:52</td><td style="padding: 7px 10px; border-top: 1px solid #EEF0F3">chat</td><td style="padding: 7px 10px; border-top: 1px solid #EEF0F3">anthropic-api</td><td style="padding: 7px 10px; border-top: 1px solid #EEF0F3">2</td><td style="padding: 7px 10px; border-top: 1px solid #EEF0F3">1,204 / 310</td><td style="padding: 7px 10px; border-top: 1px solid #EEF0F3">$0.0083</td><td style="padding: 7px 10px; border-top: 1px solid #EEF0F3">2.1 s</td><td style="padding: 7px 14px; border-top: 1px solid #EEF0F3; color: #1A6B43">成功</td>
+            </tr>
+            <tr>
+              <td style="padding: 7px 14px; font-family: Consolas, ui-monospace, monospace; font-size: 12px; border-top: 1px solid #EEF0F3">09:12:30</td><td style="padding: 7px 10px; border-top: 1px solid #EEF0F3">cheap</td><td style="padding: 7px 10px; border-top: 1px solid #EEF0F3">local/qwen</td><td style="padding: 7px 10px; border-top: 1px solid #EEF0F3">3</td><td style="padding: 7px 10px; border-top: 1px solid #EEF0F3">640 / 122</td><td style="padding: 7px 10px; border-top: 1px solid #EEF0F3">$0.00</td><td style="padding: 7px 10px; border-top: 1px solid #EEF0F3">4.7 s</td><td style="padding: 7px 14px; border-top: 1px solid #EEF0F3; color: #1A6B43">成功</td>
+            </tr>
+          </tbody>
+        </table>
+        <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 14px; border-top: 1px solid #E2E5EA; font-size: 12px; color: #5B616E">
+          <span>第 1–50 筆，共 214 筆</span>
+          <span style="display: flex; gap: 6px"><button style="min-height: 26px; padding: 0 10px; border-radius: 6px; border: 1px solid #CDD2DA; background: #FFFFFF; font: inherit">上一頁</button><button style="min-height: 26px; padding: 0 10px; border-radius: 6px; border: 1px solid #CDD2DA; background: #FFFFFF; font: inherit">下一頁</button></span>
+        </div>
+      </section>
+      <section style="flex: 1; min-height: 0; background: #FFFFFF; border: 1px solid #E2E5EA; border-radius: 8px; display: flex; flex-direction: column">
+        <div style="padding: 8px 14px; border-bottom: 1px solid #E2E5EA; display: flex; gap: 16px; align-items: center">
+          <h2 style="margin: 0; font-size: 14px; font-weight: 600">09:41:07 的 context</h2>
+          <span style="font-size: 12px; color: #5B616E">保存至 12/08 · 純文字顯示</span>
+          <a href="Logs.dc.html" style="font-size: 12px">相關日誌 3 筆</a>
+          <span style="margin-left: auto; display: flex; gap: 6px">
+            <button style="min-height: 28px; padding: 0 10px; border-radius: 6px; border: 1px solid #CDD2DA; background: #FFFFFF; font: inherit; font-size: 12px; cursor: pointer">複製請求</button>
+            <button style="min-height: 28px; padding: 0 10px; border-radius: 6px; border: 1px solid #CDD2DA; background: #FFFFFF; font: inherit; font-size: 12px; cursor: pointer">複製回應</button>
+            <a href="Context.dc.html" style="display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 10px; border-radius: 6px; border: 1px solid #2450D8; color: #2450D8; font-size: 12px; font-weight: 600; text-decoration: none"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M7 1h4v4M11 1L6 6M9 7v4H1V3h4"/></svg>在新視窗開啟</a>
+          </span>
+        </div>
+        <div style="flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 12px">
+          <div style="display: flex; flex-direction: column; gap: 4px"><span style="font-size: 12px; font-weight: 600; color: #5B616E">請求</span><div style="flex: 1; background: #F5F6F8; border-radius: 6px; padding: 10px; font-family: Consolas, ui-monospace, monospace; font-size: 12px; color: #3F4550; white-space: pre-wrap">[請求內容，依 context 設定保存]</div></div>
+          <div style="display: flex; flex-direction: column; gap: 4px"><span style="font-size: 12px; font-weight: 600; color: #5B616E">回應</span><div style="flex: 1; background: #F5F6F8; border-radius: 6px; padding: 10px; font-family: Consolas, ui-monospace, monospace; font-size: 12px; color: #3F4550; white-space: pre-wrap">[回應內容]</div></div>
+        </div>
+      </section>
+    </main>
+  </div>
+  <div style="height: 26px; background: #FFFFFF; border-top: 1px solid #E2E5EA; display: flex; align-items: center; gap: 20px; padding: 0 12px; font-size: 12px; color: #5B616E; flex-shrink: 0">
+    <span style="display: flex; align-items: center; gap: 6px"><svg width="8" height="8" aria-hidden="true"><circle cx="4" cy="4" r="4" fill="#1A8F55"/></svg>閘道執行中 127.0.0.1:8787</span>
+    <span>MCP 連線 2</span>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>
