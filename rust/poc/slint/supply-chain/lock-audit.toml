@@ -1,8 +1,8 @@
 # 相依稽核檔(CHG-20261201-02 T2;CHG-20261108-01 AM-16)。由 scripts/gen_lock_audit.py 產生,勿手改。
 # 來源:crates.io sparse index 中繼資料;未下載 crate、未執行建置。
 # build_script_hint / proc_macro_hint 為推定;擁有者 cargo fetch 後以 --meta 重產,改為確切的 build_script / proc_macro。
-# exact_targets = true 時,確切欄只涵蓋 cargo metadata 解析結果內的套件(例如 --filter-platform x86_64-pc-windows-msvc);其他平台的套件仍是推定欄。
-audited_at = "2026-12-01T07:16:18Z"
+# exact_targets = true 時,確切欄只涵蓋 cargo tree 列出、該目標平台實際會編譯的套件;其他套件仍是推定欄。
+audited_at = "2026-12-01T07:26:19Z"
 lock = "Cargo.lock"
 exact_targets = true
 [[package]]
@@ -129,8 +129,8 @@ checksum = "c982642fa9e8606056828ee9a8505737230110bb1099153c79efe865c59d12ba"
 published_at = "2026-08-03T11:44:11Z"
 yanked = false
 rust_version = "1.60.0"
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "allocator-api2"
@@ -244,8 +244,8 @@ checksum = "0bb44936d800fea8f016d7f2311c6a4f97aebd5dc86f09906139ec848cf3a46f"
 published_at = "2024-04-01T19:48:47Z"
 yanked = false
 rust_version = "1.69.0"
-build_script = true
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "async-broadcast"
@@ -434,8 +434,8 @@ checksum = "36eaf5d7b090263e8150820482d5d93cd964a81e4019913c972f4edcc6edb740"
 published_at = "2025-03-10T18:28:08Z"
 yanked = false
 rust_version = "1.85.0"
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "bindgen"
@@ -444,8 +444,8 @@ checksum = "787ef8ef523575546b106a58213d6e6b06198a05c2f757258c68a74273670cfa"
 published_at = "2026-09-08T10:00:58Z"
 yanked = false
 rust_version = "1.71.0"
-build_script = true
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = true
 
 [[package]]
 name = "bit-set"
@@ -454,8 +454,8 @@ checksum = "09ec2f926cc3060f09db9ebc5b52823d85268d24bb917e472c0c4bea35780a7d"
 published_at = "2026-03-29T13:55:52Z"
 yanked = false
 rust_version = "1.82"
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "bit-vec"
@@ -464,8 +464,8 @@ checksum = "b71798fca2c1fe1086445a7258a4bc81e6e49dcd24c8d0dd9a1e57395b603f51"
 published_at = "2026-03-12T11:58:25Z"
 yanked = false
 rust_version = "1.82"
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "bitflags"
@@ -523,8 +523,8 @@ checksum = "553c5d846a6ba5150c65e3b1b8ec073bcf1abc20f9b7220de384a4443ea4e20a"
 published_at = "2026-08-26T20:58:11Z"
 yanked = false
 rust_version = "1.77.0"
-build_script = true
-proc_macro = false
+build_script_hint = "build-dependencies"
+proc_macro_hint = false
 
 [[package]]
 name = "bumpalo"
@@ -581,8 +581,8 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 published_at = "2026-11-17T20:58:59Z"
 yanked = false
 rust_version = "1.57"
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "cairo-rs"
@@ -651,8 +651,8 @@ checksum = "02f0e023adb368345ce0ca6cdfc0f24a06554468d0e8503e14a0841de79bfa69"
 published_at = "2026-11-20T11:48:48Z"
 yanked = false
 rust_version = "1.65.0"
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "cexpr"
@@ -660,8 +660,8 @@ version = "0.6.0"
 checksum = "6fac387a98bb7c37292057cffc56d62ecb629900026402633ae9160df93a8766"
 published_at = "2021-10-11T09:31:52Z"
 yanked = false
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "cfg-expr"
@@ -717,8 +717,8 @@ version = "1.9.1"
 checksum = "157a8ba7b480713b56f4c09fd13fc3e0a22a5dfab8097ba61cbc5feef950788a"
 published_at = "2026-07-29T12:50:24Z"
 yanked = false
-build_script = true
-proc_macro = false
+build_script_hint = "links=clang, build-dependencies"
+proc_macro_hint = false
 
 [[package]]
 name = "clipboard-win"
@@ -745,8 +745,8 @@ checksum = "af491d569909a7e4dee0ad7db7f5341fef5c614d5b8ec8cf765732aba3cff681"
 published_at = "2025-10-22T11:47:14Z"
 yanked = false
 rust_version = "1.67"
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "color_quant"
@@ -1042,8 +1042,8 @@ checksum = "d4b8a88685455ed29a21542a33abd9cb6510b6b129abadabdcef0f4c55bc8f61"
 published_at = "2025-10-24T09:43:31Z"
 yanked = false
 rust_version = "1.56"
-build_script = false
-proc_macro = true
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "downcast-rs"
@@ -1258,8 +1258,8 @@ checksum = "e1255e7a9f1902190d4c10a75f2f7f495d3d3ce13e9ba26e6c48683a0f4dbed7"
 published_at = "2026-11-16T21:02:27Z"
 yanked = false
 rust_version = "1.75.0"
-build_script = true
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "find-msvc-tools"
@@ -1268,8 +1268,8 @@ checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
 published_at = "2026-10-19T07:39:37Z"
 yanked = false
 rust_version = "1.65.0"
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "fixed_decimal"
@@ -1561,8 +1561,8 @@ checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
 published_at = "2026-06-17T18:01:59Z"
 yanked = false
 rust_version = "1.85"
-build_script = true
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "gif"
@@ -1640,8 +1640,8 @@ checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 published_at = "2026-07-21T14:53:49Z"
 yanked = false
 rust_version = "1.63.0"
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "glow"
@@ -1719,8 +1719,8 @@ checksum = "51255ea7cfaadb6c5f1528d43e92a82acb2b96c43365989a28b2d44ee38f8795"
 published_at = "2025-09-26T12:44:30Z"
 yanked = false
 rust_version = "1.71"
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "gtk"
@@ -1759,8 +1759,8 @@ checksum = "6ea2d84b969582b4b1864a92dc5d27cd2b77b622a8d79306834f1be5ba20d84b"
 published_at = "2025-10-14T03:59:26Z"
 yanked = false
 rust_version = "1.81"
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "harfrust"
@@ -1954,8 +1954,8 @@ checksum = "8919b3fa7b4abb002d13648b4d3ad321c133feda0317f8bdeb9fb920a9a59bae"
 published_at = "2026-11-16T09:03:20Z"
 yanked = false
 rust_version = "1.95"
-build_script = true
-proc_macro = false
+build_script_hint = "build-dependencies"
+proc_macro_hint = false
 
 [[package]]
 name = "i-slint-renderer-software"
@@ -2073,8 +2073,8 @@ checksum = "2ef046647b445acf95ce0f8083fa292467d3df649959fa9a20f3f8abfd957c5d"
 published_at = "2026-10-22T08:57:22Z"
 yanked = false
 rust_version = "1.88"
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "icu_plurals_data"
@@ -2083,8 +2083,8 @@ checksum = "d43ff7df2c1a1d41588a6ddcba354d513d4a3e10eec22c06fe56d13c12a848ea"
 published_at = "2026-10-22T08:57:16Z"
 yanked = false
 rust_version = "1.88"
-build_script = true
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "icu_properties"
@@ -2308,8 +2308,8 @@ checksum = "1c00acbd29eabad4a2392fa0e921c874934dbbf4194312ad20f04a0ed67a3cb3"
 published_at = "2026-07-06T01:43:15Z"
 yanked = false
 rust_version = "1.85"
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "js-sys"
@@ -2394,8 +2394,8 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 published_at = "2026-10-16T22:56:46Z"
 yanked = false
 rust_version = "1.65"
-build_script = true
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "libloading"
@@ -2520,8 +2520,8 @@ checksum = "4744e383959f0db86ede514b809b1c53251889093803c05267acc7d4e7030d70"
 published_at = "2026-10-12T11:59:37Z"
 yanked = false
 rust_version = "1.56"
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "lock_api"
@@ -2530,8 +2530,8 @@ checksum = "224399e74b87b5f3557511d98dff8b14089b3dadafcab6bb93eab67d3aace965"
 published_at = "2025-10-03T23:33:12Z"
 yanked = false
 rust_version = "1.71.0"
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "log"
@@ -2614,8 +2614,8 @@ version = "0.2.1"
 checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
 published_at = "2021-10-04T10:48:13Z"
 yanked = false
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "miniz_oxide"
@@ -2662,8 +2662,8 @@ checksum = "fd0dd362bf26c0ffdd143df6da66a25d287e196eff482f117771010b207ad163"
 published_at = "2026-11-12T18:38:58Z"
 yanked = false
 rust_version = "1.87"
-build_script = true
-proc_macro = false
+build_script_hint = "build-dependencies"
+proc_macro_hint = false
 
 [[package]]
 name = "naga-types"
@@ -2671,8 +2671,8 @@ version = "30.0.2"
 checksum = "14474170feb673cfb18b3565111a9869797cc1d290fb9ec969c53f5e1e231c6d"
 published_at = "2026-11-12T18:38:56Z"
 yanked = false
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "natord"
@@ -2729,8 +2729,8 @@ checksum = "d273983c5a657a70a3e8f2a01329822f3b8c8172b73826411a55751e404a0a4a"
 published_at = "2023-01-15T21:06:03Z"
 yanked = false
 rust_version = "1.48"
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "num-traits"
@@ -3067,8 +3067,8 @@ checksum = "7f59006ce1e204c30956638535b74d317bca99477b9356dfaec54c37f6f600ab"
 published_at = "2026-10-25T20:55:00Z"
 yanked = false
 rust_version = "1.90"
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "ordered-stream"
@@ -3125,8 +3125,8 @@ checksum = "93857453250e3077bd71ff98b6a65ea6621a19bb0f559a85248955ac12c45a1a"
 published_at = "2025-10-03T23:34:14Z"
 yanked = false
 rust_version = "1.71"
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "parking_lot_core"
@@ -3135,8 +3135,8 @@ checksum = "2621685985a2ebf1c516881c026032ac7deafcda1a2c9b7850dc81e3dfcb64c1"
 published_at = "2025-10-03T23:33:43Z"
 yanked = false
 rust_version = "1.71.0"
-build_script = true
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "parlance"
@@ -3322,8 +3322,8 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 published_at = "2026-08-14T08:27:51Z"
 yanked = false
 rust_version = "1.63"
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "plain"
@@ -3400,8 +3400,8 @@ checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
 published_at = "2022-10-16T23:18:13Z"
 yanked = false
 rust_version = "1.64"
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "prettyplease"
@@ -3410,8 +3410,8 @@ checksum = "2bfe0f4c752e450fc2faf62654f1c134747922825d5b04ca717b8874f41a40c0"
 published_at = "2026-07-18T20:47:50Z"
 yanked = false
 rust_version = "1.71"
-build_script = true
-proc_macro = false
+build_script_hint = "links=prettyplease03"
+proc_macro_hint = true
 
 [[package]]
 name = "proc-macro-crate"
@@ -3478,8 +3478,8 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 published_at = "2026-05-04T03:33:15Z"
 yanked = false
 rust_version = "1.60"
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "pulldown-cmark"
@@ -3546,8 +3546,8 @@ version = "0.1.5"
 checksum = "ca45419789ae5a7899559e9512e58ca889e41f04f1f2445e9f4b290ceccd1d08"
 published_at = "2026-02-27T20:12:28Z"
 yanked = false
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "raw-window-handle"
@@ -3642,8 +3642,8 @@ checksum = "9807af0e638c12e753aa1b4e601791bf2a8f71274023c8bbeec12fc149950857"
 published_at = "2026-11-18T02:53:15Z"
 yanked = false
 rust_version = "1.65"
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "regex-automata"
@@ -3652,8 +3652,8 @@ checksum = "41d60ef07df457506a0a1a2073112eb4aae5733dbd2813c3da77d1b0fd441158"
 published_at = "2026-11-18T02:53:07Z"
 yanked = false
 rust_version = "1.65"
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "regex-syntax"
@@ -3662,8 +3662,8 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 published_at = "2026-11-18T02:52:58Z"
 yanked = false
 rust_version = "1.65"
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "renderdoc-sys"
@@ -3671,8 +3671,8 @@ version = "1.1.0"
 checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 published_at = "2024-03-02T02:20:53Z"
 yanked = false
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "resvg"
@@ -3739,8 +3739,8 @@ checksum = "6b1e7f9a428571be2dc5bc0505c13fb6bf936822b894ec87abf8a08a4e51742d"
 published_at = "2026-07-02T19:13:03Z"
 yanked = false
 rust_version = "1.77"
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "rustc_version"
@@ -3905,8 +3905,8 @@ checksum = "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782"
 published_at = "2026-11-06T13:51:59Z"
 yanked = false
 rust_version = "1.85"
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "shlex"
@@ -3915,8 +3915,8 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 published_at = "2026-05-17T18:56:12Z"
 yanked = false
 rust_version = "1.46.0"
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "signal-hook-registry"
@@ -3982,8 +3982,8 @@ checksum = "3930c7f5e8d813364d74c3b17b227f3bb3a84504f93bb1f8c222d8fd5a7d9c6f"
 published_at = "2026-11-03T17:05:12Z"
 yanked = false
 rust_version = "1.87"
-build_script = true
-proc_macro = false
+build_script_hint = "links=skia, build-dependencies"
+proc_macro_hint = false
 
 [[package]]
 name = "skia-safe"
@@ -3992,8 +3992,8 @@ checksum = "dc1c946dbc1a10b6b1ace7e368ea71f96c81448bbf55effcad0a9a3a392358eb"
 published_at = "2026-11-03T17:05:20Z"
 yanked = false
 rust_version = "1.87"
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "skrifa"
@@ -4157,8 +4157,8 @@ version = "0.4.0+sdk-1.4.341.0"
 checksum = "d9571ea910ebd84c86af4b3ed27f9dbdc6ad06f17c5f96146b2b671e2976744f"
 published_at = "2026-03-13T15:38:20Z"
 yanked = false
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "stable_deref_trait"
@@ -4302,8 +4302,8 @@ checksum = "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840"
 published_at = "2026-05-18T19:12:11Z"
 yanked = false
 rust_version = "1.63"
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "target-lexicon"
@@ -4474,8 +4474,8 @@ checksum = "5426cb1b964690d913f6c5c1a1ae0b42f428ec506bb4d452876d7a209c9bca3b"
 published_at = "2026-11-21T04:25:29Z"
 yanked = false
 rust_version = "1.85"
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "toml_datetime"
@@ -4564,8 +4564,8 @@ checksum = "7490cfa5ec963746568740651ac6781f701c9c5ea257c58e057f3ba8cf69e8da"
 published_at = "2025-11-26T11:23:01Z"
 yanked = false
 rust_version = "1.65.0"
-build_script = false
-proc_macro = true
+build_script_hint = ""
+proc_macro_hint = true
 
 [[package]]
 name = "tracing-core"
@@ -4720,8 +4720,8 @@ checksum = "6d49784317cd0d1ee7ec5c716dd598ec5b4483ea832a2dced265471cc0f690ae"
 published_at = "2025-03-07T08:06:25Z"
 yanked = false
 rust_version = "1.56.1"
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "url"
@@ -5027,8 +5027,8 @@ checksum = "146fc3d654250e6207921a66c87534c621bc886c70df83dcf466c1d66813810e"
 published_at = "2026-11-12T18:39:07Z"
 yanked = false
 rust_version = "1.87.0"
-build_script = true
-proc_macro = false
+build_script_hint = "build-dependencies"
+proc_macro_hint = false
 
 [[package]]
 name = "wgpu-core"
@@ -5037,8 +5037,8 @@ checksum = "ad661da2ee99f208c30090b585284b2ab5b8bf2358ddf2d2215592808ec62f1a"
 published_at = "2026-11-12T18:39:05Z"
 yanked = false
 rust_version = "1.87"
-build_script = true
-proc_macro = false
+build_script_hint = "build-dependencies"
+proc_macro_hint = false
 
 [[package]]
 name = "wgpu-core-deps-apple"
@@ -5057,8 +5057,8 @@ checksum = "1331b08fa2362c5d454eccc4448e6e4f01eccfea569a00e310adbfc4415f2bdc"
 published_at = "2026-11-12T18:39:04Z"
 yanked = false
 rust_version = "1.76"
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "wgpu-hal"
@@ -5067,8 +5067,8 @@ checksum = "a57452fe453658e141aafdb09de1028afa498805fab518238ddf372a518813ff"
 published_at = "2026-11-12T18:39:01Z"
 yanked = false
 rust_version = "1.87"
-build_script = true
-proc_macro = false
+build_script_hint = "build-dependencies"
+proc_macro_hint = false
 
 [[package]]
 name = "wgpu-naga-bridge"
@@ -5077,8 +5077,8 @@ checksum = "44a62ead68aad7cd40ac9e2cd2b8ec64f32dfbad2765f429b9fb74b8b735869f"
 published_at = "2026-11-12T18:39:00Z"
 yanked = false
 rust_version = "1.87"
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "wgpu-types"
@@ -5087,8 +5087,8 @@ checksum = "a9f6ee0bd50f5ab79fb8c25e3f33afb27126f034af4ba5909c7a0967058659e6"
 published_at = "2026-11-12T18:38:59Z"
 yanked = false
 rust_version = "1.87"
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "winapi"
@@ -5707,8 +5707,8 @@ checksum = "ed43f3060383c64b000f3c630550aebdfa9d3b76d48de32390483dd2cc7e0865"
 published_at = "2026-11-21T04:27:29Z"
 yanked = false
 rust_version = "1.56.0"
-build_script = true
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "zerocopy-derive"
@@ -5716,8 +5716,8 @@ version = "0.8.64"
 checksum = "a5cbd820fe3e35fb38c83b6dc7e6b1618bc46e0cd10073ae94e8d52dc468d8b9"
 published_at = "2026-11-21T04:26:23Z"
 yanked = false
-build_script = false
-proc_macro = true
+build_script_hint = ""
+proc_macro_hint = true
 
 [[package]]
 name = "zerofrom"
@@ -5776,8 +5776,8 @@ checksum = "b268e58e7c693d7c271f93ffc4ba3b380412554231c85bf61ca7af91042a4112"
 published_at = "2026-09-15T13:10:00Z"
 yanked = false
 rust_version = "1.75"
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "zmij"
