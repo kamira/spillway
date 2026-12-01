@@ -90,6 +90,19 @@ def test_no_webview_packages(lock_path: Path) -> None:
     assert not hit, f"lock 含 webview 套件:{hit}"
 
 
+# 建置時會從網路下載未經稽核二進位的 crate:不得出現在目標平台實際會編譯的集合(CHG-20261201-02 T2 發現)
+BUILD_TIME_DOWNLOAD = frozenset({"skia-bindings"})
+
+
+@pytest.mark.parametrize("lock_path", LOCKS, ids=IDS)
+def test_no_build_time_binary_download_in_compiled_set(lock_path: Path) -> None:
+    _, audit = _load(lock_path)
+    if not audit.get("exact_targets"):
+        pytest.skip("稽核檔尚無確切編譯集合(擁有者 fetch 前)")
+    hit = sorted(r["name"] for r in audit["package"] if "build_script" in r and r["name"] in BUILD_TIME_DOWNLOAD)
+    assert not hit, f"目標平台會編譯建置時下載二進位的 crate:{hit}"
+
+
 def test_no_cargo_source_replacement() -> None:
     configs = [p for p in ROOT.rglob("config*") if p.parent.name == ".cargo"
                and p.name in ("config", "config.toml") and ".venv" not in p.parts and "target" not in p.parts]

@@ -1,8 +1,8 @@
 # 相依稽核檔(CHG-20261201-02 T2;CHG-20261108-01 AM-16)。由 scripts/gen_lock_audit.py 產生,勿手改。
 # 來源:crates.io sparse index 中繼資料;未下載 crate、未執行建置。
 # build_script_hint / proc_macro_hint 為推定;擁有者 cargo fetch 後以 --meta 重產,改為確切的 build_script / proc_macro。
-# exact_targets = true 時,確切欄只涵蓋 cargo metadata 解析結果內的套件(例如 --filter-platform x86_64-pc-windows-msvc);其他平台的套件仍是推定欄。
-audited_at = "2026-12-01T07:16:28Z"
+# exact_targets = true 時,確切欄只涵蓋 cargo tree 列出、該目標平台實際會編譯的套件;其他套件仍是推定欄。
+audited_at = "2026-12-01T07:27:00Z"
 lock = "Cargo.lock"
 exact_targets = true
 [[package]]
@@ -2520,8 +2520,8 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 published_at = "2026-08-14T08:27:51Z"
 yanked = false
 rust_version = "1.63"
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "plain"
@@ -3232,8 +3232,8 @@ version = "1.4.1"
 checksum = "06794f8f6c5c898b3275aebefa6b8a1cb24cd2c6c79397ab15774837a0bc5755"
 published_at = "2024-01-10T12:40:32Z"
 yanked = false
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "thiserror"
@@ -3842,8 +3842,8 @@ version = "0.1.11"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 published_at = "2025-09-07T12:24:31Z"
 yanked = false
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "winapi-x86_64-pc-windows-gnu"
@@ -4335,8 +4335,8 @@ checksum = "b268e58e7c693d7c271f93ffc4ba3b380412554231c85bf61ca7af91042a4112"
 published_at = "2026-09-15T13:10:00Z"
 yanked = false
 rust_version = "1.75"
-build_script = false
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "zmij"
