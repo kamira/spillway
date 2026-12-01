@@ -54,8 +54,12 @@ def exact_targets(meta_path: pathlib.Path | None) -> dict[tuple[str, str], tuple
     if meta_path is None:
         return {}
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    # 只取解析結果內的套件(`--filter-platform` 時即該平台實際會編譯的集合);其餘套件保留推定欄
+    resolved = {n["id"] for n in meta["resolve"]["nodes"]} if meta.get("resolve") else None
     out: dict[tuple[str, str], tuple[bool, bool]] = {}
     for pkg in meta["packages"]:
+        if resolved is not None and pkg["id"] not in resolved:
+            continue
         kinds = {k for t in pkg["targets"] for k in t["kind"]}
         out[(pkg["name"], pkg["version"])] = ("custom-build" in kinds, "proc-macro" in kinds)
     return out
@@ -120,6 +124,7 @@ def audit(lock_path: pathlib.Path, meta_path: pathlib.Path | None) -> int:
         "# 相依稽核檔(CHG-20261201-02 T2;CHG-20261108-01 AM-16)。由 scripts/gen_lock_audit.py 產生,勿手改。",
         "# 來源:crates.io sparse index 中繼資料;未下載 crate、未執行建置。",
         "# build_script_hint / proc_macro_hint 為推定;擁有者 cargo fetch 後以 --meta 重產,改為確切的 build_script / proc_macro。",
+        "# exact_targets = true 時,確切欄只涵蓋 cargo metadata 解析結果內的套件(例如 --filter-platform x86_64-pc-windows-msvc);其他平台的套件仍是推定欄。",
         f"audited_at = {toml_str(now.isoformat().replace('+00:00', 'Z'))}",
         f"lock = {toml_str(lock_path.name)}",
         f"exact_targets = {'true' if exact else 'false'}",
