@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>Spillway 系統匣選單</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#2450D8}a:hover{color:#1A3BA6}
+</style>
+</helmet>
+<div style="width: 360px; height: 520px; box-sizing: border-box; background: #FFFFFF; border: 1px solid #C9CDD6; border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; font-family: 'Segoe UI Variable', 'Segoe UI', 'Noto Sans TC', 'Microsoft JhengHei', system-ui, sans-serif; font-size: 13px; color: #15171C; line-height: 1.45">
+  <div style="padding: 14px 16px; border-bottom: 1px solid #E2E5EA; display: flex; justify-content: space-between; align-items: center">
+    <div>
+      <div style="font-weight: 600; font-size: 14px">Spillway</div>
+      <div style="font-size: 12px; color: #5B616E; display: flex; align-items: center; gap: 6px"><svg width="8" height="8" aria-hidden="true"><circle cx="4" cy="4" r="4" fill="#1A8F55"/></svg>執行中 · 127.0.0.1:8787</div>
+    </div>
+    <span style="font-size: 12px; color: #5B616E">今日 $1.42</span>
+  </div>
+  <div style="padding: 10px 16px; display: flex; flex-direction: column; gap: 10px; flex: 1">
+    <div style="display: flex; flex-direction: column; gap: 4px">
+      <div style="display: flex; justify-content: space-between"><span style="font-weight: 600">claude-cli</span><span style="font-size: 12px; color: #9A4508">冷卻至 14:00</span></div>
+      <div style="height: 6px; background: #EEF0F3; border-radius: 999px"></div>
+    </div>
+    <div style="display: flex; flex-direction: column; gap: 4px">
+      <div style="display: flex; justify-content: space-between"><span style="font-weight: 600">codex-cli</span><span style="font-size: 12px; color: #1A6B43">可用</span></div>
+      <div style="height: 6px; background: #EEF0F3; border-radius: 999px"></div>
+    </div>
+    <div style="display: flex; flex-direction: column; gap: 4px">
+      <div style="display: flex; justify-content: space-between"><span style="font-weight: 600">anthropic-api</span><span style="font-size: 12px; color: #5B616E">$36.10</span></div>
+      <div style="height: 6px; background: #EEF0F3; border-radius: 999px; overflow: hidden"><div style="width: 72%; height: 100%; background: #2450D8"></div></div>
+    </div>
+    <div style="display: flex; flex-direction: column; gap: 4px">
+      <div style="display: flex; justify-content: space-between"><span style="font-weight: 600">openai-api</span><span style="font-size: 12px; color: #5B616E">$18.20</span></div>
+      <div style="height: 6px; background: #EEF0F3; border-radius: 999px; overflow: hidden"><div style="width: 91%; height: 100%; background: #2450D8"></div></div>
+    </div>
+    <div style="display: flex; justify-content: space-between"><span style="font-weight: 600">local/qwen</span><span style="font-size: 12px; color: #5B616E">無預算</span></div>
+  </div>
+  <div style="border-top: 1px solid #E2E5EA; display: flex; flex-direction: column; padding: 6px">
+    <a href="Main.dc.html" style="display: flex; align-items: center; min-height: 36px; padding: 0 10px; border-radius: 6px; color: #15171C; text-decoration: none; font-weight: 600">開啟主視窗</a>
+    <button style="text-align: left; min-height: 36px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; font: inherit; cursor: pointer">清除所有冷卻</button>
+    <button style="text-align: left; min-height: 36px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; font: inherit; cursor: pointer">暫停閘道</button>
+    <button style="text-align: left; min-height: 36px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; font: inherit; cursor: pointer; color: #A12B2B">結束 Spillway</button>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":360,"height":520}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>

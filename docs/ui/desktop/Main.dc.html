@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>Spillway 總覽</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#2450D8}a:hover{color:#1A3BA6}
+</style>
+</helmet>
+<div style="width: 1280px; height: 800px; display: flex; flex-direction: column; background: #F5F6F8; border: 1px solid #B8BEC9; box-sizing: border-box; overflow: hidden; font-family: 'Segoe UI Variable', 'Segoe UI', 'Noto Sans TC', 'Microsoft JhengHei', system-ui, sans-serif; font-size: 13px; color: #15171C; line-height: 1.45">
+  <div style="height: 36px; display: flex; align-items: center; justify-content: space-between; background: #FFFFFF; border-bottom: 1px solid #E2E5EA; padding-left: 12px; flex-shrink: 0">
+    <div style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: #3F4550">
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#2450D8" stroke-width="1.6" aria-hidden="true"><path d="M2 5h12M2 8h8M2 11h5"/><path d="M11 10l3 3-3 3" transform="translate(0,-3)"/></svg>
+      Spillway 溢流閘
+    </div>
+    <div style="display: flex">
+      <button aria-label="最小化" style="width: 46px; height: 36px; border: 0; background: transparent; cursor: pointer"><svg width="10" height="10" viewBox="0 0 10 10" stroke="#3F4550" aria-hidden="true"><path d="M0 5h10"/></svg></button>
+      <button aria-label="最大化" style="width: 46px; height: 36px; border: 0; background: transparent; cursor: pointer"><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="#3F4550" aria-hidden="true"><rect x="0.5" y="0.5" width="9" height="9"/></svg></button>
+      <button aria-label="關閉（縮到系統匣）" style="width: 46px; height: 36px; border: 0; background: transparent; cursor: pointer"><svg width="10" height="10" viewBox="0 0 10 10" stroke="#3F4550" aria-hidden="true"><path d="M0 0l10 10M10 0L0 10"/></svg></button>
+    </div>
+  </div>
+  <div style="flex: 1; display: flex; min-height: 0">
+    <nav aria-label="主選單" style="width: 200px; background: #15171C; padding: 14px 10px; display: flex; flex-direction: column; gap: 2px; box-sizing: border-box; flex-shrink: 0">
+      <a href="Main.dc.html" style="display: flex; align-items: center; min-height: 38px; padding: 0 12px; border-radius: 6px; text-decoration: none; background: #2450D8; color: #FFFFFF">總覽</a>
+      <a href="Members.dc.html" style="display: flex; align-items: center; min-height: 38px; padding: 0 12px; border-radius: 6px; text-decoration: none; color: #C9CDD6">成員</a>
+      <a href="Routes.dc.html" style="display: flex; align-items: center; min-height: 38px; padding: 0 12px; border-radius: 6px; text-decoration: none; color: #C9CDD6">Route 與群組</a>
+      <a href="Mcp.dc.html" style="display: flex; align-items: center; min-height: 38px; padding: 0 12px; border-radius: 6px; text-decoration: none; color: #C9CDD6">MCP 設定</a>
+      <a href="Ledger.dc.html" style="display: flex; align-items: center; min-height: 38px; padding: 0 12px; border-radius: 6px; text-decoration: none; color: #C9CDD6">帳本</a>
+      <a href="Logs.dc.html" style="display: flex; align-items: center; min-height: 38px; padding: 0 12px; border-radius: 6px; text-decoration: none; color: #C9CDD6">日誌</a>
+      <a href="Settings.dc.html" style="display: flex; align-items: center; min-height: 38px; padding: 0 12px; border-radius: 6px; text-decoration: none; color: #C9CDD6">設定</a>
+    </nav>
+    <main style="flex: 1; min-width: 0; padding: 20px 24px; display: flex; flex-direction: column; gap: 16px; overflow: hidden">
+      <div style="display: flex; align-items: flex-end; justify-content: space-between; gap: 12px">
+        <div>
+          <h1 style="margin: 0; font-size: 20px; font-weight: 600">總覽</h1>
+          <p style="margin: 2px 0 0; color: #5B616E">各成員的剩餘額度與冷卻狀態，每 30 秒自動更新</p>
+        </div>
+        <div style="display: flex; gap: 8px">
+          <button style="min-height: 34px; padding: 0 14px; border-radius: 6px; border: 1px solid #CDD2DA; background: #FFFFFF; font: inherit; font-weight: 600; cursor: pointer">重新整理</button>
+          <a href="Members.dc.html" style="display: inline-flex; align-items: center; min-height: 34px; padding: 0 14px; border-radius: 6px; background: #2450D8; color: #FFFFFF; font-weight: 600; text-decoration: none">新增成員</a>
+        </div>
+      </div>
+      <div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px">
+        <div style="background: #FFFFFF; border: 1px solid #E2E5EA; border-radius: 8px; padding: 14px 16px">
+          <div style="font-size: 12px; color: #5B616E">近 24 小時請求</div>
+          <div style="font-size: 24px; font-weight: 600; margin-top: 2px">214</div>
+        </div>
+        <div style="background: #FFFFFF; border: 1px solid #E2E5EA; border-radius: 8px; padding: 14px 16px">
+          <div style="font-size: 12px; color: #5B616E">今日 API 花費</div>
+          <div style="font-size: 24px; font-weight: 600; margin-top: 2px">$1.42</div>
+        </div>
+        <div style="background: #FFFFFF; border: 1px solid #E2E5EA; border-radius: 8px; padding: 14px 16px">
+          <div style="font-size: 12px; color: #5B616E">溢流到 API／local</div>
+          <div style="font-size: 24px; font-weight: 600; margin-top: 2px">31 <span style="font-size: 14px; color: #5B616E; font-weight: 400">/ 4 次</span></div>
+        </div>
+        <div style="background: #FFFFFF; border: 1px solid #E2E5EA; border-radius: 8px; padding: 14px 16px">
+          <div style="font-size: 12px; color: #5B616E">冷卻中成員</div>
+          <div style="font-size: 24px; font-weight: 600; margin-top: 2px; color: #9A4508">1</div>
+        </div>
+      </div>
+      <section style="background: #FFFFFF; border: 1px solid #E2E5EA; border-radius: 8px; flex: 1; min-height: 0; display: flex; flex-direction: column">
+        <div style="padding: 12px 16px; border-bottom: 1px solid #E2E5EA; display: flex; justify-content: space-between; align-items: center">
+          <h2 style="margin: 0; font-size: 14px; font-weight: 600">成員額度</h2>
+          <span style="font-size: 12px; color: #5B616E; display: flex; align-items: center; gap: 6px">趨勢線：有花費的成員畫每日美元，codex-cli 與 local 畫每日請求數；<svg width="8" height="8" aria-hidden="true"><circle cx="4" cy="4" r="4" fill="#C2620A"/></svg>冷卻或額度用完</span>
+        </div>
+        <table style="width: 100%; border-collapse: collapse">
+          <thead>
+            <tr style="text-align: left; font-size: 12px; color: #5B616E">
+              <th style="padding: 8px 16px; font-weight: 600; border-bottom: 1px solid #E2E5EA">成員</th>
+              <th style="padding: 8px 12px; font-weight: 600; border-bottom: 1px solid #E2E5EA">類型</th>
+              <th style="padding: 8px 12px; font-weight: 600; border-bottom: 1px solid #E2E5EA; width: 260px">剩餘額度</th>
+              <th style="padding: 8px 12px; font-weight: 600; border-bottom: 1px solid #E2E5EA">預估可用</th>
+              <th style="padding: 8px 12px; font-weight: 600; border-bottom: 1px solid #E2E5EA; width: 210px">近 7 天趨勢</th>
+              <th style="padding: 8px 12px; font-weight: 600; border-bottom: 1px solid #E2E5EA">24h 請求</th>
+              <th style="padding: 8px 16px; font-weight: 600; border-bottom: 1px solid #E2E5EA">狀態</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td style="padding: 10px 16px; border-bottom: 1px solid #EEF0F3"><a href="Members.dc.html">claude-cli</a></td>
+              <td style="padding: 10px 12px; border-bottom: 1px solid #EEF0F3"><span style="font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: #E8EEFC; color: #1F43B8">訂閱 CLI</span></td>
+              <td style="padding: 10px 12px; border-bottom: 1px solid #EEF0F3"><div style="display: flex; align-items: center; gap: 8px"><div style="flex: 1; height: 6px; background: #EEF0F3; border-radius: 999px; overflow: hidden"><div style="width: 0%; height: 100%; background: #2450D8"></div></div><span style="font-size: 12px; color: #5B616E; width: 56px">0%</span></div></td>
+              <td style="padding: 10px 12px; border-bottom: 1px solid #EEF0F3">—</td>
+              <td style="padding: 6px 12px; border-bottom: 1px solid #EEF0F3"><a href="Ledger.dc.html" title="每日花費（美元）· 橘點為冷卻日 · 點選查看帳本" style="display: flex; align-items: center; gap: 10px; text-decoration: none; color: #5B616E"><svg width="112" height="28" viewBox="-4 -4 128 36" role="img" aria-label="claude-cli 近 7 天每日花費，第 3 天與今天冷卻"><polyline points="0,14 20,10 40,6 60,12 80,8 100,4 120,5" fill="none" stroke="#2450D8" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/><circle cx="40" cy="6" r="3.5" fill="#C2620A"/><circle cx="120" cy="5" r="3.5" fill="#C2620A"/></svg><span style="font-size: 12px; white-space: nowrap">日均 $3.10</span></a></td>
+              <td style="padding: 10px 12px; border-bottom: 1px solid #EEF0F3">96</td>
+              <td style="padding: 10px 16px; border-bottom: 1px solid #EEF0F3"><div style="display: flex; align-items: center; gap: 8px"><span style="font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: #FDF0E1; color: #9A4508">冷卻至 14:00</span><button style="min-height: 26px; padding: 0 8px; border-radius: 6px; border: 1px solid #CDD2DA; background: #FFFFFF; font: inherit; font-size: 12px; cursor: pointer">清除</button></div></td>
+            </tr>
+            <tr>
+              <td style="padding: 10px 16px; border-bottom: 1px solid #EEF0F3"><a href="Members.dc.html">codex-cli</a></td>
+              <td style="padding: 10px 12px; border-bottom: 1px solid #EEF0F3"><span style="font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: #E8EEFC; color: #1F43B8">訂閱 CLI</span></td>
+              <td style="padding: 10px 12px; border-bottom: 1px solid #EEF0F3"><span style="font-size: 12px; color: #5B616E">不回報額度</span></td>
+              <td style="padding: 10px 12px; border-bottom: 1px solid #EEF0F3">—</td>
+              <td style="padding: 6px 12px; border-bottom: 1px solid #EEF0F3"><a href="Ledger.dc.html" title="每日請求數（codex-cli 不回報金額）· 點選查看帳本" style="display: flex; align-items: center; gap: 10px; text-decoration: none; color: #5B616E"><svg width="112" height="28" viewBox="-4 -4 128 36" role="img" aria-label="codex-cli 近 7 天每日請求數"><polyline points="0,20 20,12 40,15 60,6 80,10 100,2 120,9" fill="none" stroke="#2450D8" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/><circle cx="120" cy="9" r="3.5" fill="#2450D8"/></svg><span style="font-size: 12px; white-space: nowrap">日均 55 次</span></a></td>
+              <td style="padding: 10px 12px; border-bottom: 1px solid #EEF0F3">58</td>
+              <td style="padding: 10px 16px; border-bottom: 1px solid #EEF0F3"><span style="font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: #E5F3EC; color: #1A6B43">可用</span></td>
+            </tr>
+            <tr>
+              <td style="padding: 10px 16px; border-bottom: 1px solid #EEF0F3"><a href="Members.dc.html">anthropic-api</a></td>
+              <td style="padding: 10px 12px; border-bottom: 1px solid #EEF0F3"><span style="font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: #EEF0F3; color: #3F4A5C">API</span></td>
+              <td style="padding: 10px 12px; border-bottom: 1px solid #EEF0F3"><div style="display: flex; align-items: center; gap: 8px"><div style="flex: 1; height: 6px; background: #EEF0F3; border-radius: 999px; overflow: hidden"><div style="width: 72%; height: 100%; background: #2450D8"></div></div><span style="font-size: 12px; color: #5B616E; width: 56px">$36.10</span></div></td>
+              <td style="padding: 10px 12px; border-bottom: 1px solid #EEF0F3">約 25 天</td>
+              <td style="padding: 6px 12px; border-bottom: 1px solid #EEF0F3"><a href="Ledger.dc.html" title="每日花費（美元）· 點選查看帳本" style="display: flex; align-items: center; gap: 10px; text-decoration: none; color: #5B616E"><svg width="112" height="28" viewBox="-4 -4 128 36" role="img" aria-label="anthropic-api 近 7 天每日花費，第 5 天最高"><polyline points="0,22 20,18 40,20 60,12 80,2 100,10 120,14" fill="none" stroke="#2450D8" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/><circle cx="120" cy="14" r="3.5" fill="#2450D8"/></svg><span style="font-size: 12px; white-space: nowrap">日均 $1.44</span></a></td>
+              <td style="padding: 10px 12px; border-bottom: 1px solid #EEF0F3">31</td>
+              <td style="padding: 10px 16px; border-bottom: 1px solid #EEF0F3"><span style="font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: #E5F3EC; color: #1A6B43">可用</span></td>
+            </tr>
+            <tr>
+              <td style="padding: 10px 16px; border-bottom: 1px solid #EEF0F3"><a href="Members.dc.html">openai-api</a></td>
+              <td style="padding: 10px 12px; border-bottom: 1px solid #EEF0F3"><span style="font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: #EEF0F3; color: #3F4A5C">API</span></td>
+              <td style="padding: 10px 12px; border-bottom: 1px solid #EEF0F3"><div style="display: flex; align-items: center; gap: 8px"><div style="flex: 1; height: 6px; background: #EEF0F3; border-radius: 999px; overflow: hidden"><div style="width: 91%; height: 100%; background: #2450D8"></div></div><span style="font-size: 12px; color: #5B616E; width: 56px">$18.20</span></div></td>
+              <td style="padding: 10px 12px; border-bottom: 1px solid #EEF0F3">90 天以上</td>
+              <td style="padding: 6px 12px; border-bottom: 1px solid #EEF0F3"><a href="Ledger.dc.html" title="每日花費（美元）· 點選查看帳本" style="display: flex; align-items: center; gap: 10px; text-decoration: none; color: #5B616E"><svg width="112" height="28" viewBox="-4 -4 128 36" role="img" aria-label="openai-api 近 7 天每日花費，只有兩天有花費"><polyline points="0,24 20,24 40,10 60,24 80,24 100,18 120,24" fill="none" stroke="#2450D8" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/><circle cx="120" cy="24" r="3.5" fill="#2450D8"/></svg><span style="font-size: 12px; white-space: nowrap">日均 $0.12</span></a></td>
+              <td style="padding: 10px 12px; border-bottom: 1px solid #EEF0F3">0</td>
+              <td style="padding: 10px 16px; border-bottom: 1px solid #EEF0F3"><span style="font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: #E5F3EC; color: #1A6B43">可用</span></td>
+            </tr>
+            <tr>
+              <td style="padding: 10px 16px"><a href="Members.dc.html">local/qwen</a></td>
+              <td style="padding: 10px 12px"><span style="font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: #E5F3EC; color: #1A6B43">local</span></td>
+              <td style="padding: 10px 12px"><span style="font-size: 12px; color: #5B616E">無預算</span></td>
+              <td style="padding: 10px 12px">—</td>
+              <td style="padding: 6px 12px"><a href="Ledger.dc.html" title="每日請求數（local 無花費）· 點選查看帳本" style="display: flex; align-items: center; gap: 10px; text-decoration: none; color: #5B616E"><svg width="112" height="28" viewBox="-4 -4 128 36" role="img" aria-label="local/qwen 近 7 天每日請求數"><polyline points="0,24 20,17 40,24 60,20 80,2 100,13 120,10" fill="none" stroke="#2450D8" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/><circle cx="120" cy="10" r="3.5" fill="#2450D8"/></svg><span style="font-size: 12px; white-space: nowrap">日均 2 次</span></a></td>
+              <td style="padding: 10px 12px">4</td>
+              <td style="padding: 10px 16px"><span style="font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: #E5F3EC; color: #1A6B43">可用</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+    </main>
+  </div>
+  <div style="height: 26px; background: #FFFFFF; border-top: 1px solid #E2E5EA; display: flex; align-items: center; gap: 20px; padding: 0 12px; font-size: 12px; color: #5B616E; flex-shrink: 0">
+    <span style="display: flex; align-items: center; gap: 6px"><svg width="8" height="8" aria-hidden="true"><circle cx="4" cy="4" r="4" fill="#1A8F55"/></svg>閘道執行中 127.0.0.1:8787</span>
+    <span>MCP 連線 2</span>
+    <span>進行中請求 1</span>
+    <span style="margin-left: auto">資料目錄 %APPDATA%\spillway</span>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>
