@@ -1,2 +1,4 @@
-// CHG-20261201-02 T2 佔位:T4 改為以 slint-build 編譯 ui/*.slint。
-fn main() {}
+// CHG-20261201-02 T4:以 slint-build 編譯 ui/app.slint。
+fn main() {
+    slint_build::compile("ui/app.slint").expect("編譯 ui/app.slint 失敗");
+}
