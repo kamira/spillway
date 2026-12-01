@@ -77,7 +77,7 @@ def exact_targets(meta_path: pathlib.Path | None, tree_path: pathlib.Path | None
     return out
 
 
-def audit(lock_path: pathlib.Path, meta_path: pathlib.Path | None, tree_path: pathlib.Path | None) -> int:
+def audit(lock_path: pathlib.Path, meta_path: pathlib.Path | None, tree_path: pathlib.Path | None, target: str | None = None) -> int:
     lock = tomllib.loads(lock_path.read_text(encoding="utf-8"))
     pkgs = [p for p in lock["package"] if "source" in p]
     names = sorted({p["name"] for p in pkgs})
@@ -140,6 +140,7 @@ def audit(lock_path: pathlib.Path, meta_path: pathlib.Path | None, tree_path: pa
         f"audited_at = {toml_str(now.isoformat().replace('+00:00', 'Z'))}",
         f"lock = {toml_str(lock_path.name)}",
         f"exact_targets = {'true' if exact else 'false'}",
+        *([f"exact_target = {toml_str(target)}"] if exact and target else []),
         "",
     ]
     (out_dir / "lock-audit.toml").write_text("\n".join(header) + "\n\n".join(rows) + "\n", encoding="utf-8", newline="\n")
@@ -155,11 +156,12 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--meta", type=pathlib.Path)
     ap.add_argument("--tree", type=pathlib.Path)
+    ap.add_argument("--target", help="確切編譯集合對應的目標平台(寫入稽核檔 exact_target)")
     ap.add_argument("locks", nargs="+", type=pathlib.Path)
     args = ap.parse_args(argv)
     if args.meta and len(args.locks) != 1:
         ap.error("--meta 只能搭配一個 lock")
-    return max(audit(p, args.meta, args.tree) for p in args.locks)
+    return max(audit(p, args.meta, args.tree, args.target) for p in args.locks)
 
 
 if __name__ == "__main__":
