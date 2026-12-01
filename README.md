@@ -10,6 +10,8 @@
 
 M2 路由核心已完成(CHG-20261030-02、整理 CHG-20261101-02)。M3 分兩部分：M3a（CHG-20261101-03）加入訂閱 CLI 成員（claude-cli、codex-cli）、CLI 併發上限、schema v2、存取 token 與 `spillway init`、graceful shutdown；M3b（CHG-20261102-01）加入 MCP server、`mcp-stdio`、MCP 設定輸出與全端點 Host／Origin 檢查，M3 閘門已通過（ACC-20261102-01）。M4 分兩部分：M4a（CHG-20261102-02，後端）加入設定匯入匯出（含 `dry_run` 預覽與 replace 自動備份）、帳本 CSV 匯出、設定總覽與群組名稱規則；M4b（CHG-20261103-01）加入 Web UI 8 個畫面（UI-1–UI-8）與首次設定精靈，以及畫面需要的讀取端點；M4 閘門於 ACC-20261103-01 驗收。
 
+**方向（2026-12-01，CHG-20261201-01）**：產品改為 Rust 原生桌面程式——閘道服務與原生 GUI 在同一行程，常駐系統匣，不提供 Web UI；畫面清單見規格書 10.3（D-1–D-9），設計稿在 [`docs/ui/desktop/`](docs/ui/desktop/)。目前的 Python 版凍結，只修缺陷，Rust 版追齊後退役；`/api` 會保留給測試與腳本。平台先支援 Windows。Rust 程式尚未開始，下一步為 Rust 骨架 CHG（含 GUI 套件評估）。
+
 ## 核心概念
 
 | 概念 | 說明 |
@@ -26,11 +28,14 @@ M2 路由核心已完成(CHG-20261030-02、整理 CHG-20261101-02)。M3 分兩�
 
 - [企劃書](docs/proposal.md)：背景、目標、範圍、技術選型、合規邊界、里程碑、風險
 - [規格書](docs/spec.md)：資料模型、路由規則、額度與預估、effort、adapter、MCP、HTTP API、驗收標準
-- [UI layout](docs/ui/)：UI-1–UI-7 的設計稿（UI-8「API 參考」沒有設計稿，版面為頂端群組選單、左側可折疊索引、右側內容）；實作與設計稿的差異見 `sdlc_docs/structure/design.md`「設計差異」
+- [桌面版設計稿](docs/ui/desktop/)：Rust 桌面版 D-1–D-9
+- [UI layout](docs/ui/)：Python 版 Web UI（凍結）UI-1–UI-7 的設計稿（UI-8「API 參考」沒有設計稿，版面為頂端群組選單、左側可折疊索引、右側內容）；實作與設計稿的差異見 `sdlc_docs/structure/design.md`「設計差異」
 
 ## 技術選型
 
-Python · FastAPI · LiteLLM SDK · SQLite（WAL）
+Python · FastAPI · LiteLLM SDK · SQLite（WAL）（現行 Python 版，凍結）
+
+Rust 桌面版的相依與 GUI 套件由 Rust 骨架 CHG 決定（不使用 webview）。
 
 ## 初始化與啟動
 
@@ -44,6 +49,8 @@ spillway serve           # 只綁 127.0.0.1:8787
 - `serve` 啟動前會先確認埠可綁定，再取得資料目錄鎖 `spillway.lock`；任一失敗即結束，不開啟資料庫。同一個資料目錄同時只能有一個 `serve`（`init` 也需要這把鎖，`serve` 執行中時請改用 rotate API）。
 
 ## Web UI
+
+> Python 版專屬，已凍結（只修缺陷），Python 版退役時移除；Rust 桌面版改為原生畫面（規格書 10.3）。
 
 `spillway serve` 啟動後，以瀏覽器開啟 `http://127.0.0.1:8787/`（轉址到 `/ui/`）。
 
@@ -213,6 +220,8 @@ export PYTHONPATH=src LITELLM_LOCAL_MODEL_COST_MAP=True
 
 只需要執行期時，以同樣的兩行改用 `requirements.lock`（Python ≥3.11）。`spillway init` 與 `serve` 不讀 lock；`pip install .` 或 `uv tool install .` 不經 lock，沒有雜湊保護，只靠 `pyproject.toml` 排除已知被植入的 litellm 版本（1.82.7、1.82.8、1.107.0）。`tests/unit/test_venv_matches_lock.py` 會在 venv 與 `requirements-dev.lock` 不一致時讓閘門失敗（漂移偵測，不是完整性保證）。
 
+**Windows**：Python 版只支援 POSIX（使用 `fcntl`、process group），原生 Windows 無法執行測試；請在 WSL（Ubuntu）以上面的步驟建置，repo 與 venv 都放在 WSL 的檔案系統（例如 `~/src/spillway`、`~/.venvs/spillway`），並在 clone 時關閉換行轉換（`git -c core.autocrlf=false clone …`）。放在 `/mnt/<磁碟>` 的 Windows checkout 會因 CRLF 與 worktree 的 `.git` 路徑讓 golden 與 git 相關測試失敗。測試的防護不允許 `PATH` 上有真實的 `claude`、`codex`，執行前請把它們所在的目錄（常見為 `~/.local/bin`）移出 `PATH`（CHG-20261201-01 決策 13）。
+
 ### 黑箱測試
 
 behave、`tests/acceptance` 與 `tests/ui` 是黑箱測試（CHG-20261107-03）：只經 HTTP（`/v1`、`/api`、`/mcp`）、子行程與唯讀開啟的資料庫檔案操作 spillway，不 import `spillway`。harness 在 `tests/blackbox/`：`Serve` 以子行程啟動 `serve`（暫存資料目錄、隨機埠），時間、亂數與資料種入經測試控制介面 `/__test__/*`（`docs/spec.md` 第 13 節），啟動、就緒與停止依行程契約（第 14 節），資料庫只以 `mode=ro` 開啟。`tests/contract/test_blackbox_boundary.py` 靜態檢查這些目錄沒有直接或間接 import spillway（範圍為 `tests/blackbox` 與 `tests/blackbox/converted_roots.txt` 列出的目錄）。
@@ -239,7 +248,7 @@ SPILLWAY_IMPL=python SPILLWAY_CMD="/path/to/spillway" .venv/bin/python -m pytest
 
 ### 雙實作方向與差距清單
 
-Python 版不退役，之後在同一個 repo 新增 Rust 版（DIR-5、CHG-20261108-01）。目前還沒有 Rust 程式；Rust 骨架與設定檔驅動的 adapter 由後續的 CHG 處理。兩邊的輸入輸出以 `docs/spec.md` §15 的「語意一致」為準：比對狀態碼、契約 header、JSON 內容、資料庫資料列與送往上游的請求，不定值依 §15 正規化，log 事件內容不比對。
+2026-12-01 起方向改為 Rust 原生桌面版（DIR-6、CHG-20261201-01）：Python 版凍結，Rust 版追齊後退役；追齊之前沿用 2026-11-08 的雙實作安排（DIR-5、CHG-20261108-01），本節的差分比對與差距清單適用到 Python 退役為止。目前還沒有 Rust 程式；Rust 骨架與設定檔驅動的 adapter 由後續的 CHG 處理。兩邊的輸入輸出以 `docs/spec.md` §15 的「語意一致」為準：比對狀態碼、契約 header、JSON 內容、資料庫資料列與送往上游的請求，不定值依 §15 正規化，log 事件內容不比對。
 
 `tests/parity/` 是差分比對：同一份語料由兩側各跑一次，再依 §15 比較。本階段的第二側是 `tests/parity/mutant_wrapper.py`，它包裝同一份 Python 並改動線上內容，只能證明比對管線抓得到差異，不能證明 Rust 版一致。
 
