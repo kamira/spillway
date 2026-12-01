@@ -1,6 +1,8 @@
 # UI layout
 
-7 個畫面的設計稿，畫面上的數值皆為示意資料。
+> 產品已改為 Rust 原生桌面程式（CHG-20261201-01，knowledge DIR-6）：桌面版設計稿在 [`desktop/`](desktop/)。本目錄其餘檔案為 Python 版 Web UI 的設計稿，Web UI 隨 Python 版凍結，Python 版退役時移除。
+
+Python 版 Web UI 7 個畫面的設計稿，畫面上的數值皆為示意資料。
 
 | 檔案 | 畫面 |
 | --- | --- |

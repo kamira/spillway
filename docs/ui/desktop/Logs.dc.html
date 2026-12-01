@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>Spillway 日誌</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#2450D8}a:hover{color:#1A3BA6}
+</style>
+</helmet>
+<div style="width: 1280px; height: 800px; display: flex; flex-direction: column; background: #F5F6F8; border: 1px solid #B8BEC9; box-sizing: border-box; overflow: hidden; font-family: 'Segoe UI Variable', 'Segoe UI', 'Noto Sans TC', 'Microsoft JhengHei', system-ui, sans-serif; font-size: 13px; color: #15171C; line-height: 1.45">
+  <div style="height: 36px; display: flex; align-items: center; justify-content: space-between; background: #FFFFFF; border-bottom: 1px solid #E2E5EA; padding-left: 12px; flex-shrink: 0">
+    <div style="font-size: 12px; color: #3F4550">Spillway 溢流閘 — 日誌</div>
+    <div style="display: flex">
+      <button aria-label="最小化" style="width: 46px; height: 36px; border: 0; background: transparent"><svg width="10" height="10" viewBox="0 0 10 10" stroke="#3F4550" aria-hidden="true"><path d="M0 5h10"/></svg></button>
+      <button aria-label="最大化" style="width: 46px; height: 36px; border: 0; background: transparent"><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="#3F4550" aria-hidden="true"><rect x="0.5" y="0.5" width="9" height="9"/></svg></button>
+      <button aria-label="關閉（縮到系統匣）" style="width: 46px; height: 36px; border: 0; background: transparent"><svg width="10" height="10" viewBox="0 0 10 10" stroke="#3F4550" aria-hidden="true"><path d="M0 0l10 10M10 0L0 10"/></svg></button>
+    </div>
+  </div>
+  <div style="flex: 1; display: flex; min-height: 0">
+    <nav aria-label="主選單" style="width: 200px; background: #15171C; padding: 14px 10px; display: flex; flex-direction: column; gap: 2px; box-sizing: border-box; flex-shrink: 0">
+      <a href="Main.dc.html" style="display: flex; align-items: center; min-height: 38px; padding: 0 12px; border-radius: 6px; text-decoration: none; color: #C9CDD6">總覽</a>
+      <a href="Members.dc.html" style="display: flex; align-items: center; min-height: 38px; padding: 0 12px; border-radius: 6px; text-decoration: none; color: #C9CDD6">成員</a>
+      <a href="Routes.dc.html" style="display: flex; align-items: center; min-height: 38px; padding: 0 12px; border-radius: 6px; text-decoration: none; color: #C9CDD6">Route 與群組</a>
+      <a href="Mcp.dc.html" style="display: flex; align-items: center; min-height: 38px; padding: 0 12px; border-radius: 6px; text-decoration: none; color: #C9CDD6">MCP 設定</a>
+      <a href="Ledger.dc.html" style="display: flex; align-items: center; min-height: 38px; padding: 0 12px; border-radius: 6px; text-decoration: none; color: #C9CDD6">帳本</a>
+      <a href="Logs.dc.html" style="display: flex; align-items: center; min-height: 38px; padding: 0 12px; border-radius: 6px; text-decoration: none; background: #2450D8; color: #FFFFFF">日誌</a>
+      <a href="Settings.dc.html" style="display: flex; align-items: center; min-height: 38px; padding: 0 12px; border-radius: 6px; text-decoration: none; color: #C9CDD6">設定</a>
+    </nav>
+    <main style="flex: 1; min-width: 0; padding: 20px 24px; display: flex; flex-direction: column; gap: 12px; overflow: hidden">
+      <div style="display: flex; align-items: flex-end; justify-content: space-between">
+        <div>
+          <h1 style="margin: 0; font-size: 20px; font-weight: 600">日誌</h1>
+          <p style="margin: 2px 0 0; color: #5B616E">閘道事件。不記 prompt、回應與 token，憑證參照的值一律遮罩。</p>
+        </div>
+        <div style="display: flex; gap: 8px">
+          <button style="min-height: 34px; padding: 0 14px; border-radius: 6px; border: 1px solid #CDD2DA; background: #FFFFFF; font: inherit; font-weight: 600; cursor: pointer">開啟日誌資料夾</button>
+          <button style="min-height: 34px; padding: 0 14px; border-radius: 6px; border: 1px solid #CDD2DA; background: #FFFFFF; font: inherit; font-weight: 600; cursor: pointer">匯出…</button>
+        </div>
+      </div>
+      <div style="display: flex; gap: 12px; align-items: center; flex-wrap: wrap">
+        <div role="group" aria-label="等級" style="display: flex; border: 1px solid #CDD2DA; border-radius: 6px; overflow: hidden; background: #FFFFFF">
+          <button style="border: 0; padding: 6px 12px; background: #2450D8; color: #FFFFFF; font: inherit; font-weight: 600">全部</button>
+          <button style="border: 0; border-left: 1px solid #CDD2DA; padding: 6px 12px; background: #FFFFFF; font: inherit">資訊</button>
+          <button style="border: 0; border-left: 1px solid #CDD2DA; padding: 6px 12px; background: #FFFFFF; font: inherit">警告 <span style="color: #9A4508; font-weight: 600">2</span></button>
+          <button style="border: 0; border-left: 1px solid #CDD2DA; padding: 6px 12px; background: #FFFFFF; font: inherit">錯誤 <span style="color: #A12B2B; font-weight: 600">1</span></button>
+        </div>
+        <label style="display: flex; align-items: center; gap: 6px; color: #5B616E">元件<select style="min-height: 30px; border: 1px solid #CDD2DA; border-radius: 6px; font: inherit; color: #15171C"><option>全部</option><option>閘道</option><option>路由</option><option>MCP</option><option>CLI</option><option>資料庫</option></select></label>
+        <label style="display: flex; align-items: center; gap: 6px; color: #5B616E">搜尋<input placeholder="成員、route、錯誤碼" style="width: 200px; min-height: 30px; border: 1px solid #CDD2DA; border-radius: 6px; font: inherit; padding: 0 8px"></label>
+        <label style="display: flex; align-items: center; gap: 6px; margin-left: auto"><input type="checkbox" checked style="width: 16px; height: 16px">跟隨最新</label>
+      </div>
+      <section style="background: #FFFFFF; border: 1px solid #E2E5EA; border-radius: 8px; overflow: hidden; font-family: Consolas, ui-monospace, monospace; font-size: 12px">
+        <div style="display: grid; grid-template-columns: 110px 56px 72px minmax(0, 1fr) 90px; padding: 7px 14px; background: #F5F6F8; border-bottom: 1px solid #E2E5EA; font-family: 'Segoe UI Variable', 'Segoe UI', 'Noto Sans TC', system-ui, sans-serif; font-size: 12px; font-weight: 600; color: #5B616E"><span>時間</span><span>等級</span><span>元件</span><span>訊息</span><span>帳本</span></div>
+        <div style="display: grid; grid-template-columns: 110px 56px 72px minmax(0, 1fr) 90px; padding: 6px 14px; border-bottom: 1px solid #EEF0F3"><span>09:41:24.330</span><span style="color: #1F43B8">資訊</span><span>CLI</span><span>codex-cli 子行程結束 exit=0，18.2 s</span><a href="Ledger.dc.html">09:41:07</a></div>
+        <div style="display: grid; grid-template-columns: 110px 56px 72px minmax(0, 1fr) 90px; padding: 6px 14px; border-bottom: 1px solid #EEF0F3"><span>09:41:06.120</span><span style="color: #1F43B8">資訊</span><span>路由</span><span>coding → codex-cli（slot 1，effort medium）</span><a href="Ledger.dc.html">09:41:07</a></div>
+        <div style="display: grid; grid-template-columns: 110px 56px 72px minmax(0, 1fr) 90px; padding: 6px 14px; border-bottom: 1px solid #EEF0F3; background: #FDF6EC"><span>09:41:06.112</span><span style="color: #9A4508; font-weight: 600">警告</span><span>路由</span><span>claude-cli 略過：冷卻至 14:00（quota_exhausted）</span><a href="Ledger.dc.html">09:41:06</a></div>
+        <div style="display: grid; grid-template-columns: 110px 56px 72px minmax(0, 1fr) 90px; padding: 6px 14px; border-bottom: 1px solid #EEF0F3; background: #E8EEFC"><span>09:30:02.004</span><span style="color: #A12B2B; font-weight: 600">錯誤</span><span>CLI</span><span>claude-cli 上游回報額度用完，冷卻至 14:00</span><a href="Ledger.dc.html">09:30:01</a></div>
+        <div style="display: grid; grid-template-columns: 110px 56px 72px minmax(0, 1fr) 90px; padding: 6px 14px; border-bottom: 1px solid #EEF0F3"><span>09:12:30.551</span><span style="color: #1F43B8">資訊</span><span>MCP</span><span>session 開啟 /mcp/coding（目前 2 個）</span><span style="color: #9AA1AD">—</span></div>
+        <div style="display: grid; grid-template-columns: 110px 56px 72px minmax(0, 1fr) 90px; padding: 6px 14px; border-bottom: 1px solid #EEF0F3; background: #FDF6EC"><span>08:43:10.020</span><span style="color: #9A4508; font-weight: 600">警告</span><span>閘道</span><span>成員 openai-api 的憑證參照 env:OPENAI_KEY 未設定</span><span style="color: #9AA1AD">—</span></div>
+        <div style="display: grid; grid-template-columns: 110px 56px 72px minmax(0, 1fr) 90px; padding: 6px 14px; border-bottom: 1px solid #EEF0F3"><span>08:43:09.870</span><span style="color: #1F43B8">資訊</span><span>閘道</span><span>啟動，綁定 127.0.0.1:8787</span><span style="color: #9AA1AD">—</span></div>
+        <div style="display: grid; grid-template-columns: 110px 56px 72px minmax(0, 1fr) 90px; padding: 6px 14px"><span>08:43:09.802</span><span style="color: #1F43B8">資訊</span><span>資料庫</span><span>schema v2 檢查通過，WAL 已啟用</span><span style="color: #9AA1AD">—</span></div>
+      </section>
+      <section style="flex: 1; min-height: 0; background: #FFFFFF; border: 1px solid #E2E5EA; border-radius: 8px; padding: 12px 16px; display: flex; flex-direction: column; gap: 8px">
+        <div style="display: flex; align-items: center; gap: 10px">
+          <h2 style="margin: 0; font-size: 14px; font-weight: 600">09:30:02.004 錯誤</h2>
+          <span style="font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: #FBE9E9; color: #A12B2B">quota_exhausted</span>
+          <a href="Ledger.dc.html" style="margin-left: auto">在帳本中查看這次呼叫</a>
+        </div>
+        <div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px 16px">
+          <div><div style="font-size: 12px; color: #5B616E">成員</div>claude-cli</div>
+          <div><div style="font-size: 12px; color: #5B616E">Route</div>coding</div>
+          <div><div style="font-size: 12px; color: #5B616E">子行程</div>exit=1，6.4 s</div>
+          <div><div style="font-size: 12px; color: #5B616E">冷卻</div>至 14:00（下一個重置點）</div>
+        </div>
+      </section>
+    </main>
+  </div>
+  <div style="height: 26px; background: #FFFFFF; border-top: 1px solid #E2E5EA; display: flex; align-items: center; gap: 20px; padding: 0 12px; font-size: 12px; color: #5B616E; flex-shrink: 0">
+    <span style="display: flex; align-items: center; gap: 6px"><svg width="8" height="8" aria-hidden="true"><circle cx="4" cy="4" r="4" fill="#1A8F55"/></svg>閘道執行中 127.0.0.1:8787</span>
+    <span>MCP 連線 2</span>
+    <span style="margin-left: auto">日誌保存 14 天 · 每檔 10 MB 輪替</span>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>
