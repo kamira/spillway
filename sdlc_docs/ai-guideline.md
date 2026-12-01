@@ -3,9 +3,9 @@
 - 專案:spillway
 - 分支(Branch):main
 - 帳本落點(Ledger root):`sdlc_docs/` ← `docs/` 已存放專案自己的企劃書、規格書與 UI 設計稿,帳本不寫入該目錄
-- 版本:v1.11
-- 日期:2026-11-08(UTC+0)
-- 狀態:已確認(2026-10-29,使用者);v1.5 記錄使用者於 2026-11-01 決定的 M3 拆分(CHG-20261101-03 決策 1);v1.6 記錄使用者於 2026-11-02 提出的 UI-8(FR-26)與 M3b 範圍(CHG-20261102-01);v1.7 記錄使用者於 2026-11-02 決定的 M4 拆分、UI-8 名稱「API 參考」與 M4b 測試方式(CHG-20261102-02 決策 1–3);v1.8 記錄 M4b(CHG-20261103-01):使用者於 2026-11-03 決定的 UI-8 版面與 Playwright 沿用已快取的 Chromium(決策 3、4)、前端為靜態頁經 `/api` 取資料(決策 5)、使用者指示語言不限定 Python(knowledge DIR-5);v1.9 記錄使用者於 2026-11-07 依 DIR-5 完成 Rust 評估後決定規劃改寫(CHG-20261107-01 決策 2);v1.10 記錄 M5 進度:測試黑箱化分兩筆 CHG(CHG-20261107-03 決策 4);v1.11 記錄使用者於 2026-11-08 決定保留 Python 版並新增 Rust 版(CHG-20261108-01 決策 1)
+- 版本:v1.12
+- 日期:2026-12-01(UTC+0)
+- 狀態:已確認(2026-10-29,使用者);v1.5 記錄使用者於 2026-11-01 決定的 M3 拆分(CHG-20261101-03 決策 1);v1.6 記錄使用者於 2026-11-02 提出的 UI-8(FR-26)與 M3b 範圍(CHG-20261102-01);v1.7 記錄使用者於 2026-11-02 決定的 M4 拆分、UI-8 名稱「API 參考」與 M4b 測試方式(CHG-20261102-02 決策 1–3);v1.8 記錄 M4b(CHG-20261103-01):使用者於 2026-11-03 決定的 UI-8 版面與 Playwright 沿用已快取的 Chromium(決策 3、4)、前端為靜態頁經 `/api` 取資料(決策 5)、使用者指示語言不限定 Python(knowledge DIR-5);v1.9 記錄使用者於 2026-11-07 依 DIR-5 完成 Rust 評估後決定規劃改寫(CHG-20261107-01 決策 2);v1.10 記錄 M5 進度:測試黑箱化分兩筆 CHG(CHG-20261107-03 決策 4);v1.11 記錄使用者於 2026-11-08 決定保留 Python 版並新增 Rust 版(CHG-20261108-01 決策 1);v1.12 記錄使用者於 2026-12-01 決定產品改為 Rust 原生桌面程式、Python 版凍結並於追齊後退役、`/api` 保留、Windows 先(CHG-20261201-01 決策 1–5,knowledge DIR-6)
 - Skill:ai-sdlc v1.69
 
 ## 0. 需求來源與優先序
@@ -34,7 +34,7 @@
 | M2 路由核心 | SQLite schema 與帳本、路由器與額度計算、LiteLLM adapter(api、local)、OpenAI 相容 HTTP API、管理 API | 路由測試全過(G3、G4) |
 | M3 CLI 與 MCP | 拆為兩筆 CHG(使用者決定 2026-11-01):**M3a**(CHG-20261101-03)claude-cli、codex-cli adapter 與子行程執行器 CliRunner、CLI 併發上限、schema v2(冷卻獨立成 `cooldowns` 表)與 v1→v2 migration、存取 token 與 `spillway init`、graceful shutdown;**M3b**(CHG-20261102-01)MCP server(Streamable HTTP + stdio 橋接 `mcp-stdio`)、MCP 設定輸出、全端點 Host/Origin 檢查——**已完成**(自動化驗收與擁有者真實冒煙皆通過,ACC-20261102-01) | 4 種工具可連線(G1、G6);閘門於 M3b 結束時驗收(已通過) |
 | M4 Web UI | 拆為兩筆 CHG(使用者決定 2026-11-02,CHG-20261102-02 決策 1):**M4a**(CHG-20261102-02,後端)設定匯入匯出(含 `dry_run`、`privileged`、replace 自動備份)、帳本 CSV 匯出、設定總覽 `GET /api/settings`、群組名稱規則與 M3b 帶入項;**M4b**(CHG-20261103-01,本筆)8 個畫面(UI-1–UI-8)、首次設定精靈畫面、M4a 帶入項(畫面需要的讀取端點與小型整理),畫面以 Playwright 自動測試(dev 相依 `playwright==1.64.1`,沿用已快取的 Chromium 1248、不下載瀏覽器;CHG-20261103-01 決策 3) | 空 DB 首呼 ≤ 10 分(G2、G5、G7);閘門於 M4b 結束時驗收 |
-| M5 雙實作(規劃中) | 使用者 2026-11-07 依 DIR-5 完成評估(`sdlc_docs/knowledge/rust-evaluation.md`)後,決定規劃改寫;2026-11-08 改為保留 Python 版並新增 Rust 版,Python 版不退役(CHG-20261108-01 決策 1,原話見 knowledge DIR-5);四項選擇見 knowledge DIR-5 規則 4。順序:CHG-20261107-01 鎖定相依 → 測試黑箱化(一)→ CHG-20261108-01 方向、spec 15 與差分管線 → Rust 骨架 CHG、設定檔驅動 adapter CHG → 黑箱化(二)→ 逐模組移植(另開 CHG,可再拆)→ 追齊差距清單後,每筆 CHG 依 DIR-5 規則 5 兩邊同時通過。Python 版的現行選型(§6)不變;Rust 骨架 CHG 開立前不新增 Rust 程式碼或建置流程(DIR-5 規則 3)。**進度**:鎖定相依已完成(CHG-20261107-01,ACC-20261107-01);測試黑箱化分兩筆 CHG(CHG-20261107-03 決策 4)——**黑箱化(一)**(CHG-20261107-03):測試控制介面 `/__test__/*`(僅測試模式)、行程契約(spec 13、14)、資料庫宣告為跨語言契約、黑箱 harness `tests/blackbox/`,轉換 behave、acceptance 與畫面測試;**黑箱化(二)**(另開 CHG):HTTP 層的 integration 測試與剩餘的行程內輔助(範圍見 CHG-20261107-03「後續 CHG」) | 各 CHG 開立時定;整體閘門見第 7 節「M5 閘門」 |
+| M5 Rust 桌面版(規劃中;原「雙實作」) | **2026-12-01 方向更新(CHG-20261201-01,knowledge DIR-6)**:產品改為 Rust 原生桌面程式(閘道服務與原生 GUI 同一行程,無 Web UI、不用 webview;畫面 D-1–D-9 見 spec 10.3);Python 版凍結只修缺陷,Rust 版追齊後由獨立 CHG 退役 Python 版;`/api` 保留給黑箱測試與腳本;平台 Windows 先;GUI 套件由 Rust 骨架 CHG 評估後決定。後續順序:Rust 骨架(含 GUI 套件評估、Windows 打包、系統匣)→ 設定檔驅動 adapter → 黑箱化(二)→ 逐模組移植 → GUI 畫面(可拆)→ macOS → Python 退役。以下為 2026-11-08 以前的紀錄,其中「Python 版不退役」已由 DIR-6 取代,其餘(順序、四項選擇、雙實作閘)適用到 Python 退役為止。使用者 2026-11-07 依 DIR-5 完成評估(`sdlc_docs/knowledge/rust-evaluation.md`)後,決定規劃改寫;2026-11-08 改為保留 Python 版並新增 Rust 版,Python 版不退役(CHG-20261108-01 決策 1,原話見 knowledge DIR-5);四項選擇見 knowledge DIR-5 規則 4。順序:CHG-20261107-01 鎖定相依 → 測試黑箱化(一)→ CHG-20261108-01 方向、spec 15 與差分管線 → Rust 骨架 CHG、設定檔驅動 adapter CHG → 黑箱化(二)→ 逐模組移植(另開 CHG,可再拆)→ 追齊差距清單後,每筆 CHG 依 DIR-5 規則 5 兩邊同時通過。Python 版的現行選型(§6)不變;Rust 骨架 CHG 開立前不新增 Rust 程式碼或建置流程(DIR-5 規則 3)。**進度**:鎖定相依已完成(CHG-20261107-01,ACC-20261107-01);測試黑箱化分兩筆 CHG(CHG-20261107-03 決策 4)——**黑箱化(一)**(CHG-20261107-03):測試控制介面 `/__test__/*`(僅測試模式)、行程契約(spec 13、14)、資料庫宣告為跨語言契約、黑箱 harness `tests/blackbox/`,轉換 behave、acceptance 與畫面測試;**黑箱化(二)**(另開 CHG):HTTP 層的 integration 測試與剩餘的行程內輔助(範圍見 CHG-20261107-03「後續 CHG」) | 各 CHG 開立時定;整體閘門見第 7 節「M5 閘門」 |
 
 ### 不納入(明確排除)
 - 多使用者、權限角色、帳號共享、對外開放的服務(spec 1.1.1)。
@@ -75,14 +75,18 @@
 | FR-17 | CLI 成員並行上限(預設 1,超過視為不可用) | NFR-6 | M3 | P1 |
 | FR-18 | MCP server:每群組端點、Bearer token、`ask`/`list_routes`/`quota_status`、list_changed、遞迴防護 | 8.1 | M3 | P0 |
 | FR-19 | MCP 設定輸出:Claude Code、Codex、Cursor、Gemini CLI、通用 stdio;模板檔維護 | 8.2 | M3 | P0 |
-| FR-20 | Web UI 7 個畫面(UI-1–UI-7)與拖曳規則;畫面已實作(CHG-20261103-01,靜態頁經 `/api` 取資料;閘門見第 7 節) | 10 | M4b | P0 |
+| FR-20 | Web UI 7 個畫面(UI-1–UI-7)與拖曳規則(Python 版,凍結至退役;桌面版見 FR-28);畫面已實作(CHG-20261103-01,靜態頁經 `/api` 取資料;閘門見第 7 節) | 10 | M4b | P0 |
 | FR-21 | YAML 設定匯入(merge/replace、單一交易、`dry_run` 預覽、replace 前自動備份、回應 `privileged`)與匯出(不含憑證、不含 payload) | 3、9.2 | M4a | P0 |
 | FR-22 | 首次設定精靈(後端資料來源 `GET /api/settings` 的 `first_run`、`token_issued`、`counts` 屬 M4a;畫面屬 M4b,已實作為獨立頁 `/ui/wizard.html`:成員 → 測試呼叫 → route → 完成,CHG-20261103-01 決策 18、25) | 9.2.7、10(UI-7) | M4a(後端)、M4b(畫面) | P1 |
 | FR-23 | 每個 adapter 模組可設定可用模型清單(`models.yaml`,local 可另查上游);能力預設跟著模型走 | 7.6.4;design D12 | M2 | P0 |
 | FR-24 | 後台以連動選單選取 kind → provider → model,effort 選單只列模型支援的等級;資料來自 `GET /api/adapters`;保留「其他(手動輸入)」;畫面已實作(UI-2、UI-4,CHG-20261103-01) | 9.2.2、10.2;design D13 | M2(端點)、M4b(畫面) | P0 |
 | FR-25 | 訂閱制 CLI 與 API 為不同模組;模組宣告 `cardinality`(single/multiple),建立成員與匯入時強制;內建模組 claude_cli、codex_cli(single)、anthropic_api、openai_api、litellm(multiple) | 2.1.4、7.6.5、7.6.9、9.2.3;design D14、D15 | M2(api 與 litellm)、M3(CLI) | P0 |
-| FR-26 | Web UI「MCP 介面目錄」畫面 UI-8(標籤名稱「**API 參考**」,使用者 2026-11-02 決定,CHG-20261102-02 決策 2):**只列 MCP 介面**(連線、工具、通知、錯誤碼四大類,可折疊索引),不列前後端之間的 `/api/*` 與 `/v1`;內容於執行期由 `spillway.api.mcp.mcp_catalog(app, group)` 產生、與程式一致;M3b 只提供資料來源;畫面已於 M4b 實作(CHG-20261103-01,資料經 `GET /api/mcp/catalog`,版面為群組選單 + 可折疊索引 + 內容窗格)。FR-20 維持 UI-1–UI-7,UI-8 只由本條描述 | 10(UI-8)、AC-22;design D37、D43 | M4b | P1 |
-| FR-27 | 跨實作一致性:Python 版與 Rust 版對同一輸入產生語意相同的輸出(對外回應、送往上游的請求、資料庫資料列);測試能共用則共用,不能共用則各自獨立,並由差分比對保證;Rust 版尚未實作的功能列於差距清單,追齊後兩邊同步 | 15;knowledge DIR-5;design D45 | M5 | P0 |
+| FR-26 | Web UI「MCP 介面目錄」畫面 UI-8(Python 版,凍結至退役;桌面版改為 D-4 的說明視窗,spec 12.4)(標籤名稱「**API 參考**」,使用者 2026-11-02 決定,CHG-20261102-02 決策 2):**只列 MCP 介面**(連線、工具、通知、錯誤碼四大類,可折疊索引),不列前後端之間的 `/api/*` 與 `/v1`;內容於執行期由 `spillway.api.mcp.mcp_catalog(app, group)` 產生、與程式一致;M3b 只提供資料來源;畫面已於 M4b 實作(CHG-20261103-01,資料經 `GET /api/mcp/catalog`,版面為群組選單 + 可折疊索引 + 內容窗格)。FR-20 維持 UI-1–UI-7,UI-8 只由本條描述 | 10(UI-8)、AC-22;design D37、D43 | M4b | P1 |
+| FR-28 | 桌面程式:閘道服務與原生 GUI 同一行程,畫面 D-1–D-9(取代 Web UI 的 UI-1–UI-8;Python 版 Web UI 凍結至退役)、系統匣常駐、關閉視窗不中斷閘道、登入時自動啟動、低額度通知、單一實例 | 10.3、10.7、AC-26;knowledge DIR-6 | M5 | P0 |
+| FR-29 | 總覽趨勢線:每成員近 7 天每日花費或請求數、冷卻日標示、日均、點選跳至帳本 | 10.4、AC-23 | M5 | P1 |
+| FR-30 | 日誌頁與日誌檔:閘道事件、等級與元件篩選、與帳本互相跳轉;不含 prompt、回應、token;保存與輪替可調整 | 10.5、AC-24、NFR-4 | M5 | P1 |
+| FR-31 | Context 視窗:由帳本開啟單次嘗試的請求與回應,可複製、前後翻閱 | 10.6、AC-25 | M5 | P2 |
+| FR-27 | 跨實作一致性(適用到 Python 版退役為止,DIR-6 規則 3):Python 版與 Rust 版對同一輸入產生語意相同的輸出(對外回應、送往上游的請求、資料庫資料列);測試能共用則共用,不能共用則各自獨立,並由差分比對保證;Rust 版尚未實作的功能列於差距清單,追齊後兩邊同步 | 15;knowledge DIR-5;design D45 | M5 | P0 |
 
 ## 5. 非功能需求
 
@@ -93,11 +97,12 @@
 | 效能 | 路由決策 P95 < 20 ms;`/api/dashboard` P95 < 200 ms(100 成員、10,000 列帳本) | NFR-1、NFR-2 |
 | 安全 | 預設只綁 127.0.0.1;資料庫、匯出檔、日誌無金鑰明文;`usage_ledger` 不存內容,payload 過期 1 小時內刪除 | NFR-3、NFR-4、NFR-5 |
 | 並行 | CLI 成員同時執行數上限預設 1,超過不排隊 | NFR-6 |
-| 相容性 | Python 3.11+(Python 版;Rust 版的工具鏈版本由 Rust 骨架 CHG 指定);macOS、Linux、Windows | NFR-7(驗收只在 macOS,見第 6 節 Q2) |
+| 相容性 | Python 3.11+(Python 版,POSIX-only,Windows 上以 WSL 開發與測試);Rust 桌面版先支援 Windows,工具鏈版本由 Rust 骨架 CHG 指定 | NFR-7(驗收平台見第 6 節 Q2) |
 | 可維護性 | 新增供應商只加 adapter 檔;新增 MCP 設定輸出的工具只加模板檔與 `TOOL_FORMATS` 一行;CLI 參數、上游訊號規則放在成員設定 | 7.1.2、8.2.3、5.3.1、6.3.2 |
 
 ## 6. 限制與假設
 
+- 限制(2026-12-01,DIR-6):產品為 Rust 原生桌面程式,不提供 Web UI、不用 webview;GUI 在行程內呼叫核心,`/api` 保留給黑箱測試與腳本;GUI 套件由 Rust 骨架 CHG 決定。Python 版凍結(只修缺陷),Rust 版追齊後退役;下一行的 Python 版選型與前端限制只適用到 Python 退役。
 - 限制:Python 版技術選型 Python + FastAPI + LiteLLM SDK + SQLite(WAL)(企劃書第六節)。前端為靜態頁加少量 JavaScript,經 `/api` 取資料(企劃書第六節授權由規格書定案;spec 10),不引入前端建置流程;語言不限定 Python,見 DIR-5。Rust 版(同 repo `rust/`,執行檔 `spillway-rs`,CHG-20261108-01 決策 7)的相依由 Rust 骨架 CHG 審議(決策 10);兩版的對外行為依 spec 15 一致。
 - 限制:遠端為公開 repo https://github.com/kamira/spillway(`origin`,預設分支 main);目前無 CI。
 - 限制:威脅模型僅擁有者本人本機使用(knowledge DIR-2)。
@@ -107,6 +112,7 @@
   - Q1 上游驗證策略:自動測試以**假上游**執行——假的 `claude`、`codex` 執行檔與假 API 回傳規格書定義的輸出、錯誤與訊號(5.3.1),可重複執行;額度用完、429、重置後恢復只在假上游驗證。每個里程碑閘門另由擁有者以真實帳號手動執行一次**真實冒煙**(含 AC-9 接 4 種工具),結果記入該 ACC。
     Q1 補充(2026-11-08,CHG-20261108-01):Rust 版沿用同一策略,自動測試以假上游執行;差分比對由假上游擷取上游請求,只記錄 header 名稱,不記錄值。假上游不等於真實上游,M5 閘門另列 Rust 真實冒煙。
   - Q2 平台驗收:驗收只在 macOS 執行;Linux、Windows 在 ACC 明標「未涵蓋」,待加上 CI matrix 後補驗。程式仍依 NFR-7 寫成跨平台(路徑、子行程、keyring)。
+    Q2 修訂(2026-12-01,CHG-20261201-01 決策 5、13;使用者選「Windows 先」):Rust 桌面版的驗收平台為 Windows,macOS 與 Linux 在 ACC 標「未涵蓋」,macOS 另開 CHG。Python 版(POSIX-only)在凍結期間的驗收於 Windows 上的 WSL(Ubuntu)執行,ACC 註明環境。
 - 待確認:無。
 
 ## 7. 驗收條件
@@ -117,7 +123,8 @@
 - [x] M3 閘門(ACC-20261102-01,2026-11-02 通過;M3a 冒煙見 ACC-20261101-02):AC-1、AC-2、AC-9、AC-11、AC-12、AC-16、AC-17 通過(AC-1、AC-2、AC-12、AC-16、AC-17 的前置條件用到 claude-sub;AC-11 依 CHG-20261102-01 決策 1 改為直接驗證遞迴防護:`/mcp` 帶 `X-Spillway-Depth: 1` 或 `SPILLWAY_DEPTH=1` 的 `mcp-stdio` 被拒);NFR-6 量測達標。閘門已於 M3b 結束時驗收通過(ACC-20261102-01);M3a 先以假執行檔驗證 AC-1、AC-2、AC-12、AC-16 與 AC-17 的 CLI 版、NFR-6,並由擁有者以真實 claude、codex 各冒煙一次(記入 ACC-20261101-02);AC-9、AC-11 屬 M3b。M3b(CHG-20261102-01)範圍已完成、自動化驗收通過;擁有者已以 4 種工具真實冒煙並記入 ACC-20261102-01,全數通過(AC-9;Gemini CLI 依 UD-1(CHG-20261102-01):其 HTTP headers 路徑失敗時改用 stdio variant,headers 或 stdio 任一成功即算 AC-9 通過,並於 ACC 記錄採用路徑與 headers 結果)。
 - [x] M4 閘門:AC-6、AC-8、AC-10、AC-20、AC-21、AC-22 通過;NFR-4 對資料庫、匯出檔、日誌三者搜尋命中數為 0。M4 閘門(含 AC-10、NFR-4)於 M4b 驗收;M4a(CHG-20261102-02)提供 AC-10 的自動化判準(匯出 → 空資料庫 replace 匯入 → 再匯出逐位元組相同)與 NFR-4 的匯出部分。M4b(CHG-20261103-01)以 Playwright(dev 相依 `playwright==1.64.1`,沿用已快取的 Chromium 1248,不下載瀏覽器)自動驗收,AC-8 計時與畫面目視由擁有者手動執行;ACC-20261103-01 通過(含擁有者步驟,2026-11-07),已勾選。
 - [ ] M5 閘門(CHG-20261108-01 決策 5、AM-12;knowledge DIR-5 規則 5):差距清單追齊(`tests/parity/rust_gaps.toml` 清空,`impl_dependent.toml` 的 `on_rust = replace` 都有替代測試,spec 15 狀態表沒有待定義列);共用黑箱測試與 `tests/parity` 差分比對在兩個實作都通過;Rust 真實冒煙由擁有者以真實帳號手動執行並記入 ACC,屬 DIR-4 規則 3(b),Rust 骨架 CHG 不適用。清單清空不等於功能齊全(清單只含已存在的測試)。
-- [ ] 全部:每個閘門在 macOS 通過,並附擁有者的真實冒煙結果(Q1);Linux、Windows 標「未涵蓋」(Q2)。
+- [ ] M5 閘門補充(CHG-20261201-01):除上列外,桌面版 AC-23–AC-26 通過,AC-6、AC-20、AC-21 以桌面畫面通過(spec 12.4);擁有者在 Windows 上以桌面版真實冒煙(含 AC-9 接 4 種工具)。Python 退役 CHG 在 M5 閘門通過後開立。
+- [ ] 全部:M2–M4 閘門在 macOS 通過,M5 起在 Windows 通過,並附擁有者的真實冒煙結果(Q1);其餘平台標「未涵蓋」(Q2 與其修訂)。
 
 ## 7.1 變更歷程
 
@@ -135,6 +142,7 @@
 | v1.9 | 2026-11-07 | CHG-20261107-01:「M4 之後」改為 M5 Rust 改寫(規劃中);記錄使用者 2026-11-07 的決定(四項選擇與順序,knowledge DIR-5 規則 4) |
 | v1.10 | 2026-11-08 | CHG-20261107-03:M5 列補進度——鎖定相依已完成;測試黑箱化分兩筆,本筆為黑箱化(一)(控制介面、harness,轉換 behave、acceptance、畫面測試),integration 於黑箱化(二) |
 | v1.11 | 2026-11-08 | CHG-20261108-01(使用者決定 2026-11-08,決策 1):M5 改為雙實作,保留 Python 版並新增 Rust 版,取消原訂的 Python 版退役;新增 FR-27(spec 15 跨實作一致性)、M5 閘門(含 Rust 真實冒煙);§5 相容性、§6 選型與 Q1 補充 Rust 版的適用方式 |
+| v1.12 | 2026-12-01 | CHG-20261201-01(使用者決定 2026-12-01,決策 1–5;knowledge DIR-6):M5 改為 Rust 原生桌面版,取代「Python 版不退役」——Python 版凍結,Rust 版追齊後退役;新增 FR-28–FR-31(桌面程式、趨勢線、日誌、Context 視窗,spec 10.3–10.7、AC-23–AC-26);FR-27 加註適用期;§5 相容性、§6 限制與 Q2 修訂(驗收平台改 Windows);§7 M5 閘門補充 |
 
 ## 8. AI 開發約定
 
