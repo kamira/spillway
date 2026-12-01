@@ -248,7 +248,7 @@ SPILLWAY_IMPL=python SPILLWAY_CMD="/path/to/spillway" .venv/bin/python -m pytest
 
 ### 雙實作方向與差距清單
 
-Python 版不退役，之後在同一個 repo 新增 Rust 版（DIR-5、CHG-20261108-01）。目前還沒有 Rust 程式；Rust 骨架與設定檔驅動的 adapter 由後續的 CHG 處理。兩邊的輸入輸出以 `docs/spec.md` §15 的「語意一致」為準：比對狀態碼、契約 header、JSON 內容、資料庫資料列與送往上游的請求，不定值依 §15 正規化，log 事件內容不比對。
+2026-12-01 起方向改為 Rust 原生桌面版（DIR-6、CHG-20261201-01）：Python 版凍結，Rust 版追齊後退役；追齊之前沿用 2026-11-08 的雙實作安排（DIR-5、CHG-20261108-01），本節的差分比對與差距清單適用到 Python 退役為止。目前還沒有 Rust 程式；Rust 骨架與設定檔驅動的 adapter 由後續的 CHG 處理。兩邊的輸入輸出以 `docs/spec.md` §15 的「語意一致」為準：比對狀態碼、契約 header、JSON 內容、資料庫資料列與送往上游的請求，不定值依 §15 正規化，log 事件內容不比對。
 
 `tests/parity/` 是差分比對：同一份語料由兩側各跑一次，再依 §15 比較。本階段的第二側是 `tests/parity/mutant_wrapper.py`，它包裝同一份 Python 並改動線上內容，只能證明比對管線抓得到差異，不能證明 Rust 版一致。
 
