@@ -2,9 +2,10 @@
 # 來源:crates.io sparse index 中繼資料;未下載 crate、未執行建置。
 # build_script_hint / proc_macro_hint 為推定;擁有者 cargo fetch 後以 --meta 重產,改為確切的 build_script / proc_macro。
 # exact_targets = true 時,確切欄只涵蓋 cargo tree 列出、該目標平台實際會編譯的套件;其他套件仍是推定欄。
-audited_at = "2026-12-01T07:26:19Z"
+audited_at = "2026-12-01T08:44:41Z"
 lock = "Cargo.lock"
 exact_targets = true
+exact_target = "x86_64-pc-windows-gnu"
 [[package]]
 name = "ab_glyph"
 version = "0.2.32"
@@ -2394,8 +2395,8 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 published_at = "2026-10-16T22:56:46Z"
 yanked = false
 rust_version = "1.65"
-build_script_hint = ""
-proc_macro_hint = false
+build_script = true
+proc_macro = false
 
 [[package]]
 name = "libloading"
@@ -3322,8 +3323,8 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 published_at = "2026-08-14T08:27:51Z"
 yanked = false
 rust_version = "1.63"
-build_script_hint = ""
-proc_macro_hint = false
+build_script = false
+proc_macro = false
 
 [[package]]
 name = "plain"
@@ -5397,8 +5398,8 @@ checksum = "147a5c80aabfbf0c7d901cb5895d1de30ef2907eb21fbbab29ca94c5b08b1a78"
 published_at = "2024-07-03T19:43:58Z"
 yanked = false
 rust_version = "1.56"
-build_script_hint = ""
-proc_macro_hint = false
+build_script = true
+proc_macro = false
 
 [[package]]
 name = "windows_x86_64_gnullvm"
@@ -5435,8 +5436,8 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 published_at = "2024-07-03T19:44:07Z"
 yanked = false
 rust_version = "1.56"
-build_script = true
-proc_macro = false
+build_script_hint = ""
+proc_macro_hint = false
 
 [[package]]
 name = "winit"
