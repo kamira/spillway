@@ -4,3 +4,7 @@ __pycache__/
 .pytest_cache/
 artifacts/
 .claude/
+
+# CHG-20261201-02:Rust 建置輸出
+rust/target/
+rust/poc/*/target/
