@@ -65,6 +65,10 @@ fn main() -> Result<(), slint::PlatformError> {
     tray.on_quit_app(|| {
         slint::quit_event_loop().ok();
     });
+    // 功能表「檔案 › 結束」
+    ui.on_quit(|| {
+        slint::quit_event_loop().ok();
+    });
 
     ui.show()?;
     tray.show()?;
