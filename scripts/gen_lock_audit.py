@@ -61,13 +61,13 @@ def tree_set(tree_path: pathlib.Path) -> set[tuple[str, str]]:
     return out
 
 
-def exact_targets(meta_path: pathlib.Path | None, tree_path: pathlib.Path | None) -> dict[tuple[str, str], tuple[bool, bool]]:
+def exact_targets(meta_path: pathlib.Path | None, tree_paths: list[pathlib.Path]) -> dict[tuple[str, str], tuple[bool, bool]]:
     if meta_path is None:
         return {}
-    if tree_path is None:
+    if not tree_paths:
         raise SystemExit("--meta 必須搭配 --tree(界定實際會編譯的套件)")
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    built = tree_set(tree_path)
+    built = set().union(*(tree_set(t) for t in tree_paths))
     out: dict[tuple[str, str], tuple[bool, bool]] = {}
     for pkg in meta["packages"]:
         if (pkg["name"], pkg["version"]) not in built:
@@ -77,13 +77,13 @@ def exact_targets(meta_path: pathlib.Path | None, tree_path: pathlib.Path | None
     return out
 
 
-def audit(lock_path: pathlib.Path, meta_path: pathlib.Path | None, tree_path: pathlib.Path | None, target: str | None = None) -> int:
+def audit(lock_path: pathlib.Path, meta_path: pathlib.Path | None, tree_paths: list[pathlib.Path], targets: list[str]) -> int:
     lock = tomllib.loads(lock_path.read_text(encoding="utf-8"))
     pkgs = [p for p in lock["package"] if "source" in p]
     names = sorted({p["name"] for p in pkgs})
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
         index = dict(zip(names, pool.map(fetch_index, names)))
-    exact = exact_targets(meta_path, tree_path)
+    exact = exact_targets(meta_path, tree_paths)
     now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
     problems: list[str] = []
     rows: list[str] = []
@@ -140,7 +140,7 @@ def audit(lock_path: pathlib.Path, meta_path: pathlib.Path | None, tree_path: pa
         f"audited_at = {toml_str(now.isoformat().replace('+00:00', 'Z'))}",
         f"lock = {toml_str(lock_path.name)}",
         f"exact_targets = {'true' if exact else 'false'}",
-        *([f"exact_target = {toml_str(target)}"] if exact and target else []),
+        *([f"exact_target = {toml_str(', '.join(targets))}"] if exact and targets else []),
         "",
     ]
     (out_dir / "lock-audit.toml").write_text("\n".join(header) + "\n\n".join(rows) + "\n", encoding="utf-8", newline="\n")
@@ -155,8 +155,8 @@ def audit(lock_path: pathlib.Path, meta_path: pathlib.Path | None, tree_path: pa
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--meta", type=pathlib.Path)
-    ap.add_argument("--tree", type=pathlib.Path)
-    ap.add_argument("--target", help="確切編譯集合對應的目標平台(寫入稽核檔 exact_target)")
+    ap.add_argument("--tree", type=pathlib.Path, action="append", default=[], help="可重複;多個目標平台時取聯集")
+    ap.add_argument("--target", action="append", default=[], help="可重複;確切編譯集合對應的目標平台(寫入稽核檔 exact_target)")
     ap.add_argument("locks", nargs="+", type=pathlib.Path)
     args = ap.parse_args(argv)
     if args.meta and len(args.locks) != 1:
