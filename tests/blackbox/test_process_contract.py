@@ -34,8 +34,13 @@ TOKEN_CHARS = re.compile(r"[A-Za-z0-9_-]{43}")
 
 def _serve_once(home: Path, *args: str, extra: dict[str, str] | None = None,
                 timeout: float = 60) -> subprocess.CompletedProcess[str]:
-    return subprocess.run([*spillway_cmd(), "serve", *args], env=child_env(home, extra=extra),
-                          cwd=str(home.parent), capture_output=True, text=True, timeout=timeout)
+    try:
+        return subprocess.run([*spillway_cmd(), "serve", *args], env=child_env(home, extra=extra),
+                              cwd=str(home.parent), capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        # 這些情境的 serve 都應自行結束;逾時(subprocess.run 已終止子行程)以斷言失敗回報,
+        # 讓「實作不支援而照常啟動」在差距機制下算預期失敗(CHG-20261201-02 T10;仲裁 A1 只接受 AssertionError)
+        raise AssertionError(f"serve 未在 {timeout} 秒內結束") from None
 
 
 def _spec_token_prefix() -> bytes:

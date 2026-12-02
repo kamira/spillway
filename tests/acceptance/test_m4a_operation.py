@@ -51,6 +51,7 @@ import pytest
 import yaml
 
 from tests.acceptance import procs
+from tests.acceptance.results import artifacts_dir
 from tests.blackbox.db import ACCESS_TOKEN_KEY, build_db, read_db
 from tests.blackbox.harness import Serve, child_env, run_cli
 from tests.blackbox.mask import redact_tokens
@@ -63,7 +64,7 @@ pytestmark = [
 ]
 
 REPO_ROOT = procs.REPO_ROOT
-ARTIFACTS = REPO_ROOT / "artifacts" / "m4a"
+ARTIFACTS = artifacts_dir("m4a")   # rust 時為 artifacts/m4a/rust(CHG-20261201-02 T10 ⑤)
 HTTP_LOG = ARTIFACTS / "http-log.jsonl"
 RESULTS = ARTIFACTS / "operation-results.json"
 LOG_KEYS = {"method", "path", "status", "elapsed_ms"}

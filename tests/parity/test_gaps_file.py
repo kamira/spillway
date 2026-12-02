@@ -54,8 +54,11 @@ def collected() -> dict[str, set[str]]:
 # ================================================================ L1:實際檔案
 
 
-def test_rust_gaps_file_ships_empty_and_valid():
-    assert gaps.load_gaps(gaps.RUST_GAPS_FILE) == []
+def test_rust_gaps_file_is_valid_and_dated():
+    """CHG-20261108-01 出貨時為空;CHG-20261201-02 T10 依 Rust 骨架實際結果產生。每項都要能解析,`since` 指向 CHG。"""
+    loaded = gaps.load_gaps(gaps.RUST_GAPS_FILE)
+    assert all(g.since.startswith("CHG-") for g in loaded)
+    assert len({g.id for g in loaded}) == len(loaded), "差距清單有重複 id"
 
 
 def test_gap_ids_exist_in_real_collection(collected):
@@ -99,9 +102,9 @@ def test_impl_dependent_deselectable_entries_are_not_protected(collected):
     assert not bad, bad
 
 
+# test_m4b_operation 於 CHG-20261201-02 T10 依 DIR-6 規則 1 改為 not_applicable(Web UI 的操作驗收),不再是 gap
 @pytest.mark.parametrize("entry_id", [
     "tests/blackbox/test_control_contract.py::test_cli_subprocess_does_not_inherit_knobs",
-    "tests/acceptance/test_m4b_operation.py::test_m4b_operation",
 ])
 def test_adapter_paths_gaps_state_their_exit_condition(entry_id):
     rows = tomllib.loads(gaps.IMPL_DEPENDENT_FILE.read_text(encoding="utf-8"))["entry"]
