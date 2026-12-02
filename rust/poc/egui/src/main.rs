@@ -23,6 +23,12 @@ impl eframe::App for Shell {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
+        // 功能表「檔案 › 結束」
+        if self.app.quit_requested {
+            self.app.quit_requested = false;
+            self.quitting.store(true, Ordering::SeqCst);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
