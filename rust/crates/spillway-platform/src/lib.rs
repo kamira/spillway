@@ -93,6 +93,88 @@ fn lock_exclusive_nonblocking(file: &File) -> Result<(), LockError> {
     if err.raw_os_error() == Some(ERROR_LOCK_VIOLATION as i32) { Err(LockError::Busy) } else { Err(LockError::Io(err)) }
 }
 
+/// serve 的前置檢查(spec 14.1 結束碼 1):試綁 `addr` 後立即關閉,**不 listen**——
+/// 開始監聽之前不得有連線被接受(TOKEN_NOTICE 必須先於監聽寫出,spec 14.2.2)。
+/// POSIX 與 Python 版相同(`SO_REUSEADDR` + `bind`);Windows 的 std 沒有「只綁不聽」,改用綁定後立即關閉的
+/// `TcpListener`(期間極短;Windows 不設 `SO_REUSEADDR`,否則可能搶到他人的埠)。
+pub fn probe_bind(addr: std::net::SocketAddrV4) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        // SAFETY:所有指標指向本函式的區域變數;fd 在每條路徑都關閉。
+        unsafe {
+            let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+            if fd < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let one: libc::c_int = 1;
+            let mut sa: libc::sockaddr_in = std::mem::zeroed();
+            sa.sin_family = libc::AF_INET as libc::sa_family_t;
+            sa.sin_port = addr.port().to_be();
+            sa.sin_addr = libc::in_addr { s_addr: u32::from(*addr.ip()).to_be() };
+            let rc = if libc::setsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_REUSEADDR,
+                (&one as *const libc::c_int).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            ) != 0
+            {
+                -1
+            } else {
+                libc::bind(fd, (&sa as *const libc::sockaddr_in).cast(), std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t)
+            };
+            let err = io::Error::last_os_error();
+            libc::close(fd);
+            if rc != 0 { Err(err) } else { Ok(()) }
+        }
+    }
+    #[cfg(windows)]
+    {
+        std::net::TcpListener::bind(addr).map(drop)
+    }
+}
+
+/// POSIX:正常關閉後以 SIGTERM 結束自己(spec 14.1:shell 看到 143,`subprocess` 看到 −15)。
+/// 先把處置改回預設(tokio 已裝 handler),再送出訊號;不會返回。
+#[cfg(unix)]
+pub fn exit_by_sigterm() -> ! {
+    // SAFETY:只改本行程的訊號處置並對自己送訊號。
+    unsafe {
+        libc::signal(libc::SIGTERM, libc::SIG_DFL);
+        libc::raise(libc::SIGTERM);
+    }
+    // 理論上到不了;保底以 143 結束
+    std::process::exit(143)
+}
+
+/// **僅供測試**(T9 L4 `win_exit.rs`):對 `pid` 所在的主控台送 Ctrl-C 或 Ctrl-Break。
+/// 本行程暫時脫離自己的主控台、附加到目標主控台,先裝一個吞掉所有事件的 handler 保護自己,
+/// 對整個主控台送事件,再脫離。目標必須有自己的主控台(例如以 `CREATE_NO_WINDOW` 啟動)。
+#[cfg(windows)]
+#[doc(hidden)]
+pub fn send_console_ctrl(pid: u32, ctrl_break: bool) -> io::Result<()> {
+    use windows_sys::Win32::System::Console::{
+        AttachConsole, CTRL_BREAK_EVENT, CTRL_C_EVENT, FreeConsole, GenerateConsoleCtrlEvent, SetConsoleCtrlHandler,
+    };
+    unsafe extern "system" fn swallow(_: u32) -> i32 {
+        1
+    }
+    // SAFETY:僅呼叫主控台 API;handler 為靜態函式。
+    unsafe {
+        FreeConsole();
+        if AttachConsole(pid) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        SetConsoleCtrlHandler(Some(swallow), 1);
+        let ok = GenerateConsoleCtrlEvent(if ctrl_break { CTRL_BREAK_EVENT } else { CTRL_C_EVENT }, 0);
+        let err = io::Error::last_os_error();
+        // 事件是非同步送達;稍等再脫離,避免脫離時自己的 handler 還沒處理完
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        FreeConsole();
+        if ok == 0 { Err(err) } else { Ok(()) }
+    }
+}
+
 /// 兩個既存路徑是否指向同一個檔案或目錄(POSIX:裝置號 + inode;Windows:磁碟區序號 + 檔案索引)。
 /// 會解開符號連結、junction、subst 磁碟與 8.3 短檔名;任一不存在或無法開啟時回傳 `Err`。
 pub fn same_file(a: &Path, b: &Path) -> io::Result<bool> {
