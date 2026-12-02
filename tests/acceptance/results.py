@@ -13,10 +13,16 @@ ARTIFACTS = REPO_ROOT / "artifacts" / "m2"
 RESULTS_FILE = ARTIFACTS / "acceptance-results.json"
 
 
+def artifacts_dir(milestone: str) -> Path:
+    """`artifacts/<milestone>`;`SPILLWAY_IMPL=rust` 時為其下的 `rust/` 子目錄,不覆蓋 Python 版的產物
+    (CHG-20261108-01 AM-11;CHG-20261201-02 T10 ⑤:m2 的量測與 http-log,m3a–m4b 的 operation-results 與 http-log)。"""
+    root = REPO_ROOT / "artifacts" / milestone
+    return root / "rust" if spillway_impl() == "rust" else root
+
+
 def _results_file() -> Path:
     """`SPILLWAY_IMPL=rust` 時寫入獨立子目錄,不覆蓋 Python 版的量測(AM-11)。"""
-    root = ARTIFACTS / "rust" if spillway_impl() == "rust" else ARTIFACTS
-    return root / RESULTS_FILE.name
+    return artifacts_dir("m2") / RESULTS_FILE.name
 
 
 def record_result(key: str, value: Any) -> None:

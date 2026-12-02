@@ -486,3 +486,22 @@ def test_seeded_echo_plain_on_both_sides_is_equal():
     a, b = _seeded_pair(SEEDED_PARAMS_KEY, SEEDED_PARAMS_KEY)
     report = compare_captures(a, b)
     assert report.ok, report.text()
+
+
+# ---------------------------------------------------------------- 15.5.4 重複鍵(CHG-20261201-02 T10;CHG-20261108-01 已知限制 22)
+
+
+@pytest.mark.parametrize("text", ['{"a": 1, "a": 1}', '{"a": 1, "a": 2}', '{"x": {"k": true, "k": false}}', '[{"b": 0, "b": 0}]'])
+def test_strict_parser_rejects_duplicate_keys(text):
+    with pytest.raises(ValueError):
+        parse_strict(text)
+
+
+def test_duplicate_key_body_is_a_shape_violation_even_if_last_value_matches():
+    a, b = sample_capture("a"), sample_capture("b")
+    body = json.loads(a.exchanges[0].body)
+    key, value = next(iter(body.items()))
+    raw = json.dumps(body)[:-1] + ", " + json.dumps(key) + ": " + json.dumps(value) + "}"
+    b.exchanges[0] = replace(b.exchanges[0], body=raw.encode())
+    report = compare_captures(a, b)
+    assert any(d.path == "$" and d.kind == "shape" and d.side == "b" for d in report.differences), report.text()

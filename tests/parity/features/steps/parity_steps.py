@@ -10,6 +10,7 @@ from pathlib import Path
 
 from behave import given, then, when
 
+from tests.blackbox.harness import spillway_cmd
 from tests.parity import gaps
 from tests.parity.corpus import CORPUS_KEYS
 from tests.parity.runner import mutant_cmd, run_corpus
@@ -25,7 +26,7 @@ def _results_text(context) -> str:
 
 @given("第一實作與第二實作都是 Python 版")
 def step_both_python(context):
-    context.cmd_b = None
+    context.cmd_b = spillway_cmd()   # 明確指定:不受 SPILLWAY_PARITY_CMD_B 影響
 
 
 @given("第一實作是 Python 版,第二實作是會改動回應 JSON body 的突變 wrapper")

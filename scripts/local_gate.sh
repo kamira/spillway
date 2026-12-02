@@ -1,11 +1,13 @@
 #!/bin/bash
-# 本機閘(CHG-20261108-01 T4;AM-11):Python 全量閘四段 + tests/parity,結果寫入 artifacts/gate/<sha>.json。
+# 本機閘(CHG-20261108-01 T4;AM-11;CHG-20261201-02 T10):Python 全量閘四段 + tests/parity + Rust 側,結果寫入 artifacts/gate/<sha>.json。
 #
-#   scripts/local_gate.sh
+#   SPILLWAY_PARITY_CMD_B=<Rust 版 spillway-rs 路徑> scripts/local_gate.sh
 #
 # 必須前景執行(含 SIGINT 類測試,不可放到背景);全程超過 10 分鐘。任一段失敗就以非 0 結束,但每一段都會跑完並回報。
 # 終端輸出只有測試 id、狀態與計數,不轉印失敗內容(可能含秘密;spec 15.10.4);要看細節時單獨重跑該測試。
-# 本筆沒有 Rust 程式,這裡只驗 Python 版;報告以 rust_side.exists = false 明寫。
+#
+# 第二實作(DIR-5 規則 5 (c)):未設 SPILLWAY_PARITY_CMD_B、或其執行檔不存在、不可執行,判失敗(結束碼 1),不得略過。
+# 第一側(Python)各段看不到 SPILLWAY_PARITY_CMD_B 與 SPILLWAY_CMD;需要第二實作的段落(skeleton、cross-open、Rust 側)明確帶入。
 set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd) || exit 2
@@ -15,6 +17,16 @@ if [ ! -x "$PY" ]; then
   echo "local_gate: 找不到 $PY" >&2
   exit 2
 fi
+B=${SPILLWAY_PARITY_CMD_B:-}
+if [ -z "$B" ]; then
+  echo "local_gate: 未設 SPILLWAY_PARITY_CMD_B(Rust 版執行檔);雙實作閘不得略過(DIR-5 規則 5 (c))" >&2
+  exit 1
+fi
+read -r B_EXE _ <<<"$B"
+if [ ! -f "$B_EXE" ] || [ ! -x "$B_EXE" ]; then
+  echo "local_gate: SPILLWAY_PARITY_CMD_B 的執行檔不存在或不可執行:$B_EXE" >&2
+  exit 1
+fi
 SHA=$(git rev-parse HEAD) || exit 2
 START_STATUS=$(git status --porcelain) || exit 2
 if [ -n "$START_STATUS" ]; then DIRTY=1; else DIRTY=0; fi
@@ -23,7 +35,7 @@ rm -f "artifacts/gate/$SHA.json"
 
 export PYTHONPATH="$ROOT/src" LITELLM_LOCAL_MODEL_COST_MAP=True
 for name in SPILLWAY_CMD SPILLWAY_IMPL SPILLWAY_PARITY_CMD_B SPILLWAY_BLACKBOX_GUARD PYTEST_ADDOPTS PYTEST_PLUGINS; do
-  if [ -n "${!name:-}" ]; then echo "local_gate: 清除環境變數 $name(受測範圍不受呼叫端環境影響)"; fi
+  if [ -n "${!name:-}" ] && [ "$name" != SPILLWAY_PARITY_CMD_B ]; then echo "local_gate: 清除環境變數 $name(受測範圍不受呼叫端環境影響)"; fi
   unset "$name"
 done
 
@@ -48,34 +60,53 @@ run_pytest() {  # 段名 pytest 參數...
 }
 
 run_behave() {  # 段名 feature 根目錄
-  local name=$1 root=$2 out="$WORK/$1.json" start=$SECONDS rc_behave rc_gate rc
-  # behave 自己的輸出含失敗內容,丟棄;判定看 behave_gate(只印 id 與狀態)與 behave 的結束碼(after_all 不在 json 內)
-  "$PY" -m behave "$root" -f json -o "$out" >/dev/null 2>&1
+  local name=$1 root=$2 out="$WORK/$1.json" log="$WORK/$1.log" start=$SECONDS rc_behave rc_gate rc
+  # behave 自己的輸出含失敗內容,只寫暫存檔。判定(CHG-20261108-01「後續 CHG」②):情境的成敗只看 behave_gate(對照差距清單,
+  # 只印 id 與狀態);behave 的結束碼在 rust 下會因預期失敗的差距情境而非 0,不能直接採用。before_all/after_all 的失敗不在
+  # json 內,另由輸出中的 HOOK-ERROR 判定,與情境失敗分開。
+  "$PY" -m behave "$root" -f json -o "$out" -f plain -o "$log" >/dev/null 2>&1
   rc_behave=$?
   "$PY" -m tests.parity.behave_gate "$out" --root "$root" 2>&1
   rc_gate=$?
-  rc=$rc_behave
-  if [ "$rc" -eq 0 ]; then rc=$rc_gate; fi
+  rc=$rc_gate
+  if grep -qE 'HOOK-ERROR in (before|after)_all' "$log" 2>/dev/null; then
+    echo "hook_error:$root(before_all/after_all)"
+    rc=1
+  elif [ "$rc_behave" -ne 0 ] && [ "$rc" -eq 0 ] && [ "${SPILLWAY_IMPL:-}" != rust ]; then
+    rc=$rc_behave   # Python 側沒有預期失敗:behave 非 0 而 gate 判 0 時不採信
+  fi
   record "$name" behave "$rc" "$((SECONDS - start))" "$out"
 }
 
-run_compare() {
-  local start=$SECONDS rc
-  "$PY" artifacts/m5a/baseline/compare.py --behave-json "$WORK/behave_features.json" 2>&1 | tail -15
+run_plain() {  # 段名 指令...
+  local name=$1 start=$SECONDS rc
+  shift
+  "$@" 2>&1 | tail -15
   rc=${PIPESTATUS[0]}
-  record compare plain "$rc" "$((SECONDS - start))" ""
+  record "$name" plain "$rc" "$((SECONDS - start))" ""
 }
 
 echo "local_gate: HEAD $SHA"
-# Python 全量閘四段(CHG-20261107-03)
+# ---- 第一側:Python 全量閘四段(CHG-20261107-03)
 run_pytest pytest_full
 # shellcheck disable=SC2046  # 目錄清單依空白切開
 SPILLWAY_BLACKBOX_GUARD=1 run_pytest pytest_guard tests/blackbox $(grep -v -e '^#' -e '^$' tests/blackbox/converted_roots.txt)
 run_behave behave_features tests/features
-run_compare
-# parity
+run_plain compare "$PY" artifacts/m5a/baseline/compare.py --behave-json "$WORK/behave_features.json"
+# parity(Python 對 Python 與突變 wrapper)
 run_pytest pytest_parity tests/parity
 run_behave behave_parity tests/parity/features
+# Rust 骨架的行程契約(受測 Python;「另一實作」為 Rust)與兩實作開同一資料目錄(AM-14)
+SPILLWAY_PARITY_CMD_B=$B run_behave behave_skeleton tests/parity/skeleton
+SPILLWAY_PARITY_CMD_B=$B run_pytest pytest_cross tests/parity/test_cross_open.py
+
+# ---- 第二側:Rust(SPILLWAY_IMPL=rust 套用 tests/parity/rust_gaps.toml)
+run_plain rust_smoke "$PY" -m tests.parity.rust_smoke "$B"
+SPILLWAY_CMD=$B SPILLWAY_IMPL=rust SPILLWAY_BLACKBOX_GUARD=1 SPILLWAY_PARITY_CMD_B=$B \
+  run_pytest pytest_rust tests/blackbox --ignore=tests/blackbox/test_harness.py tests/acceptance tests/ui \
+  tests/parity/test_rust_compare.py
+SPILLWAY_CMD=$B SPILLWAY_IMPL=rust run_behave behave_rust tests/features
+SPILLWAY_CMD=$B SPILLWAY_IMPL=rust run_behave behave_skeleton_rust tests/parity/skeleton
 
 # 全程超過 10 分鐘:期間 HEAD 或工作目錄有變動時,報告不能代表 $SHA
 if [ "$(git rev-parse HEAD)" != "$SHA" ] || [ "$(git status --porcelain)" != "$START_STATUS" ]; then

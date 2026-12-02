@@ -40,6 +40,7 @@ import httpx
 import pytest
 
 from tests.acceptance import procs
+from tests.acceptance.results import artifacts_dir
 from tests.blackbox.db import ACCESS_TOKEN_KEY, read_db, setting
 from tests.blackbox.harness import EXIT_SIGINT, EXIT_SIGTERM, Serve, child_env, run_cli
 from tests.blackbox.mask import redact_tokens
@@ -63,7 +64,7 @@ pytestmark = [
 ]
 
 REPO_ROOT = procs.REPO_ROOT
-ARTIFACTS = REPO_ROOT / "artifacts" / "m3b"
+ARTIFACTS = artifacts_dir("m3b")   # rust 時為 artifacts/m3b/rust(CHG-20261201-02 T10 ⑤)
 HTTP_LOG = ARTIFACTS / "http-log.jsonl"
 RESULTS = ARTIFACTS / "operation-results.json"
 LOG_KEYS = {"method", "path", "status", "elapsed_ms"}
