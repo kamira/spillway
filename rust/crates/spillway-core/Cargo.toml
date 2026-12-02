@@ -1,0 +1,18 @@
+# CHG-20261201-02 T7/T8:資料目錄、schema v2 初始化、token 與秘密型別
+[package]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+name = "spillway-core"
+
+[dependencies]
+spillway-platform.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+getrandom.workspace = true
+base64.workspace = true
+time.workspace = true
+tracing.workspace = true

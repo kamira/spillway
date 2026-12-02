@@ -1,0 +1,16 @@
+# CHG-20261201-02 T9:axum router(AM-13 範圍)、Host/Origin、測試控制介面
+[package]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+name = "spillway-http"
+
+[dependencies]
+spillway-core.workspace = true
+axum.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+time.workspace = true
+tracing.workspace = true
