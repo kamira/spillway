@@ -46,7 +46,7 @@ fn p1_clicking_headers_sorts_table() {
 fn p2_drag_member_to_new_slot_and_save_json() {
     let mut app = PocApp::default();
     interact(&mut app, |ui| {
-        ui.click("拖曳").unwrap();
+        ui.click(iced_test::selector::id(Tab::Drag.nav_id())).unwrap();
     });
     assert_eq!(app.tab, Tab::Drag);
     // 按下:claude-sub 的卡片
@@ -82,7 +82,7 @@ fn p2_drag_member_to_new_slot_and_save_json() {
 fn p2_keyboard_alternative_moves_member_down() {
     let mut app = PocApp::default();
     interact(&mut app, |ui| {
-        ui.click("拖曳").unwrap();
+        ui.click(iced_test::selector::id(Tab::Drag.nav_id())).unwrap();
     });
     // 第一個「下移」屬於 slot 1 的 claude-sub
     interact(&mut app, |ui| {
@@ -96,7 +96,7 @@ fn p2_keyboard_alternative_moves_member_down() {
 fn p4_text_input_accepts_traditional_chinese() {
     let mut app = PocApp::default();
     interact(&mut app, |ui| {
-        ui.click("輸入").unwrap();
+        ui.click(iced_test::selector::id(Tab::Input.nav_id())).unwrap();
     });
     interact(&mut app, |ui| {
         ui.click(iced_test::selector::id(INPUT_ID)).expect("輸入框");
@@ -105,4 +105,45 @@ fn p4_text_input_accepts_traditional_chinese() {
         ui.typewrite("測試");
     });
     assert!(app.text.ends_with("測試"), "實際內容:{}", app.text);
+}
+
+#[test]
+fn p8_menu_view_toggles_sidebar() {
+    let mut app = PocApp::default();
+    assert!(app.collapsed, "預設摺疊");
+    interact(&mut app, |ui| {
+        ui.click("檢視(V)").expect("功能表");
+    });
+    assert_eq!(app.open_menu, Some(2));
+    interact(&mut app, |ui| {
+        ui.click("摺疊側欄").expect("下拉選單項目");
+    });
+    assert!(!app.collapsed, "功能表切換側欄");
+    assert_eq!(app.open_menu, None, "選取後關閉選單");
+}
+
+#[test]
+fn p8_collapsed_sidebar_extends_only_hovered_item() {
+    let mut app = PocApp::default();
+    interact(&mut app, |ui| {
+        let p = ui.find(iced_test::selector::id(Tab::Drag.nav_id())).unwrap().visible_bounds().unwrap().center();
+        ui.point_at(p);
+        ui.simulate([Event::Mouse(mouse::Event::CursorMoved { position: p })]);
+    });
+    assert_eq!(app.nav_hover, Some(Tab::Drag), "只有滑鼠所指的項目延伸");
+    assert!(app.collapsed, "側欄本身維持摺疊");
+    assert!(app.animating(), "延伸有動畫");
+}
+
+#[test]
+fn p8_icon_only_toolbar_button_works() {
+    let mut app = PocApp::default();
+    interact(&mut app, |ui| {
+        ui.click(iced_test::selector::id("tool-refresh")).expect("重新整理圖示按鈕");
+    });
+    assert_eq!(app.info.as_deref(), Some("已重新整理"));
+    interact(&mut app, |ui| {
+        ui.click(iced_test::selector::id("close-info")).expect("關閉訊息");
+    });
+    assert!(app.info.is_none());
 }

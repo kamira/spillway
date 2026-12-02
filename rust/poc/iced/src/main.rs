@@ -61,7 +61,8 @@ fn update(shell: &mut Shell, message: Message) -> Task<Message> {
         Message::TrayQuit => iced::exit(),
         other => {
             shell.app.update(other);
-            Task::none()
+            // 功能表「檔案 › 結束」
+            if shell.app.quit_requested { iced::exit() } else { Task::none() }
         }
     }
 }
@@ -108,8 +109,13 @@ fn background() -> impl Stream<Item = Message> {
     })
 }
 
-fn subscription(_shell: &Shell) -> Subscription<Message> {
-    Subscription::batch([Subscription::run(background), window::close_requests().map(Message::CloseRequested)])
+fn subscription(shell: &Shell) -> Subscription<Message> {
+    let mut subs = vec![Subscription::run(background), window::close_requests().map(Message::CloseRequested)];
+    // 側欄延伸動畫進行中才訂閱影格,平時不重繪
+    if shell.app.animating() {
+        subs.push(window::frames().map(Message::Frame));
+    }
+    Subscription::batch(subs)
 }
 
 fn main() -> iced::Result {
