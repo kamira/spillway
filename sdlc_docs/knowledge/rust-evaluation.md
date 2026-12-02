@@ -74,3 +74,15 @@
 - [LiteLLM:Migrating to Rust](https://docs.litellm.ai/blog/tags/performance)、[LiteLLM Rust 遷移](https://docs.litellm.ai/blog/tags/rust-migration)
 - [LiteLLM:Oct 21, 2026 v1.107.0 compromised](https://docs.litellm.ai/blog/security-incident-oct-21-2026)、[GitHub issue #47826](https://github.com/BerriAI/litellm/issues/47826)、[Datadog Security Labs](https://securitylabs.datadoghq.com/articles/litellm-compromised-pypi-docker/)、[Microsoft Security Blog](https://www.microsoft.com/en-us/security/blog/2026/10/23/inside-the-litellm-1-107-0-supply-chain-compromise-credential-theft-through-python-startup-hooks/)
 - [LiteLLM March 2026 security update](https://docs.litellm.ai/blog/security-update-march-2026)、[GitHub issue #24518](https://github.com/BerriAI/litellm/issues/24518)
+
+## GUI 套件評估(2026-12,CHG-20261201-02 T6;草稿,確認閘 2 後定稿)
+
+三個候選都做了同一份 PoC(200 列可排序表格、拖曳排序、系統匣、繁中顯示與注音輸入、Windows 打包、無頭測試與 UI Automation、量測),並依擁有者確認的整體 mockup 做同一外殼(XP 功能表列、圖示工具列、只延伸所指項目的摺疊側欄、InfoBar、分格狀態列)。
+
+| 套件 | 加權總分(滿分 105) | 強項 | 弱項 |
+|------|----------------------|------|------|
+| Slint 1.19 | 84 | 最接近設計(擁有者評估);原生 Windows 功能表;表格、系統匣、提示、拖放內建;記憶體約 103 MB | 免權利金授權須顯示 `AboutSlint`;預設 Skia 會在建置時下載未稽核二進位,須關閉;測試建置須開除錯資訊、只能操作可視元件 |
+| egui 0.37 | 83 | 自動測試最完整(kittest 與 UIA);MIT/Apache;內建拖放;子選單滑鼠移上去即展開 | 記憶體約 344 MB;須自行載入字型;功能表非原生;版面符合度略低 |
+| iced 0.14 | 71 | 執行檔最小(strip 後 17 MB);Elm 架構狀態轉移易測 | 沒有無障礙層(UIA 只看到視窗);功能表、拖放須自製;版面符合度最低 |
+
+建置環境的發現:Windows 原生建置時 Kaspersky 以 `HEUR:Exploit.Win32.Convagent.gen` 刪除剛編出的 build script(誤判),PoC 改在 WSL 交叉建置 gnu target。定案見 CHG-20261201-02「決策 1 定案」。
