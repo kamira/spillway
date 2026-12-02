@@ -1,0 +1,54 @@
+# CHG-20261201-02 T7:Spillway Rust 版 workspace(決策 3、17;建置目標定案:WSL 交叉建置 x86_64-pc-windows-gnu)。
+# 直接相依只限 CHG「### 相依清單與稽核」所列(全域約束 2;tests/contract/test_cargo_lock.py 檢查);
+# 版本以 `=` 釘住且須上架滿 7 天(AM-16)。首次 fetch/build 由擁有者親自執行(決策 12),之後一律 --offline --locked。
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+exclude = ["poc"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace.dependencies]
+spillway-core = { path = "crates/spillway-core" }
+spillway-http = { path = "crates/spillway-http" }
+spillway-platform = { path = "crates/spillway-platform" }
+
+tokio = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync", "io-util"] }
+axum = "=0.8.9"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+# 不開 load_extension、buildtime_bindgen(AM-16)
+rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled"] }
+clap = { version = "=4.6.9", features = ["derive"] }
+tracing = "=0.1.44"
+tracing-subscriber = "=0.3.23"
+sha2 = "=0.11.1"
+getrandom = "=0.4.3"
+base64 = "=0.23.1"
+time = { version = "=0.3.55", features = ["formatting", "parsing", "macros"] }
+libc = "=0.2.191"
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Console",
+    "Win32_UI_Shell",
+    "Win32_System_Com",
+    "Win32_Security_Credentials",
+    "Win32_System_Registry",
+    "Win32_UI_WindowsAndMessaging",
+] }
+# 決策 1 定案:不得引入 Skia(建置時會下載未稽核的二進位)
+slint = { version = "=1.19.0", default-features = false, features = ["std", "backend-winit", "renderer-femtovg", "renderer-software", "accessibility", "compat-1-2", "system-tray"] }
+slint-build = "=1.19.0"
+i-slint-backend-testing = "=1.19.0"
+embed-resource = "=3.0.12"
+
+[profile.release]
+# 決策 15:可攜式執行檔;strip 由打包腳本處理
+lto = "thin"
+codegen-units = 1

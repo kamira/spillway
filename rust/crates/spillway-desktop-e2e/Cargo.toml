@@ -1,0 +1,10 @@
+# CHG-20261201-02 T13:GUI 測試第 4 層(Windows UI Automation,#[ignore];需互動式桌面工作階段)
+[package]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+name = "spillway-desktop-e2e"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true

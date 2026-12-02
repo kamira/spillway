@@ -90,6 +90,66 @@ def test_no_webview_packages(lock_path: Path) -> None:
     assert not hit, f"lock 含 webview 套件:{hit}"
 
 
+# 主 workspace 允許的直接相依(CHG-20261201-02「### 相依清單與稽核」、決策 1 定案;hyper 依 AM-16 列入但未必使用)
+ALLOWED_DIRECT = frozenset({
+    "tokio", "axum", "hyper", "serde", "serde_json", "rusqlite", "clap", "tracing", "tracing-subscriber",
+    "sha2", "getrandom", "base64", "time", "libc", "windows-sys", "slint", "slint-build",
+    "i-slint-backend-testing", "embed-resource",
+})
+# 只允許出現在特定平台區段的相依
+PLATFORM_ONLY = {"libc": "cfg(unix)", "windows-sys": "cfg(windows)", "embed-resource": "cfg(windows)"}
+DEP_TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
+
+
+def _crate_manifests() -> list[Path]:
+    return sorted((RUST / "crates").glob("*/Cargo.toml")) if (RUST / "crates").is_dir() else []
+
+
+def _direct_deps(manifest: dict) -> list[tuple[str, str | None]]:
+    """(相依名稱, 平台條件或 None);排除 path 相依(workspace 成員)。"""
+    out = []
+    for table in DEP_TABLES:
+        for name, spec in manifest.get(table, {}).items():
+            out.append((name, None, spec))
+    for cond, sections in manifest.get("target", {}).items():
+        for table in DEP_TABLES:
+            for name, spec in sections.get(table, {}).items():
+                out.append((name, cond, spec))
+    return [(n, c) for n, c, spec in out if not (isinstance(spec, dict) and "path" in spec)]
+
+
+@pytest.mark.skipif(not (RUST / "Cargo.toml").is_file(), reason="主 workspace 尚未建立")
+def test_main_workspace_direct_dependencies_are_allowed() -> None:
+    ws = tomllib.loads((RUST / "Cargo.toml").read_text(encoding="utf-8"))
+    ws_deps = {n for n, spec in ws["workspace"]["dependencies"].items() if not (isinstance(spec, dict) and "path" in spec)}
+    assert ws_deps <= ALLOWED_DIRECT, f"workspace 有未核准的相依:{sorted(ws_deps - ALLOWED_DIRECT)}"
+    members = {tomllib.loads(m.read_text(encoding="utf-8"))["package"]["name"] for m in _crate_manifests()}
+    for m in _crate_manifests():
+        crate = tomllib.loads(m.read_text(encoding="utf-8"))
+        for name, cond in _direct_deps(crate):
+            if name in members:
+                continue
+            assert name in ALLOWED_DIRECT, f"{m.parent.name} 有未核准的直接相依 {name}"
+            if name in PLATFORM_ONLY:
+                assert cond == PLATFORM_ONLY[name], f"{m.parent.name}:{name} 只能放在 [target.'{PLATFORM_ONLY[name]}']"
+
+
+@pytest.mark.skipif(not (RUST / "Cargo.toml").is_file(), reason="主 workspace 尚未建立")
+def test_main_workspace_slint_without_skia() -> None:
+    slint = tomllib.loads((RUST / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["dependencies"]["slint"]
+    assert slint.get("default-features") is False, "slint 必須關閉預設功能(預設會引入 Skia)"
+    assert not [f for f in slint.get("features", []) if "skia" in f], "slint 不得開啟 Skia 算繪"
+
+
+def test_direct_dependency_check_rejects_unlisted_and_misplaced() -> None:
+    """檢查本身會擋下未核准與放錯平台的相依(不依賴實際檔案)。"""
+    deps = _direct_deps({"dependencies": {"reqwest": "1", "spillway-core": {"path": "x"}},
+                         "target": {"cfg(windows)": {"dependencies": {"libc": "1"}}}})
+    assert ("reqwest", None) in deps and ("spillway-core", None) not in deps
+    assert "reqwest" not in ALLOWED_DIRECT
+    assert ("libc", "cfg(windows)") in deps and PLATFORM_ONLY["libc"] != "cfg(windows)"
+
+
 # 建置時會從網路下載未經稽核二進位的 crate:不得出現在目標平台實際會編譯的集合(CHG-20261201-02 T2 發現)
 BUILD_TIME_DOWNLOAD = frozenset({"skia-bindings"})
 
