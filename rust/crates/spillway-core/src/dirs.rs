@@ -145,7 +145,10 @@ fn split_existing(p: &Path) -> Option<(PathBuf, Vec<OsString>)> {
     let mut tail: Vec<OsString> = Vec::new();
     for comp in abs.components() {
         match comp {
-            Component::Prefix(_) | Component::RootDir => {
+            // 只在磁碟代號與根目錄都接上後才解開:單獨的 `M:` 是「M 磁碟的目前目錄」,subst 磁碟會被
+            // canonicalize 成另一個磁碟上的路徑,之後再 push 根目錄會跳回那個磁碟的根(subst 案的錯誤)
+            Component::Prefix(_) => cur.push(comp.as_os_str()),
+            Component::RootDir => {
                 cur.push(comp.as_os_str());
                 if let Ok(c) = std::fs::canonicalize(&cur) {
                     cur = c;
@@ -467,11 +470,15 @@ mod tests {
             std::fs::create_dir_all(&def).unwrap();
             let letter = (b'M'..=b'Z').map(|c| format!("{}:", c as char)).find(|d| !Path::new(&format!(r"{d}\")).exists()).unwrap();
             let run = |args: &[&str]| std::process::Command::new("subst").args(args).status().unwrap().success();
-            assert!(run(&[&letter, t.0.to_str().unwrap()]));
+            // tmp() 回傳 canonicalize 後的 `\\?\C:\…`;subst 不接受 verbatim 前綴,要給一般寫法
+            let target = t.0.to_str().unwrap().trim_start_matches(r"\\?\").to_string();
+            assert!(run(&[&letter, &target]), "subst {letter} {target} 失敗");
             let via = PathBuf::from(format!(r"{letter}\")).join(def.strip_prefix(&t.0).unwrap());
-            let r = test_home_problem(&with_home(i, via.into_os_string()));
+            let reachable = via.is_dir();
+            let r = test_home_problem(&with_home(i, via.clone().into_os_string()));
             run(&[&letter, "/D"]);
-            assert!(r.is_some());
+            assert!(reachable, "經 subst 磁碟看不到預設目錄:{via:?}(subst 目標 {target})");
+            assert!(r.is_some(), "{via:?}");
         }
 
         /// 經 `\\localhost\C$` 系統管理共用(需要系統管理員權限),擁有者手動跑:`cargo test -- --ignored unc`。
