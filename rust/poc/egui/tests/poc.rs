@@ -102,3 +102,24 @@ fn p4_text_input_accepts_traditional_chinese() {
     assert!(h.state().text.ends_with("測試"), "實際內容:{}", h.state().text);
     h.get_by_label_contains("目前內容:溢流閘 Spillway 額度 0%");
 }
+
+#[test]
+fn p8_command_bar_and_infobar() {
+    let mut h = harness();
+    h.get_by_label("拖曳").click();
+    h.run();
+    h.get_by_label("Slot 拖曳排序"); // 頁首標題
+    h.get_all_by_label("下移").next().unwrap().click();
+    h.run();
+    h.get_by_label("● 未儲存的變更"); // 警告訊息列
+    h.get_by_label("還原").click(); // 命令列
+    h.run();
+    assert!(!h.state().board.dirty);
+    assert_eq!(h.state().board.slots[0], ["claude-sub", "codex-sub"]);
+    assert!(h.query_by_label("● 未儲存的變更").is_none());
+    h.get_by_label("已還原為初始順序");
+    h.get_by_label("關閉訊息").click();
+    h.run();
+    assert!(h.state().info.is_none());
+    h.get_by_label_contains("閘道執行中"); // 狀態列
+}

@@ -1,3 +1,4 @@
+#![cfg_attr(windows, windows_subsystem = "windows")] // 擁有者回饋 F1:不開主控台視窗
 //! Slint PoC 進入點(CHG-20261201-02 T4):主視窗、Slint 內建系統匣(P3)、關閉時縮到系統匣、P7 量測。
 
 use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer};
