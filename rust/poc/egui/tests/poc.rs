@@ -123,3 +123,46 @@ fn p8_command_bar_and_infobar() {
     assert!(h.state().info.is_none());
     h.get_by_label_contains("閘道執行中"); // 狀態列
 }
+
+#[test]
+fn p8_menu_view_toggles_sidebar_and_goes_to_page() {
+    let mut h = harness();
+    h.run();
+    assert!(h.state().collapsed, "預設摺疊");
+    h.get_by_label("檢視(V)").click();
+    h.run();
+    h.get_by_label("摺疊側欄").click();
+    h.run();
+    assert!(!h.state().collapsed, "功能表切換側欄");
+    h.get_by_label("檢視(V)").click();
+    h.run();
+    h.get_by_label("前往").hover();
+    h.run();
+    h.get_all_by_label("輸入").last().unwrap().click();
+    h.run();
+    assert_eq!(h.state().tab, Tab::Input);
+}
+
+#[test]
+fn p8_collapsed_sidebar_extends_only_hovered_item() {
+    let mut h = harness();
+    h.run();
+    let item = h.get_by_label("拖曳").rect().center();
+    h.hover_at(item);
+    h.run();
+    assert_eq!(h.state().nav_hover, Some(Tab::Drag), "只有滑鼠所指的項目延伸");
+    assert!(h.state().collapsed, "側欄本身維持摺疊");
+    h.hover_at(egui::pos2(700.0, 500.0));
+    h.run();
+    assert_eq!(h.state().nav_hover, None, "移開後收回");
+}
+
+#[test]
+fn p8_icon_only_toolbar_buttons_have_names() {
+    let mut h = harness();
+    h.run();
+    h.get_by_label("重新整理").click();
+    h.run();
+    h.get_by_label("已重新整理");
+    h.get_by_label("新增成員");
+}
