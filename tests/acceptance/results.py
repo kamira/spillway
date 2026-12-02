@@ -20,6 +20,15 @@ def artifacts_dir(milestone: str) -> Path:
     return root / "rust" if spillway_impl() == "rust" else root
 
 
+def module_expected_failure(request: Any) -> bool:
+    """同一模組中有測試被差距清單判為預期失敗(`SPILLWAY_IMPL=rust`,CHG-20261201-02 T10)。模組層級的產物檢查此時跳過
+    「產物齊全」的斷言(未移植的端點本來就產不出來),但秘密掃描照做;Python 版不會有預期失敗,檢查不變。"""
+    from tests.blackbox.plugin import _EXPECTED_FAIL_KEY
+
+    path = request.node.path
+    return any(i.stash.get(_EXPECTED_FAIL_KEY, False) for i in request.session.items if getattr(i, "path", None) == path)
+
+
 def _results_file() -> Path:
     """`SPILLWAY_IMPL=rust` 時寫入獨立子目錄,不覆蓋 Python 版的量測(AM-11)。"""
     return artifacts_dir("m2") / RESULTS_FILE.name

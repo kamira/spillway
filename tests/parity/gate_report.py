@@ -174,7 +174,8 @@ def _id_differences(first: Mapping[str, Collection[str]], second: Mapping[str, C
 
 def build_report(parts: Iterable[Part], sha: str, *, dirty: bool, gap_count: int,
                  second_ids: Mapping[str, Collection[str]] | None = None, registered: Collection[str] = (),
-                 expected_behave: Collection[str] = (), required: Collection[str] = ()) -> dict[str, Any]:
+                 expected_behave: Collection[str] = (), required: Collection[str] = (),
+                 deselected_behave: Collection[str] = ()) -> dict[str, Any]:
     """`registered` 是兩側差異已登記的 id(差距清單,以及 `impl_dependent.toml` 中 rust 下不適用或已替代的項目);
     `expected_behave` 是差距清單內的 behave 情境 id;`required` 是必須出現的段名(命令列傳 `REQUIRED_PARTS`)。
     有第二側(Rust)段落且未給 `second_ids` 時,依 `ID_PAIRS` 自行配對。"""
@@ -185,6 +186,9 @@ def build_report(parts: Iterable[Part], sha: str, *, dirty: bool, gap_count: int
     for part in parts:
         outcomes = _load_outcomes(part)
         is_rust = part.name in RUST_PARTS
+        if is_rust and part.kind == "behave" and outcomes is not None:
+            # behave_gate 已把 Rust 下不適用或已替代的情境移除;報告同樣不列(CHG-20261201-02 T10)
+            outcomes = {i: s for i, s in outcomes.items() if not _is_registered(i, deselected_behave)}
         entries.append(_part_entry(part, outcomes, expected_behave if is_rust and part.kind == "behave" else ()))
         by_part[part.name] = outcomes or {}
         if outcomes is not None and part.kind in first and not is_rust:
@@ -272,7 +276,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     registered = [g.id for g in gaps] + [e.id for e in impl_dep if e.action in ("not_applicable", "replace")]
     report = build_report(parts, args.sha, dirty=args.dirty == "1", gap_count=len(gaps), registered=registered,
-                          expected_behave=[g.id for g in gaps if g.kind == "behave"], required=REQUIRED_PARTS)
+                          expected_behave=[g.id for g in gaps if g.kind == "behave"], required=REQUIRED_PARTS,
+                          deselected_behave=[e.id for e in impl_dep if e.kind == "behave" and e.action == "not_applicable"])
     text = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
     if any(s in text for s in _sentinels()):
         print("gate_report:報告含金鑰或 token 值,不寫檔", file=sys.stderr)

@@ -405,3 +405,13 @@ def test_plugin_records_module_level_skip(tmp_path):
         "test_other.py": "def test_y(): assert False\n",
     })
     assert outcomes == {"test_mod.py": "skipped", "test_other.py::test_y": "failed"}
+
+
+def test_rust_behave_part_drops_not_applicable_scenarios(tmp_path):
+    """Rust 下不適用的情境已由 behave_gate 移除,報告也不列為失敗(CHG-20261201-02 T10)。"""
+    parts = _all_parts(tmp_path, rust_behave={"s1": "failed"})
+    report = gate_report.build_report(parts, SHA, dirty=False, gap_count=0, required=gate_report.REQUIRED_PARTS,
+                                      deselected_behave=["tests/features/a.feature::s1"],
+                                      registered=["tests/features/a.feature::s1"])
+    rust = {p["name"]: p for p in report["parts"]}["behave_rust"]
+    assert rust["failed"] == [] and rust["total"] == 0
