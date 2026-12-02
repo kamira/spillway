@@ -114,3 +114,32 @@ fn p8_command_bar_and_infobar() {
     assert_eq!(ui.get_info_text(), "");
     find_prefix(&ui, "閘道執行中"); // 狀態列
 }
+
+#[test]
+fn p8_sidebar_toggle_and_hover_extends_only_that_item() {
+    let (ui, _st) = setup();
+    assert!(ui.get_collapsed(), "預設摺疊");
+    let item = center(&find(&ui, "拖曳"));
+    ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: item });
+    assert_eq!(ui.get_nav_hover(), "拖曳", "只有滑鼠所指的項目延伸");
+    assert!(ui.get_collapsed(), "側欄本身維持摺疊");
+    ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: LogicalPosition::new(700.0, 500.0) });
+    assert_eq!(ui.get_nav_hover(), "", "移開後收回");
+    find(&ui, "展開側欄").invoke_accessible_default_action();
+    assert!(!ui.get_collapsed());
+}
+
+#[test]
+fn p8_icon_only_toolbar_buttons_have_names() {
+    let (ui, _st) = setup();
+    find(&ui, "重新整理").invoke_accessible_default_action();
+    assert_eq!(ui.get_info_text(), "已重新整理");
+    find(&ui, "新增成員");
+}
+
+#[test]
+fn p8_menubar_items_reachable_from_tests() {
+    let (ui, _st) = setup();
+    // Slint 的 MenuBar 在測試後端是否進入元件樹(評估 C1)
+    find(&ui, "檢視(V)");
+}
