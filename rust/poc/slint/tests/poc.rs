@@ -98,3 +98,19 @@ fn p4_text_input_accepts_traditional_chinese() {
     find_prefix(&ui, "目前內容:溢流閘 Spillway 額度 0%");
 }
 
+#[test]
+fn p8_command_bar_and_infobar() {
+    let (ui, st) = setup();
+    find(&ui, "拖曳").mock_single_click(PointerEventButton::Left);
+    find(&ui, "Slot 拖曳排序"); // 頁首標題
+    find(&ui, "下移").invoke_accessible_default_action();
+    find(&ui, "● 未儲存的變更"); // 警告訊息列
+    find(&ui, "還原").invoke_accessible_default_action(); // 命令列
+    assert!(!st.borrow().board.dirty);
+    assert_eq!(st.borrow().board.slots[0], ["claude-sub", "codex-sub"]);
+    assert!(ElementHandle::find_by_accessible_label(&ui, "● 未儲存的變更").next().is_none());
+    find(&ui, "已還原為初始順序");
+    find(&ui, "關閉訊息").invoke_accessible_default_action();
+    assert_eq!(ui.get_info_text(), "");
+    find_prefix(&ui, "閘道執行中"); // 狀態列
+}

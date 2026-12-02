@@ -1,5 +1,6 @@
-// CHG-20261201-02 T4:Slint PoC 畫面(P1 表格、P2 拖曳、P4 繁中輸入)與系統匣(P3)。
-import { StandardTableView, Button, LineEdit, ScrollView, VerticalBox, HorizontalBox } from "std-widgets.slint";
+// CHG-20261201-02 T4:Slint PoC 畫面(P1 表格、P2 拖曳、P4 繁中輸入)與系統匣(P3);
+// P8 導覽窗格、命令列、訊息列、狀態列(擁有者回饋 F2)。
+import { StandardTableView, Button, LineEdit, ScrollView, VerticalBox } from "std-widgets.slint";
 
 export struct SlotMember {
     label: string,
@@ -25,18 +26,57 @@ export component PocTray inherits SystemTrayIcon {
             title: "Spillway PoC · Slint";
             enabled: false;
         }
+
         MenuSeparator { }
+
         MenuItem {
             title: "開啟主視窗";
             activated => {
                 root.open-main();
             }
         }
+
         MenuItem {
             title: "結束";
             activated => {
                 root.quit-app();
             }
+        }
+    }
+}
+
+// P8 導覽項目(NavigationView 型態;Slint 標準元件沒有導覽窗格,自製)
+component NavItem inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    callback clicked;
+    height: 36px;
+    border-radius: 4px;
+    background: root.selected ? #dbe8f7 : ta.has-hover ? #e9e9e9 : transparent;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => {
+        root.clicked();
+    }
+    Rectangle {
+        x: 0;
+        width: 3px;
+        height: 16px;
+        y: (parent.height - self.height) / 2;
+        border-radius: 2px;
+        background: root.selected ? #005fb8 : transparent;
+    }
+
+    Text {
+        x: 12px;
+        height: parent.height;
+        text: root.text;
+        vertical-alignment: center;
+    }
+
+    ta := TouchArea {
+        clicked => {
+            root.clicked();
         }
     }
 }
@@ -51,6 +91,7 @@ export component MainWindow inherits Window {
     in property <[SlotData]> slots;
     in property <bool> dirty;
     in property <string> saved-json;
+    in property <string> info-text;
     in-out property <string> text: "溢流閘 Spillway 額度 0%";
     in-out property <int> tab: 0;
 
@@ -62,182 +103,282 @@ export component MainWindow inherits Window {
     callback drop-into(int, data-transfer);
     callback key-move(int, int, int);
     callback save();
+    // P8 命令列與訊息列
+    callback refresh();
+    callback export();
+    callback restore();
+    callback close-info();
 
-    VerticalBox {
-        HorizontalBox {
-            alignment: start;
-            Button {
-                text: "表格";
-                primary: root.tab == 0;
-                clicked => {
-                    root.tab = 0;
-                }
-            }
-
-            Button {
-                text: "拖曳";
-                primary: root.tab == 1;
-                clicked => {
-                    root.tab = 1;
-                }
-            }
-
-            Button {
-                text: "輸入";
-                primary: root.tab == 2;
-                clicked => {
-                    root.tab = 2;
-                }
-            }
-
-            Text {
-                text: "背景計數:" + root.ticks + " 秒";
-                vertical-alignment: center;
-            }
-        }
-
-        if root.tab == 0: StandardTableView {
-            columns: [
-                { title: "成員", min-width: 180px },
-                { title: "類型" },
-                { title: "剩餘額度" },
-                { title: "預估可用" },
-                { title: "近7天" },
-                { title: "24h" },
-                { title: "狀態" },
-            ];
-            rows: root.rows;
-            sort-ascending(c) => {
-                root.sort-by(c, true);
-            }
-            sort-descending(c) => {
-                root.sort-by(c, false);
-            }
-        }
-
-        if root.tab == 1: ScrollView {
-            VerticalLayout {
-                spacing: 6px;
-                HorizontalLayout {
-                    spacing: 8px;
+    VerticalLayout {
+        HorizontalLayout {
+            // P8 左側導覽窗格
+            Rectangle {
+                width: 168px;
+                background: #f3f3f3;
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 4px;
                     alignment: start;
-                    if root.dirty: Text {
-                        text: "● 未儲存的變更";
-                        color: #c87800;
+                    Text {
+                        text: "Spillway PoC";
+                        font-weight: 700;
+                        height: 32px;
                         vertical-alignment: center;
                     }
-                    Button {
+
+                    NavItem {
+                        text: "表格";
+                        selected: root.tab == 0;
+                        clicked => {
+                            root.tab = 0;
+                        }
+                    }
+
+                    NavItem {
+                        text: "拖曳";
+                        selected: root.tab == 1;
+                        clicked => {
+                            root.tab = 1;
+                        }
+                    }
+
+                    NavItem {
+                        text: "輸入";
+                        selected: root.tab == 2;
+                        clicked => {
+                            root.tab = 2;
+                        }
+                    }
+                }
+            }
+
+            VerticalBox {
+                // P8 頁首與命令列(CommandBar 型態):標題在左,該頁的動作在右
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: root.tab == 0 ? "成員額度表" : root.tab == 1 ? "Slot 拖曳排序" : "繁中輸入";
+                        font-size: 20px;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+
+                    if root.tab == 0: Button {
+                        text: "重新整理";
+                        clicked => {
+                            root.refresh();
+                        }
+                    }
+                    if root.tab == 0: Button {
+                        text: "匯出";
+                        clicked => {
+                            root.export();
+                        }
+                    }
+                    if root.tab == 1: Button {
                         text: "儲存";
                         clicked => {
                             root.save();
                         }
                     }
+                    if root.tab == 1: Button {
+                        text: "還原";
+                        clicked => {
+                            root.restore();
+                        }
+                    }
                 }
 
-                Rectangle {
-                    height: 48px;
-                    border-width: 1px;
+                // P8 訊息列(InfoBar 型態):未儲存為警告(不可關閉),其他訊息為資訊(可關閉)
+                if root.tab == 1 && root.dirty: Rectangle {
+                    background: #fff4ce;
                     border-radius: 4px;
-                    border-color: new-drop.has-drag ? #1f6feb : #999;
-                    new-drop := DropArea {
-                        can-drop(e) => {
-                            return DragAction.move;
+                    HorizontalLayout {
+                        padding: 8px;
+                        Text {
+                            text: "● 未儲存的變更";
+                            color: #9d5d00;
                         }
-                        dropped(e) => {
-                            root.drop-into(-1, e.data);
-                            return DragAction.move;
+                    }
+                }
+                if root.info-text != "": Rectangle {
+                    background: #deecf9;
+                    border-radius: 4px;
+                    HorizontalLayout {
+                        padding: 6px;
+                        spacing: 8px;
+                        Text {
+                            text: root.info-text;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
                         }
+
+                        Button {
+                            text: "關閉訊息";
+                            clicked => {
+                                root.close-info();
+                            }
+                        }
+                    }
+                }
+
+                if root.tab == 0: StandardTableView {
+                    columns: [
+                        { title: "成員", min-width: 180px },
+                        { title: "類型" },
+                        { title: "剩餘額度" },
+                        { title: "預估可用" },
+                        { title: "近7天" },
+                        { title: "24h" },
+                        { title: "狀態" },
+                    ];
+                    rows: root.rows;
+                    sort-ascending(c) => {
+                        root.sort-by(c, true);
+                    }
+                    sort-descending(c) => {
+                        root.sort-by(c, false);
+                    }
+                }
+
+                if root.tab == 1: ScrollView {
+                    VerticalLayout {
+                        spacing: 6px;
+                        // 「新 slot」區放最上方:捲動時仍看得到(捲出可視範圍的元件也不在測試元件樹內)
+                        Rectangle {
+                            height: 48px;
+                            border-width: 1px;
+                            border-radius: 4px;
+                            border-color: new-drop.has-drag ? #1f6feb : #999;
+                            new-drop := DropArea {
+                                can-drop(e) => {
+                                    return DragAction.move;
+                                }
+                                dropped(e) => {
+                                    root.drop-into(-1, e.data);
+                                    return DragAction.move;
+                                }
+                            }
+
+                            Text {
+                                text: "拖到這裡建立新 slot";
+                            }
+                        }
+
+                        for slot[si] in root.slots: Rectangle {
+                            border-width: 1px;
+                            border-radius: 4px;
+                            border-color: slot-drop.has-drag ? #1f6feb : #999;
+                            slot-drop := DropArea {
+                                can-drop(e) => {
+                                    return DragAction.move;
+                                }
+                                dropped(e) => {
+                                    root.drop-into(si, e.data);
+                                    return DragAction.move;
+                                }
+                            }
+
+                            VerticalLayout {
+                                padding: 6px;
+                                spacing: 4px;
+                                Rectangle {
+                                    height: title.preferred-height;
+                                    title := Text {
+                                        text: "Slot " + (si + 1) + " ≡";
+                                        font-weight: 700;
+                                        horizontal-alignment: left;
+                                    }
+
+                                    DragArea {
+                                        allow-move: true;
+                                        data: root.slot-payload(si);
+                                    }
+                                }
+
+                                for m[mi] in slot.members: HorizontalLayout {
+                                    spacing: 6px;
+                                    Rectangle {
+                                        min-width: 320px;
+                                        Text {
+                                            text: m.label;
+                                            vertical-alignment: center;
+                                            horizontal-alignment: left;
+                                        }
+
+                                        DragArea {
+                                            allow-move: true;
+                                            data: root.member-payload(si, mi);
+                                        }
+                                    }
+
+                                    if si > 0: Button {
+                                        text: "上移";
+                                        clicked => {
+                                            root.key-move(si, mi, si - 1);
+                                        }
+                                    }
+                                    Button {
+                                        text: "下移";
+                                        clicked => {
+                                            root.key-move(si, mi, si + 1 < root.slots.length ? si + 1 : -1);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.saved-json != "": Text {
+                            text: "已儲存(spec 9.3):" + root.saved-json;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                if root.tab == 2: VerticalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    Text {
+                        text: "輸入框";
+                    }
+
+                    LineEdit {
+                        text <=> root.text;
+                        accessible-label: "輸入框";
                     }
 
                     Text {
-                        text: "拖到這裡建立新 slot";
+                        text: "目前內容:" + root.text;
                     }
-                }
-
-                for slot[si] in root.slots: Rectangle {
-                    border-width: 1px;
-                    border-radius: 4px;
-                    border-color: slot-drop.has-drag ? #1f6feb : #999;
-                    slot-drop := DropArea {
-                        can-drop(e) => {
-                            return DragAction.move;
-                        }
-                        dropped(e) => {
-                            root.drop-into(si, e.data);
-                            return DragAction.move;
-                        }
-                    }
-
-                    VerticalLayout {
-                        padding: 6px;
-                        spacing: 4px;
-                        Rectangle {
-                            height: title.preferred-height;
-                            title := Text {
-                                text: "Slot " + (si + 1) + " ≡";
-                                font-weight: 700;
-                                horizontal-alignment: left;
-                            }
-
-                            DragArea {
-                                allow-move: true;
-                                data: root.slot-payload(si);
-                            }
-                        }
-
-                        for m[mi] in slot.members: HorizontalLayout {
-                            spacing: 6px;
-                            Rectangle {
-                                min-width: 320px;
-                                card := Text {
-                                    text: m.label;
-                                    vertical-alignment: center;
-                                    horizontal-alignment: left;
-                                }
-
-                                DragArea {
-                                    allow-move: true;
-                                    data: root.member-payload(si, mi);
-                                }
-                            }
-
-                            if si > 0: Button {
-                                text: "上移";
-                                clicked => {
-                                    root.key-move(si, mi, si - 1);
-                                }
-                            }
-                            Button {
-                                text: "下移";
-                                clicked => {
-                                    root.key-move(si, mi, si + 1 < root.slots.length ? si + 1 : -1);
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if root.saved-json != "": Text {
-                    text: "已儲存(spec 9.3):" + root.saved-json;
-                    wrap: word-wrap;
                 }
             }
         }
 
-        if root.tab == 2: VerticalLayout {
-            spacing: 6px;
-            alignment: start;
-            Text {
-                text: "輸入框";
-            }
+        // P8 底部狀態列
+        Rectangle {
+            height: 28px;
+            background: #f3f3f3;
+            HorizontalLayout {
+                padding-left: 12px;
+                spacing: 8px;
+                Text {
+                    text: "●";
+                    color: #107c10;
+                    vertical-alignment: center;
+                }
 
-            LineEdit {
-                text <=> root.text;
-                accessible-label: "輸入框";
-            }
+                Text {
+                    text: "閘道執行中 127.0.0.1:8787";
+                    vertical-alignment: center;
+                }
 
-            Text {
-                text: "目前內容:" + root.text;
+                Text {
+                    text: "背景計數:" + root.ticks + " 秒";
+                    vertical-alignment: center;
+                }
             }
         }
     }

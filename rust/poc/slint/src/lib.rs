@@ -134,6 +134,40 @@ pub fn wire(ui: &MainWindow) -> Rc<RefCell<State>> {
         st.board.dirty = false;
         if let Some(ui) = w.upgrade() {
             push_board(&ui, &st);
+            ui.set_info_text("已儲存".into());
+        }
+    });
+
+    // P8 命令列與訊息列
+    let (w, s) = (ui.as_weak(), st.clone());
+    ui.on_refresh(move || {
+        let mut st = s.borrow_mut();
+        let (key, asc) = st.sort;
+        sort_rows(&mut st.rows, key, asc);
+        if let Some(ui) = w.upgrade() {
+            push_rows(&ui, &st);
+            ui.set_info_text("已重新整理".into());
+        }
+    });
+    let (w, s) = (ui.as_weak(), st.clone());
+    ui.on_export(move || {
+        if let Some(ui) = w.upgrade() {
+            ui.set_info_text(format!("已匯出 {} 列(示意)", s.borrow().rows.len()).into());
+        }
+    });
+    let (w, s) = (ui.as_weak(), st.clone());
+    ui.on_restore(move || {
+        let mut st = s.borrow_mut();
+        st.board = SlotBoard::from_fixtures(&fixtures());
+        if let Some(ui) = w.upgrade() {
+            push_board(&ui, &st);
+            ui.set_info_text("已還原為初始順序".into());
+        }
+    });
+    let w = ui.as_weak();
+    ui.on_close_info(move || {
+        if let Some(ui) = w.upgrade() {
+            ui.set_info_text("".into());
         }
     });
     st

@@ -1,3 +1,4 @@
+#![cfg_attr(windows, windows_subsystem = "windows")] // 擁有者回饋 F1:不開主控台視窗
 //! egui PoC 進入點(CHG-20261201-02 T3):主視窗、系統匣(P3)、關閉時縮到系統匣、P7 量測。
 
 use spillway_poc_egui::app::{PocApp, install_cjk_font};
@@ -29,8 +30,7 @@ impl eframe::App for Shell {
             self.first_frame_logged = true;
             eprintln!("poc-egui: 首幀 {} ms", self.started.elapsed().as_millis());
         }
-        // 填滿背景(直接畫在根 ui 時視窗背景為透明)
-        egui::CentralPanel::default().show(ui, |ui| self.app.draw(ui));
+        self.app.draw(ui);
     }
 }
 
