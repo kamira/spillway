@@ -14,19 +14,18 @@ from __future__ import annotations
 
 import signal
 import subprocess
-import sys
 from pathlib import Path
 
 import httpx
 import pytest
 
 from tests.blackbox.db import read_db, schema_snapshot, snapshot
-from tests.blackbox.harness import EXIT_PREFLIGHT, Serve, child_env, parse_tokens
+from tests.blackbox.harness import EXIT_PREFLIGHT, Serve, child_env, parse_tokens, python_cmd
 from tests.blackbox.mcp import INIT_BODY
 from tests.blackbox.ports import free_port
 from tests.parity.runner import second_impl_cmd
 
-PYTHON_CMD = [sys.executable, "-m", "spillway"]
+PYTHON_CMD = python_cmd()
 
 
 def _rust() -> list[str]:

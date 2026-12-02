@@ -51,7 +51,7 @@ import pytest
 import yaml
 
 from tests.acceptance import procs
-from tests.acceptance.results import artifacts_dir
+from tests.acceptance.results import artifacts_dir, module_expected_failure
 from tests.blackbox.db import ACCESS_TOKEN_KEY, build_db, read_db
 from tests.blackbox.harness import Serve, child_env, run_cli
 from tests.blackbox.mask import redact_tokens
@@ -134,12 +134,16 @@ def _files_containing(root: Path, needle: str) -> list[str]:
 
 
 @pytest.fixture(scope="module", autouse=True)
-def _fresh_artifacts():
+def _fresh_artifacts(request):
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
     for p in (HTTP_LOG, RESULTS):
         p.unlink(missing_ok=True)
     TOKENS.clear()
     yield
+    if module_expected_failure(request):   # 差距清單內的預期失敗:只做秘密掃描(CHG-20261201-02 T10)
+        leaked = sorted({f for s in [procs.TEST_KEY, *TOKENS] for f in _files_containing(ARTIFACTS, s)})
+        assert not leaked, f"含假金鑰或 token 明文的產物:{leaked}"
+        return
     assert HTTP_LOG.exists(), "沒有產生 http-log.jsonl"
     lines = [json.loads(ln) for ln in HTTP_LOG.read_text(encoding="utf-8").splitlines() if ln.strip()]
     assert lines, "http-log.jsonl 是空的"

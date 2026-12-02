@@ -9,7 +9,6 @@ from __future__ import annotations
 import hashlib
 import socket
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
@@ -17,12 +16,12 @@ import httpx
 from behave import given, then, when
 
 from tests.blackbox.db import read_db
-from tests.blackbox.harness import EXIT_PREFLIGHT, Serve, child_env, parse_tokens, require_implemented, spillway_cmd, spillway_impl
+from tests.blackbox.harness import EXIT_PREFLIGHT, Serve, child_env, parse_tokens, python_cmd, require_implemented, spillway_cmd, spillway_impl
 from tests.blackbox.mcp import INIT_BODY
 from tests.blackbox.ports import free_port, lan_ip
 from tests.parity.runner import second_impl_cmd
 
-PYTHON_CMD = [sys.executable, "-m", "spillway"]
+PYTHON_CMD = python_cmd()
 
 
 def _other_cmd() -> list[str]:
