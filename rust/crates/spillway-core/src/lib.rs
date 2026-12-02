@@ -7,6 +7,8 @@ pub mod secret;
 pub mod token;
 
 pub use secret::Secret;
+/// 讓上層 crate(`spillway-http`)直接查詢資料庫而不另加相依(相依只經核准清單)。
+pub use rusqlite;
 pub use spillway_platform::{DataDirLock, LOCK_FILENAME, LockError};
 
 use std::path::Path;
