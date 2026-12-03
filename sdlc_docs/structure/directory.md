@@ -21,6 +21,7 @@ spillway/
 │   ├── gen_lock_audit.py        # 產生 rust/supply-chain/lock-audit.toml(只讀 crates.io sparse index;--meta/--tree/--target 由 cargo metadata、cargo tree 寫入確切的 build script 與 proc-macro;CHG-20261201-02 T2、T7)
 │   ├── gen_licenses.py          # 產生可攜式 zip 的 LICENSES/(THIRD-PARTY.md 一個 lock 套件一列、crates/<名稱>-<版本>/ 授權檔);Cargo.lock、cargo metadata、稽核檔三者集合不符時結束碼 2、不產出(T14)
 │   ├── gen_icon.py              # 以標準庫產生 rust/crates/spillway-desktop/res/spillway.ico(16/24/32/48/256,輸出固定;T14)
+│   ├── quality_rust.py          # 驗收的委派驗證(autopilot `### Quality checks`):typecheck = 兩個目標的 cargo clippy 轉判讀器格式;osv = Cargo.lock 套件的 OSV 公告查詢(只送公開套件名與版本);產物在 artifacts/quality/(不進版控;CHG-20261201-02 驗收)
 │   ├── package_windows.py       # Windows 可攜式 zip(在 WSL 執行):gnu 交叉建置 → 集合檢查 → strip → LICENSES/、README.txt → artifacts/m5-skel/spillway-windows-x64.zip(T14,決策 15)
 │   └── package_windows.ps1      # 上者的 Windows 包裝(`powershell -File scripts/package_windows.ps1 -Offline`,經 wsl 呼叫)
 ├── rust/                        # Rust 版(CHG-20261201-02;design D45、D46、D47)。在 WSL 以 x86_64-pc-windows-gnu 交叉建置 Windows 執行檔;Linux 只建 spillway-rs(雙實作閘);CARGO_TARGET_DIR 在 WSL 原生檔案系統(~/cargo-target/spillway),不在 repo 內
@@ -28,6 +29,7 @@ spillway/
 │   ├── Cargo.lock               # 進版控;fetch、build 一律 --locked(建置時 --offline)
 │   ├── rust-toolchain.toml      # channel 1.100.0、clippy、rustfmt、profile minimal(工具鏈版本須上架滿 7 天,AM-16)
 │   ├── supply-chain/
+│   │   ├── quality-baseline.json # 委派驗證基線:OSV 命中但接受的公告,每條署名理由;修掉或升版後刪除(CHG-20261201-02 驗收)
 │   │   └── lock-audit.toml      # 相依稽核檔:每個 lock 套件的 checksum、上架時間、yanked、確切 build script / proc-macro(scripts/gen_lock_audit.py 產生,勿手改)
 │   └── crates/
 │       ├── spillway-platform/   # lib:作業系統呼叫的唯一位置(unix 用 libc、Windows 用 windows-sys)

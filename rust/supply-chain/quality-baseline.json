@@ -1,0 +1,47 @@
+{
+ "_doc": "委派驗證基線(CHG-20261201-02 驗收)。每條都要署名理由;修掉或升版後該條必須刪除(只准往下)。",
+ "findings": {
+  "bc28624644c174d4": {
+   "kind": "dependency-audit",
+   "rule": "RUSTSEC-2025-0141",
+   "file": "bincode==2.0.1",
+   "reason": "只在其他平台(Linux 桌面、macOS、iOS)的相依樹中,不在 Windows gnu 或 Linux spillway-rs 的確切編譯集合內;「不再維護」資訊性公告,不是漏洞(CHG-20261201-02 驗收,2026-12-03)"
+  },
+  "f1d63e7ee85ea3a7": {
+   "kind": "dependency-audit",
+   "rule": "RUSTSEC-2026-0543",
+   "file": "chrono==0.4.45",
+   "reason": "經 slint 1.19 的 i-slint-core 進入桌面程式;RUSTSEC 公告為「不再維護」的資訊性公告,不是漏洞、沒有 CVE;隨 Slint 升版移除(CHG-20261201-02 驗收,2026-12-03)"
+  },
+  "1949f95f54758239": {
+   "kind": "dependency-audit",
+   "rule": "RUSTSEC-2026-0441",
+   "file": "pin-utils==0.1.1",
+   "reason": "只在建置期經 slint-build/slint-macros 的 spin_on 使用,不進執行檔;「不再維護」資訊性公告,不是漏洞(CHG-20261201-02 驗收,2026-12-03)"
+  },
+  "2e02b3be16cdcbfd": {
+   "kind": "dependency-audit",
+   "rule": "RUSTSEC-2026-0192",
+   "file": "ttf-parser==0.25.1",
+   "reason": "只在其他平台(Linux 桌面、macOS、iOS)的相依樹中,不在 Windows gnu 或 Linux spillway-rs 的確切編譯集合內;「不再維護」資訊性公告,不是漏洞(CHG-20261201-02 驗收,2026-12-03)"
+  },
+  "4dad6ee30acde5ce": {
+   "kind": "dependency-audit",
+   "rule": "RUSTSEC-2026-0371",
+   "file": "zbus_names==4.3.5",
+   "reason": "只在其他平台(Linux 桌面、macOS、iOS)的相依樹中,不在 Windows gnu 或 Linux spillway-rs 的確切編譯集合內;「不再維護」資訊性公告,不是漏洞(CHG-20261201-02 驗收,2026-12-03)"
+  },
+  "8fb497326ba83328": {
+   "kind": "dependency-audit",
+   "rule": "RUSTSEC-2026-0370",
+   "file": "zvariant==5.15.1",
+   "reason": "只在其他平台(Linux 桌面、macOS、iOS)的相依樹中,不在 Windows gnu 或 Linux spillway-rs 的確切編譯集合內;「不再維護」資訊性公告,不是漏洞(CHG-20261201-02 驗收,2026-12-03)"
+  },
+  "1077a8337633c7b8": {
+   "kind": "dependency-audit",
+   "rule": "RUSTSEC-2026-0372",
+   "file": "zvariant_derive==5.15.1",
+   "reason": "只在其他平台(Linux 桌面、macOS、iOS)的相依樹中,不在 Windows gnu 或 Linux spillway-rs 的確切編譯集合內;「不再維護」資訊性公告,不是漏洞(CHG-20261201-02 驗收,2026-12-03)"
+  }
+ }
+}
