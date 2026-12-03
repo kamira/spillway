@@ -140,6 +140,25 @@ pub fn probe_bind(addr: std::net::SocketAddrV4) -> io::Result<()> {
     }
 }
 
+/// 原生訊息框(資訊圖示、只有「確定」)。Windows 用 `MessageBoxW`;其他平台寫到 stderr。
+/// 桌面程式的單一實例提示(CHG-20261201-02 決策 13)用它,不必在桌面 crate 另加 `windows-sys` 相依。
+pub fn message_box(title: &str, text: &str) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND, MessageBoxW};
+        let t: Vec<u16> = title.encode_utf16().chain([0]).collect();
+        let m: Vec<u16> = text.encode_utf16().chain([0]).collect();
+        // SAFETY:兩個字串皆以 NUL 結尾;沒有擁有者視窗。
+        unsafe {
+            MessageBoxW(std::ptr::null_mut(), m.as_ptr(), t.as_ptr(), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        eprintln!("{title}: {text}");
+    }
+}
+
 /// POSIX:正常關閉後以 SIGTERM 結束自己(spec 14.1:shell 看到 143,`subprocess` 看到 −15)。
 /// 先把處置改回預設(tokio 已裝 handler),再送出訊號;不會返回。
 #[cfg(unix)]
