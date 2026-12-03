@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 
 use crate::db::immediate;
-use crate::secret::Secret;
+use spillway_platform::Secret;
 
 pub const ACCESS_TOKEN_KEY: &str = "access_token_sha256";
 pub const ACCESS_TOKEN_BYTES: usize = 32;
