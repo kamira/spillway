@@ -20,6 +20,8 @@
 
 修訂：2026-12-01 CHG-20261201-01（產品改為 Rust 原生桌面程式：第 10 節改為「畫面清單」，原 Web UI 移入 10.0 並標凍結，新增 10.3 桌面畫面 D-1–D-9、10.4 趨勢線、10.5 日誌、10.6 Context 視窗、10.7 桌面行為；10.1、10.2 適用 D-2、D-3；第 9 節註明 `/api` 的讀者；NFR-7 平台；新增 12.4 AC-23–AC-26；14.3.6；第 15 節適用期、15.11 Web UI 靜態頁列為允許差異）
 
+修訂：2026-12-03 CHG-20261201-02（Rust 骨架：2.1.3 Windows 認證管理員 TargetName；NFR-7 Rust 1.100.0 與 WSL 交叉建置 `x86_64-pc-windows-gnu`；12.4 桌面畫面四層測試引用 design D47；13.1.2 預設資料目錄演算法逐步寫出（含 Windows）與「同一個目錄」的比對方式；13.2.2 `SPILLWAY_TEST_GRACEFUL_TIMEOUT` 文法；14.1 引用資料目錄鎖段；新增 14.5 Windows 結束語意；15.5.4 重複 JSON 鍵；15.10.3 掃描範圍加 Rust panic 輸出）
+
 ## 1 範圍與名詞定義
 
 本規格定義單人使用的 LLM 路由閘道之資料模型、路由規則、介面與驗收標準；目的、選型與風險見企劃書。
@@ -59,7 +61,7 @@
 
 2.1.2 時間欄位必須以 UTC ISO 8601 字串儲存（精度至秒）。
 
-2.1.3 憑證不可寫入資料庫；`credential_ref` 只存 `env:變數名` 或 `keyring:服務:帳號`。
+2.1.3 憑證不可寫入資料庫；`credential_ref` 只存 `env:變數名` 或 `keyring:服務:帳號`。Windows 上 `keyring:服務:帳號` 存於認證管理員，TargetName 規則與 Python `keyring` 25.7 的 Windows 後端相同（CHG-20261201-02 決策 9）：類型 `CRED_TYPE_GENERIC`，值以 UTF-16LE 儲存；讀取先查 TargetName `<服務>`，其 UserName 等於帳號時採用，否則查 `<帳號>@<服務>`。
 
 2.1.4 同一 `provider` 的成員數由處理該 `provider` 的模組所宣告的 cardinality 決定：`single` 至多 1 筆，`multiple` 不限；系統必須於建立成員與匯入設定時，在同一交易內檢查（7.6.5）。
 
@@ -993,7 +995,7 @@ Web UI 共 8 個畫面，左側固定導覽，網址為 `http://127.0.0.1:<port>
 | NFR-4 | 憑證 | 資料庫、匯出檔、日誌不含任何金鑰或 token 明文 | 以已知金鑰字串搜尋三者的內容，命中數必須為 0 |
 | NFR-5 | 帳本內容 | `usage_ledger` 不存 prompt 與回應；內容只存於 `usage_payloads`，過期後 1 小時內刪除 | 檢查 `usage_ledger` 欄位；保存天數設為 1 並推進系統時間 2 天，確認過期列已刪除 |
 | NFR-6 | 並行 | CLI 成員同時執行數上限預設 1，可由 `params.max_concurrency` 調整；超過時視為不可用、不排隊 | 同時送出 2 個 task 請求，第 2 個必須由下一個成員處理 |
-| NFR-7 | 執行環境 | Python 3.11 以上（Python 版專屬；Rust 版的工具鏈版本由 Rust 骨架 CHG 指定）；macOS、Linux、Windows | 三平台各執行驗收測試一次（雜湊 lock 只在 macOS 驗證，CHG-20261107-01）。Rust 桌面版先支援 Windows，驗收平台為 Windows；macOS 另開 CHG，Linux 未排定。Python 版為 POSIX-only，在 Windows 上以 WSL 開發與測試（CHG-20261201-01 決策 5、13） |
+| NFR-7 | 執行環境 | Python 3.11 以上（Python 版專屬）；Rust 版工具鏈固定為 Rust 1.100.0（`rust/rust-toolchain.toml`），Windows 版在 WSL 以 `x86_64-pc-windows-gnu` 交叉建置（CHG-20261201-02）；macOS、Linux、Windows | 三平台各執行驗收測試一次（雜湊 lock 只在 macOS 驗證，CHG-20261107-01）。Rust 桌面版先支援 Windows，驗收平台為 Windows；macOS 另開 CHG，Linux 未排定。Python 版為 POSIX-only，在 Windows 上以 WSL 開發與測試（CHG-20261201-01 決策 5、13） |
 
 ## 12 驗收標準
 
@@ -1043,7 +1045,7 @@ Web UI 共 8 個畫面，左側固定導覽，網址為 `http://127.0.0.1:<port>
 
 ### 12.4 桌面版（Rust）
 
-AC-6、AC-20、AC-21 在桌面版以對應畫面驗收（UI-1→D-1、UI-2→D-2）；AC-22 只適用 Python 版，桌面版由 D-4 的 MCP 介面參考說明視窗驗收同樣的內容。桌面畫面的自動測試方式由 GUI CHG 定義。
+AC-6、AC-20、AC-21 在桌面版以對應畫面驗收（UI-1→D-1、UI-2→D-2）；AC-22 只適用 Python 版，桌面版由 D-4 的 MCP 介面參考說明視窗驗收同樣的內容。桌面畫面的自動測試分四層，依 design D47（CHG-20261201-02 決策 14）：第 1 層檢視模型（與 GUI 套件無關的單元測試）；第 2 層無頭畫面（Slint 的 `i-slint-backend-testing`，依無障礙名稱操作）；第 3 層行為情境（黑箱 harness，只經 `/v1`、`/api`）；第 4 層真實執行檔（Windows UI Automation，測試 crate `spillway-desktop-e2e`）。
 
 | 編號 | 對應 | 前置條件 | 操作 | 預期結果 |
 | --- | --- | --- | --- | --- |
@@ -1060,7 +1062,11 @@ AC-6、AC-20、AC-21 在桌面版以對應畫面驗收（UI-1→D-1、UI-2→D-2
 
 13.1.1 只有 `spillway serve` 在環境變數 `SPILLWAY_TEST_CONTROL` 的值為字面 `1` 時開啟控制介面；其他值（含空字串、`true`、`0`）視為未開啟。設定檔、管理 API、`init`、`mcp-stdio` 都無法開啟。實作中只有 serve 的啟動程序讀取本節的環境變數，再以明確參數交給 app。
 
-13.1.2 開啟時 `SPILLWAY_HOME` 必須明確設定（非空），且不得與預設資料目錄 `platformdirs.user_data_dir("spillway")` 是同一個目錄（包括大小寫不同、符號連結、同一位置的其他寫法（例如 macOS 的 `/System/Volumes/Data` 前綴；目錄尚不存在時以最近存在的上層目錄比對），以及以帳號的家目錄推得的預設位置——`$HOME` 被覆寫時仍以帳號家目錄比對；Linux 另含 `~/.local/share/spillway`）；不符時在 stderr 印錯誤、以結束碼 2 結束，不建立資料目錄、不開啟資料庫。
+13.1.2 開啟時 `SPILLWAY_HOME` 必須明確設定（非空），且不得與預設資料目錄是同一個目錄（包括大小寫不同、符號連結、同一位置的其他寫法（例如 macOS 的 `/System/Volumes/Data` 前綴；目錄尚不存在時以最近存在的上層目錄比對），以及以帳號的家目錄推得的預設位置——`$HOME` 被覆寫時仍以帳號家目錄比對；Linux 另含 `<帳號家目錄>/.local/share/spillway`，Windows 另含未經覆寫的 `FOLDERID_LocalAppData` 位置）；不符時在 stderr 印錯誤、以結束碼 2 結束，不建立資料目錄、不開啟資料庫。資料目錄與預設資料目錄依下列步驟決定（CHG-20261108-01 AM-14；CHG-20261201-02 決策 6）：
+- `SPILLWAY_HOME` 非空時就是資料目錄；否則為預設資料目錄。
+- POSIX：`XDG_DATA_HOME` 去除前後空白後為絕對路徑時，預設資料目錄為 `<它>/spillway`；否則取家目錄——`$HOME` 為絕對路徑時用它（去掉結尾斜線），`$HOME` 未設、空字串或相對路徑時用帳號家目錄（`getpwuid` 的 `pw_dir`）——Linux 為 `<家目錄>/.local/share/spillway`，macOS（Python 版專屬）為 `<家目錄>/Library/Application Support/spillway`。
+- Windows：`WIN_PD_OVERRIDE_LOCAL_APPDATA` 為完整路徑（含磁碟代號或 UNC 的絕對路徑）時用它，否則用 Known Folder `FOLDERID_LocalAppData`；預設資料目錄為 `<它>\spillway\spillway`。
+- 「同一個目錄」的比對：兩個路徑各自拆成最近存在的上層目錄（解開符號連結）與其下尚不存在的各段；上層目錄以檔案身分比對（POSIX 為裝置號加 inode，Windows 為磁碟區序號加檔案索引），尚不存在的各段逐段比對（Windows 不分大小寫）。如此涵蓋大小寫、符號連結與 junction、`subst` 磁碟、UNC、`\\?\` 前綴、8.3 短檔名與結尾斜線；無法判定時視為不同目錄。
 
 13.1.3 開啟時 serve 在 stderr 印一行警告（14.3.2），控制介面掛在 `/__test__/` 之下，不列入 OpenAPI（serve 有提供 `/openapi.json` 時其中不得含 `/__test__`）。控制介面照舊經 9.1.4 的 Host／Origin 檢查、只綁 127.0.0.1，回應帶 `Cache-Control: no-store` 與 `X-Content-Type-Options: nosniff`。
 
@@ -1084,7 +1090,7 @@ AC-6、AC-20、AC-21 在桌面版以對應畫面驗收（UI-1→D-1、UI-2→D-2
 
 13.2.1 未開啟時設定了上表的變數：serve 在 stderr 印一行 `spillway: 未設 SPILLWAY_TEST_CONTROL=1,已忽略測試旋鈕: ` 加上有設定的名稱（依上表順序，以 `, ` 相接），不印值，其餘行為與未設定相同。只比對上表列舉的名稱，`SPILLWAY_TEST_` 不是保留前綴。
 
-13.2.2 `SPILLWAY_TEST_GRACEFUL_TIMEOUT`（停機等待上限，秒）與 `SPILLWAY_TEST_MCP_MAX_SESSIONS`（MCP session 上限）是有意的例外：不受 `SPILLWAY_TEST_CONTROL` 限制，行為不變。
+13.2.2 `SPILLWAY_TEST_GRACEFUL_TIMEOUT`（停機等待上限，秒）與 `SPILLWAY_TEST_MCP_MAX_SESSIONS`（MCP session 上限）是有意的例外：不受 `SPILLWAY_TEST_CONTROL` 限制，行為不變。`SPILLWAY_TEST_GRACEFUL_TIMEOUT` 的值去除前後空白後依十進位浮點數解析（接受指數，`inf` 為不設上限）；非數字或 ≤ 0 時忽略，取預設上限（CHG-20261108-01 AM-13）。
 
 ### 13.3 通用規則
 
@@ -1169,6 +1175,8 @@ AC-6、AC-20、AC-21 在桌面版以對應畫面驗收（UI-1→D-1、UI-2→D-2
 | 130 | 收到 SIGINT（Ctrl-C）：正常關閉後結束，不印 traceback |
 | 以 SIGTERM 結束 | 收到 SIGTERM：正常關閉後，實作必須把 SIGTERM 重新送給自己，以該訊號結束（shell 看到 143，`subprocess` 看到 −15）；不得以 0 結束 |
 
+資料目錄鎖（`spillway.lock`）的取得方式見 `sdlc_docs/structure/data.md` 的資料目錄鎖段：POSIX 為 `flock(LOCK_EX|LOCK_NB)`，Windows 為 `LockFileEx`（獨占、取不到即失敗）。
+
 正常關閉：停止接受新請求，等待進行中的請求至多停機上限（預設 30 秒），停止保存排程，終止仍在執行的 CLI 子行程。停機期間再收到 SIGINT 時立即取消進行中的請求並結束。
 
 `spillway init [--rotate]`：0 成功（含 token 已存在、未變更）；1 資料目錄鎖已被占用（serve 正在執行）、migration 或資料庫失敗；2 用法錯誤。token 明文只印到 stdout（單獨一行），其他訊息走 stderr。
@@ -1204,6 +1212,14 @@ ad 98 e9 9b 9c e6 b9 8a 29 3a 20
 ### 14.4 就緒與綁定
 
 serve 就緒的判定為 `GET /api/settings/context` 回傳 HTTP 200 且行程仍在執行；只在 127.0.0.1 監聽（NFR-3）。
+
+### 14.5 Windows 結束語意
+
+Windows 沒有 SIGTERM，14.1 的訊號列改依本節；Linux build 仍依 14.1（CHG-20261201-02 決策 8）。
+
+14.5.1 console 程式 `spillway-rs`：收到 Ctrl-C 時正常關閉（14.1）後以結束碼 130 結束；收到 Ctrl-Break、主控台關閉、登出或關機時正常關閉後以結束碼 143 結束。
+
+14.5.2 桌面程式的「結束」走同一正常關閉。桌面程式處理 `WM_QUERYENDSESSION`／`WM_ENDSESSION`（登出、關機時的正常關閉）尚未實作，由 GUI CHG 處理。
 
 ## 15 跨實作一致性契約
 
