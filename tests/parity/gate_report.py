@@ -7,8 +7,14 @@
 - 命令列:`python -m tests.parity.gate_report --sha SHA --dirty 0|1 --parts PARTS.tsv --out FILE`,寫出 `artifacts/gate/<sha>.json`。
   結束碼 0 全部通過、1 有一段未通過、2 輸入不合法或報告含 sentinel(此時不寫檔)。
 
-報告與 stdout 只有測試 id、狀態與計數,沒有錯誤內容(15.10.4)。本筆沒有 Rust 程式,第二側是包裝同一份 Python 的突變 wrapper,
-沒有獨立的測試 id 集合,報告明寫 `rust_side.exists = false`。`build_report` 的 `second_ids`、`registered` 留給之後實際跑兩側的閘。
+報告與 stdout 只有測試 id、狀態與計數,沒有錯誤內容(15.10.4)。
+
+CHG-20261201-02 T10(CHG-20261108-01「後續 CHG」Rust 骨架段 ① ⑥):
+- 段落有第一側(Python,`PYTHON_PARTS`)與第二側(Rust,`RUST_PARTS`);命令列一律要求 `REQUIRED_PARTS` 全部出現(缺段判失敗)。
+- 一段通過:結束碼 0、有結果檔、`failed` 清單為空(第二側的 behave 段扣除差距清單內、已由 `behave_gate` 驗證為預期失敗的情境,
+  列在 `expected_failures`)、pytest 段不可全部 skip。模組層級的 skip 以模組 node ID 記為 skipped 並列出。
+- 兩側 id 比對依 `ID_PAIRS` 配對;pytest 只比共用根目錄(`SHARED_PYTEST_ROOTS`,扣除 `RUST_EXCLUDED`)。差異必須都已登記
+  (差距清單,以及 `impl_dependent.toml` 中 rust 下不適用或已替代的項目)。
 """
 from __future__ import annotations
 
@@ -23,6 +29,13 @@ from typing import Any, NamedTuple
 import pytest
 
 FORMAT = "spillway-local-gate/1"
+PYTHON_PARTS = ("pytest_full", "pytest_guard", "behave_features", "compare", "pytest_parity", "behave_parity",
+                "behave_skeleton", "pytest_cross")
+RUST_PARTS = ("rust_smoke", "pytest_rust", "behave_rust", "behave_skeleton_rust")
+REQUIRED_PARTS = PYTHON_PARTS + RUST_PARTS
+ID_PAIRS = (("pytest_guard", "pytest_rust"), ("behave_features", "behave_rust"), ("behave_skeleton", "behave_skeleton_rust"))
+SHARED_PYTEST_ROOTS = ("tests/blackbox/", "tests/acceptance/", "tests/ui/")
+RUST_EXCLUDED = ("tests/blackbox/test_harness.py",)
 _NOT_FAILED = ("passed", "skipped", "xfailed", "xpassed")
 _RESULTS_KEY = pytest.StashKey[dict[str, str]]()
 
@@ -65,6 +78,8 @@ class _Recorder:
     def pytest_collectreport(self, report: pytest.CollectReport) -> None:
         if report.failed:
             self.outcomes[report.nodeid or "<collection>"] = "error"
+        elif report.skipped and report.nodeid:   # 模組層級 skip(`pytest.skip(allow_module_level=True)`)也要列出
+            self.outcomes[report.nodeid] = "skipped"
 
     def pytest_sessionfinish(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -97,24 +112,49 @@ def _load_outcomes(part: Part) -> dict[str, str] | None:
         return None
 
 
-def _part_entry(part: Part, outcomes: dict[str, str] | None) -> dict[str, Any]:
+def _part_entry(part: Part, outcomes: dict[str, str] | None, expected: Collection[str] = ()) -> dict[str, Any]:
+    """`expected`:第二側 behave 段的差距情境 id(其失敗已由 behave_gate 驗證為預期失敗,不算入 `failed`)。"""
     needs_results = part.kind != "plain"
     found = outcomes or {}
     counts: dict[str, int] = {}
     for status in found.values():
         counts[status] = counts.get(status, 0) + 1
+    not_ok = sorted(i for i, s in found.items() if s not in _NOT_FAILED)
+    failed = [i for i in not_ok if i not in expected]
+    all_skipped = part.kind == "pytest" and bool(found) and counts.get("skipped", 0) == len(found)
     return {
         "name": part.name,
         "kind": part.kind,
+        "side": "rust" if part.name in RUST_PARTS else "python",
         "exit_code": part.exit_code,
         "seconds": part.seconds,
-        "passed": part.exit_code == 0 and (not needs_results or bool(found)),
+        "passed": part.exit_code == 0 and (not needs_results or bool(found)) and not failed and not all_skipped,
         "results_present": bool(found) if needs_results else None,
+        "all_skipped": all_skipped,
         "total": len(found),
         "counts": dict(sorted(counts.items())),
-        "failed": sorted(i for i, s in found.items() if s not in _NOT_FAILED),
+        "failed": failed,
+        "expected_failures": [i for i in not_ok if i in expected],
         "skipped": sorted(i for i, s in found.items() if s == "skipped"),
     }
+
+
+def _shared(ids: Iterable[str]) -> set[str]:
+    return {i for i in ids if i.startswith(SHARED_PYTEST_ROOTS) and not i.startswith(RUST_EXCLUDED)}
+
+
+def _paired_ids(by_part: Mapping[str, dict[str, str]]) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    """依 `ID_PAIRS` 取兩側可比對的 id 集合。"""
+    first: dict[str, set[str]] = {"pytest": set(), "behave": set()}
+    second: dict[str, set[str]] = {"pytest": set(), "behave": set()}
+    for a, b in ID_PAIRS:
+        kind = "pytest" if a.startswith("pytest") else "behave"
+        ids_a, ids_b = set(by_part.get(a, {})), set(by_part.get(b, {}))
+        if kind == "pytest":
+            ids_a, ids_b = _shared(ids_a), _shared(ids_b)
+        first[kind] |= ids_a
+        second[kind] |= ids_b
+    return first, second
 
 
 def _is_registered(test_id: str, registered: Iterable[str]) -> bool:
@@ -133,17 +173,35 @@ def _id_differences(first: Mapping[str, Collection[str]], second: Mapping[str, C
 
 
 def build_report(parts: Iterable[Part], sha: str, *, dirty: bool, gap_count: int,
-                 second_ids: Mapping[str, Collection[str]] | None = None, registered: Collection[str] = ()) -> dict[str, Any]:
-    """`registered` 是兩側差異已登記的 id(差距清單,以及 `impl_dependent.toml` 中 rust 下不適用或已替代的項目)。"""
+                 second_ids: Mapping[str, Collection[str]] | None = None, registered: Collection[str] = (),
+                 expected_behave: Collection[str] = (), required: Collection[str] = (),
+                 deselected_behave: Collection[str] = ()) -> dict[str, Any]:
+    """`registered` 是兩側差異已登記的 id(差距清單,以及 `impl_dependent.toml` 中 rust 下不適用或已替代的項目);
+    `expected_behave` 是差距清單內的 behave 情境 id;`required` 是必須出現的段名(命令列傳 `REQUIRED_PARTS`)。
+    有第二側(Rust)段落且未給 `second_ids` 時,依 `ID_PAIRS` 自行配對。"""
     entries = []
     first: dict[str, set[str]] = {"pytest": set(), "behave": set()}
+    by_part: dict[str, dict[str, str]] = {}
+    parts = list(parts)
     for part in parts:
         outcomes = _load_outcomes(part)
-        entries.append(_part_entry(part, outcomes))
-        if outcomes is not None and part.kind in first:
+        is_rust = part.name in RUST_PARTS
+        if is_rust and part.kind == "behave" and outcomes is not None:
+            # behave_gate 已把 Rust 下不適用或已替代的情境移除;報告同樣不列(CHG-20261201-02 T10)
+            outcomes = {i: s for i, s in outcomes.items() if not _is_registered(i, deselected_behave)}
+        entries.append(_part_entry(part, outcomes, expected_behave if is_rust and part.kind == "behave" else ()))
+        by_part[part.name] = outcomes or {}
+        if outcomes is not None and part.kind in first and not is_rust:
             first[part.kind] |= set(outcomes)
-    differences = _id_differences(first, second_ids, registered)
-    ok = all(e["passed"] for e in entries) and bool(entries) and not differences["unregistered"]
+    rust_present = any(p.name in RUST_PARTS for p in parts)
+    if second_ids is None and rust_present:
+        pair_first, pair_second = _paired_ids(by_part)
+        differences = _id_differences(pair_first, pair_second, registered)
+        second_ids = pair_second
+    else:
+        differences = _id_differences(first, second_ids, registered)
+    missing = sorted(set(required) - {p.name for p in parts})
+    ok = all(e["passed"] for e in entries) and bool(entries) and not differences["unregistered"] and not missing
     return {
         "format": FORMAT,
         "git_sha": sha,
@@ -152,10 +210,15 @@ def build_report(parts: Iterable[Part], sha: str, *, dirty: bool, gap_count: int
         "result": "pass" if ok else "fail",
         "implementations": {
             "first": {"label": "python", "role": "受測實作:全量閘四段與 tests/parity 都跑這一側"},
-            "second": {"label": "python+mutant_wrapper",
-                       "role": "tests/parity/mutant_wrapper.py 包裝同一份 Python,只用來證明差分管線會抓到差異;不是第二個實作"},
+            "second": ({"label": "rust",
+                        "role": "SPILLWAY_PARITY_CMD_B:共用黑箱根目錄、behave 與語料比對以 SPILLWAY_IMPL=rust 套用差距清單"}
+                       if rust_present else
+                       {"label": "python+mutant_wrapper",
+                        "role": "tests/parity/mutant_wrapper.py 包裝同一份 Python,只用來證明差分管線會抓到差異;不是第二個實作"}),
         },
-        "rust_side": {"exists": False, "note": "CHG-20261108-01 沒有 Rust 程式,本閘未執行任何 Rust 版"},
+        "rust_side": ({"exists": True, "parts": [p.name for p in parts if p.name in RUST_PARTS]} if rust_present else
+                      {"exists": False, "note": "本次未執行 Rust 版段落"}),
+        "missing_parts": missing,
         "gap_count": gap_count,
         "parts": entries,
         "test_ids": {"first": {k: sorted(v) for k, v in first.items()},
@@ -188,11 +251,15 @@ def _print_summary(report: dict[str, Any]) -> None:
             print(f"skipped:{test_id}")
     for test_id in report["id_differences"]["unregistered"]:
         print(f"unregistered:{test_id}")
-    print(f'local_gate: sha={report["git_sha"]} dirty={str(report["git_dirty"]).lower()} gaps={report["gap_count"]} rust_side=none result={report["result"]}')
+    for name in report["missing_parts"]:
+        print(f"missing_part:{name}")
+    side = "present" if report["rust_side"]["exists"] else "none"
+    print(f'local_gate: sha={report["git_sha"]} dirty={str(report["git_dirty"]).lower()} gaps={report["gap_count"]} '
+          f'rust_side={side} result={report["result"]}')
 
 
 def main(argv: list[str] | None = None) -> int:
-    from tests.parity.gaps import RUST_GAPS_FILE, GapFileError, load_gaps
+    from tests.parity.gaps import IMPL_DEPENDENT_FILE, RUST_GAPS_FILE, GapFileError, load_gaps, load_impl_dependent
 
     ap = argparse.ArgumentParser(prog="tests.parity.gate_report")
     ap.add_argument("--sha", required=True)
@@ -202,11 +269,15 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     try:
         parts = _read_parts(args.parts)
-        gap_count = len(load_gaps(RUST_GAPS_FILE))
+        gaps = load_gaps(RUST_GAPS_FILE)
+        impl_dep = load_impl_dependent(IMPL_DEPENDENT_FILE)
     except (OSError, ValueError, GapFileError) as exc:
         print(f"gate_report:{type(exc).__name__}", file=sys.stderr)
         return 2
-    report = build_report(parts, args.sha, dirty=args.dirty == "1", gap_count=gap_count)
+    registered = [g.id for g in gaps] + [e.id for e in impl_dep if e.action in ("not_applicable", "replace")]
+    report = build_report(parts, args.sha, dirty=args.dirty == "1", gap_count=len(gaps), registered=registered,
+                          expected_behave=[g.id for g in gaps if g.kind == "behave"], required=REQUIRED_PARTS,
+                          deselected_behave=[e.id for e in impl_dep if e.kind == "behave" and e.action == "not_applicable"])
     text = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
     if any(s in text for s in _sentinels()):
         print("gate_report:報告含金鑰或 token 值,不寫檔", file=sys.stderr)

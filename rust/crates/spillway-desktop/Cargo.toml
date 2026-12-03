@@ -1,0 +1,27 @@
+# CHG-20261201-02 T12:windows 子系統的桌面外殼(Slint,決策 1 定案)
+[package]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+name = "spillway-desktop"
+build = "build.rs"
+
+[dependencies]
+spillway-core.workspace = true
+spillway-http.workspace = true
+spillway-platform.workspace = true
+slint.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[build-dependencies]
+slint-build.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource.workspace = true
+
+[dev-dependencies]
+i-slint-backend-testing.workspace = true

@@ -1288,6 +1288,8 @@ Gemini 協定隨設定檔驅動 adapter 補入本表。
 
 15.5.3 數值以 JSON 數值比較(`1` 等於 `1.0`)。必須為整數的欄位逐欄列於 15.9,另比型別。
 
+15.5.4 同一物件內出現重複的鍵時,該 body 視為不合法 JSON(與 `NaN`、`Infinity` 相同,判定形狀不一致),不取任一值比較(CHG-20261201-02)。
+
 ### 15.6 時間
 
 15.6.1 parity 一律以 `SPILLWAY_TEST_CONTROL=1`、符合 13.1.2 的 `SPILLWAY_HOME` 與 `SPILLWAY_TEST_START_TIME` 啟動;時間欄位不設例外,依 15.5、15.8 逐字比對。
@@ -1383,7 +1385,7 @@ Gemini 協定隨設定檔驅動 adapter 補入本表。
 
 15.10.2 語料金鑰只使用 `sk-test-`、`sk-fake` 開頭的假值。fakeapi 的 `echo_auth` 模式不得進語料。13.4.3 的種入內容不得含 sentinel。
 
-15.10.3 sentinel 為語料金鑰值與本次 token 明文。掃描範圍:HTTP 回應的 header 與 body、DB 全部 TEXT 欄位、`SPILLWAY-LOG` 與 `SPILLWAY-LOG-CONT ` 行。命中判定不一致,報告只寫比對面與路徑,不寫值。下列位置不掃描:送往上游的請求 JSON body(使用者 prompt 依設計轉發)、`POST /api/settings/token/rotate` 的 `$.token`、13.4.5 故意種入的 `deployments.params` 及其 API 回顯。
+15.10.3 sentinel 為語料金鑰值與本次 token 明文。掃描範圍:HTTP 回應的 header 與 body、DB 全部 TEXT 欄位、`SPILLWAY-LOG` 與 `SPILLWAY-LOG-CONT ` 行,以及 Rust 版 panic 輸出(`thread '…' panicked at ` 開頭的行起到空行為止,CHG-20261201-02)。命中判定不一致,報告只寫比對面與路徑,不寫值。下列位置不掃描:送往上游的請求 JSON body(使用者 prompt 依設計轉發)、`POST /api/settings/token/rotate` 的 `$.token`、13.4.5 故意種入的 `deployments.params` 及其 API 回顯。
 
 15.10.4 差異報告、junit、`artifacts/` 與 runner 自己的記錄檔不得含金鑰或 token 值。
 

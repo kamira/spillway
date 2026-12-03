@@ -50,30 +50,30 @@ on_rust_reason = "同上:無法載入改為不合法的設定檔"
 kind = "behave"
 id = "tests/features/m4b_ui.feature::無法載入的模組在供應商選單停用並顯示原因 (AC-21)"
 reason = "同上(無法 import 的 Python 測試模組)"
-on_rust = "replace:tests/features/m4b_ui.feature::無法載入的設定檔模組在供應商選單停用並顯示原因 (AC-21)"
-on_rust_reason = "同上"
+on_rust = "not_applicable"
+on_rust_reason = "DIR-6 規則 1:Rust 版不提供 Web UI(畫面為原生 GUI,另由 GUI 畫面 CHG 以 Rust 測試驗證);本測試驗的是 Python 版的 /ui,Python 退役時一併移除(DIR-6 規則 2)(CHG-20261201-02 T10 由 replace 改為 not_applicable;原替代測試仍是 /ui,Rust 版不會有)"
 
 [[entry]]
 kind = "pytest"
 id = "tests/ui/test_members.py::test_unavailable_module_disabled_ac21"
 reason = "同上(tests/blackbox/ui/members.broken_adapter_dir)"
-on_rust = "replace:tests/ui/test_members.py::test_unavailable_manifest_module_disabled_ac21"
-on_rust_reason = "同上"
+on_rust = "not_applicable"
+on_rust_reason = "DIR-6 規則 1:Rust 版不提供 Web UI(畫面為原生 GUI,另由 GUI 畫面 CHG 以 Rust 測試驗證);本測試驗的是 Python 版的 /ui,Python 退役時一併移除(DIR-6 規則 2)(CHG-20261201-02 T10 由 replace 改為 not_applicable;原替代測試仍是 /ui,Rust 版不會有)"
 
 [[entry]]
 kind = "pytest"
 id = "tests/ui/test_members.py::test_user_data_rendered_as_text"
 reason = "同上(provider 名稱含標記的 Python 測試模組)"
-on_rust = "replace:tests/ui/test_members.py::test_user_data_rendered_as_text_manifest"
-on_rust_reason = "XSS 防護跨實作都要驗,不可 not_applicable;只有產生帶標記 provider 名稱的夾具要換成設定檔"
+on_rust = "not_applicable"
+on_rust_reason = "DIR-6 規則 1:Rust 版不提供 Web UI(畫面為原生 GUI,另由 GUI 畫面 CHG 以 Rust 測試驗證);本測試驗的是 Python 版的 /ui,Python 退役時一併移除(DIR-6 規則 2)(CHG-20261201-02 T10 由 replace 改為 not_applicable;原替代測試仍是 /ui,Rust 版不會有)"
 
 [[entry]]
 kind = "pytest"
 id = "tests/acceptance/test_m4b_operation.py::test_m4b_operation"
 reason = "同上"
 scope = "步驟 ⑨(AC-21)"
-on_rust = "gap"
-on_rust_reason = "只有步驟 ⑨ 相依;其餘步驟是跨實作的操作驗收,不另開替代測試,Web UI 移植與設定檔夾具完成前列入差距清單;退出條件:設定檔 adapter CHG 將本測試的 `adapter_paths` 夾具換成設定檔資料夾;只移植 CLI adapter(或 Web UI)不會通過"
+on_rust = "not_applicable"
+on_rust_reason = "DIR-6 規則 1:Rust 版不提供 Web UI(畫面為原生 GUI,另由 GUI 畫面 CHG 以 Rust 測試驗證);本測試驗的是 Python 版的 /ui,Python 退役時一併移除(DIR-6 規則 2)(M4b 為 Web UI 的操作驗收;CHG-20261201-02 T10 由 gap 改為 not_applicable)"
 
 [[entry]]
 kind = "pytest"
@@ -119,3 +119,135 @@ id = "tests/blackbox/test_harness.py"
 reason = "harness 自測:包裝程式、CHG-20261107-03 基準、compare.py、litellm 價格檔"
 on_rust = "not_applicable"
 on_rust_reason = "驗的是 tests/blackbox 本身與 Python 版基準,不是受測實作的行為;Rust 閘的共用根目錄排除此檔(AM-13)"
+
+# ---- Web UI(CHG-20261201-02 T10;擁有者 2026-12-02 選「Mark not applicable」;DIR-6 規則 1)
+[[entry]]
+kind = "behave"
+id = "tests/features/m4b_ui.feature::總覽顯示每個成員的剩餘額度或冷卻至 (AC-6)"
+reason = "經 Python 版的 /ui 頁面操作(Playwright)"
+on_rust = "not_applicable"
+on_rust_reason = "DIR-6 規則 1:Rust 版不提供 Web UI(畫面為原生 GUI,另由 GUI 畫面 CHG 以 Rust 測試驗證);本測試驗的是 Python 版的 /ui,Python 退役時一併移除(DIR-6 規則 2)"
+
+[[entry]]
+kind = "behave"
+id = "tests/features/m4b_ui.feature::空資料庫依首次設定精靈加入 1 個 API 成員並呼叫 (AC-8)"
+reason = "經 Python 版的 /ui 頁面操作(Playwright)"
+on_rust = "not_applicable"
+on_rust_reason = "DIR-6 規則 1:Rust 版不提供 Web UI(畫面為原生 GUI,另由 GUI 畫面 CHG 以 Rust 測試驗證);本測試驗的是 Python 版的 /ui,Python 退役時一併移除(DIR-6 規則 2)"
+
+[[entry]]
+kind = "behave"
+id = "tests/features/m4b_ui.feature::成員表單以連動選單選取類型、供應商、模型 (AC-20)"
+reason = "經 Python 版的 /ui 頁面操作(Playwright)"
+on_rust = "not_applicable"
+on_rust_reason = "DIR-6 規則 1:Rust 版不提供 Web UI(畫面為原生 GUI,另由 GUI 畫面 CHG 以 Rust 測試驗證);本測試驗的是 Python 版的 /ui,Python 退役時一併移除(DIR-6 規則 2)"
+
+[[entry]]
+kind = "behave"
+id = "tests/features/m4b_ui.feature::API 參考顯示四大類與可折疊索引,且與 mcp_catalog 一致 (AC-22)"
+reason = "經 Python 版的 /ui 頁面操作(Playwright)"
+on_rust = "not_applicable"
+on_rust_reason = "DIR-6 規則 1:Rust 版不提供 Web UI(畫面為原生 GUI,另由 GUI 畫面 CHG 以 Rust 測試驗證);本測試驗的是 Python 版的 /ui,Python 退役時一併移除(DIR-6 規則 2)"
+
+[[entry]]
+kind = "behave"
+id = "tests/features/m4b_ui.feature::Route 編輯頁把 slot 拖到第一位並儲存後,請求改由該成員處理 (spec 10.1;AC-2 經畫面)"
+reason = "經 Python 版的 /ui 頁面操作(Playwright)"
+on_rust = "not_applicable"
+on_rust_reason = "DIR-6 規則 1:Rust 版不提供 Web UI(畫面為原生 GUI,另由 GUI 畫面 CHG 以 Rust 測試驗證);本測試驗的是 Python 版的 /ui,Python 退役時一併移除(DIR-6 規則 2)"
+
+[[entry]]
+kind = "behave"
+id = "tests/features/m4b_ui.feature::匯入設定前顯示 dry_run 結果與 privileged 成員,確認後才寫入 (spec 3.1;CHG-20261102-02 決策 20)"
+reason = "經 Python 版的 /ui 頁面操作(Playwright)"
+on_rust = "not_applicable"
+on_rust_reason = "DIR-6 規則 1:Rust 版不提供 Web UI(畫面為原生 GUI,另由 GUI 畫面 CHG 以 Rust 測試驗證);本測試驗的是 Python 版的 /ui,Python 退役時一併移除(DIR-6 規則 2)"
+
+[[entry]]
+kind = "behave"
+id = "tests/features/m4b_ui.feature::畫面以純文字顯示使用者資料,不執行其中的標記 (UI 安全)"
+reason = "經 Python 版的 /ui 頁面操作(Playwright)"
+on_rust = "not_applicable"
+on_rust_reason = "DIR-6 規則 1:Rust 版不提供 Web UI(畫面為原生 GUI,另由 GUI 畫面 CHG 以 Rust 測試驗證);本測試驗的是 Python 版的 /ui,Python 退役時一併移除(DIR-6 規則 2)"
+
+[[entry]]
+kind = "behave"
+id = "tests/features/m4b_ui.feature::畫面與頁面原始碼不含存取 token 與金鑰明文 (NFR-4 的畫面部分;資料庫、匯出檔、日誌由操作驗收檢查)"
+reason = "經 Python 版的 /ui 頁面操作(Playwright)"
+on_rust = "not_applicable"
+on_rust_reason = "DIR-6 規則 1:Rust 版不提供 Web UI(畫面為原生 GUI,另由 GUI 畫面 CHG 以 Rust 測試驗證);本測試驗的是 Python 版的 /ui,Python 退役時一併移除(DIR-6 規則 2)"
+
+[[entry]]
+kind = "behave"
+id = "tests/features/m4b_ui.feature::經畫面匯出設定,於另一個空資料目錄經確認對話框 replace 匯入後再匯出,兩份逐位元組相同 (AC-10)"
+reason = "經 Python 版的 /ui 頁面操作(Playwright)"
+on_rust = "not_applicable"
+on_rust_reason = "DIR-6 規則 1:Rust 版不提供 Web UI(畫面為原生 GUI,另由 GUI 畫面 CHG 以 Rust 測試驗證);本測試驗的是 Python 版的 /ui,Python 退役時一併移除(DIR-6 規則 2)"
+
+[[file_entry]]
+id = "tests/ui/test_api_reference.py"
+reason = "Python 版 /ui 的畫面測試(Playwright)"
+on_rust = "not_applicable"
+on_rust_reason = "DIR-6 規則 1:Rust 版不提供 Web UI(畫面為原生 GUI,另由 GUI 畫面 CHG 以 Rust 測試驗證);本測試驗的是 Python 版的 /ui,Python 退役時一併移除(DIR-6 規則 2)"
+
+[[file_entry]]
+id = "tests/ui/test_groups.py"
+reason = "Python 版 /ui 的畫面測試(Playwright)"
+on_rust = "not_applicable"
+on_rust_reason = "DIR-6 規則 1:Rust 版不提供 Web UI(畫面為原生 GUI,另由 GUI 畫面 CHG 以 Rust 測試驗證);本測試驗的是 Python 版的 /ui,Python 退役時一併移除(DIR-6 規則 2)"
+
+[[file_entry]]
+id = "tests/ui/test_ledger.py"
+reason = "Python 版 /ui 的畫面測試(Playwright)"
+on_rust = "not_applicable"
+on_rust_reason = "DIR-6 規則 1:Rust 版不提供 Web UI(畫面為原生 GUI,另由 GUI 畫面 CHG 以 Rust 測試驗證);本測試驗的是 Python 版的 /ui,Python 退役時一併移除(DIR-6 規則 2)"
+
+[[file_entry]]
+id = "tests/ui/test_mcp.py"
+reason = "Python 版 /ui 的畫面測試(Playwright)"
+on_rust = "not_applicable"
+on_rust_reason = "DIR-6 規則 1:Rust 版不提供 Web UI(畫面為原生 GUI,另由 GUI 畫面 CHG 以 Rust 測試驗證);本測試驗的是 Python 版的 /ui,Python 退役時一併移除(DIR-6 規則 2)"
+
+[[file_entry]]
+id = "tests/ui/test_members.py"
+reason = "Python 版 /ui 的畫面測試(Playwright)"
+on_rust = "not_applicable"
+on_rust_reason = "DIR-6 規則 1:Rust 版不提供 Web UI(畫面為原生 GUI,另由 GUI 畫面 CHG 以 Rust 測試驗證);本測試驗的是 Python 版的 /ui,Python 退役時一併移除(DIR-6 規則 2)"
+
+[[file_entry]]
+id = "tests/ui/test_overview.py"
+reason = "Python 版 /ui 的畫面測試(Playwright)"
+on_rust = "not_applicable"
+on_rust_reason = "DIR-6 規則 1:Rust 版不提供 Web UI(畫面為原生 GUI,另由 GUI 畫面 CHG 以 Rust 測試驗證);本測試驗的是 Python 版的 /ui,Python 退役時一併移除(DIR-6 規則 2)"
+
+[[file_entry]]
+id = "tests/ui/test_routes.py"
+reason = "Python 版 /ui 的畫面測試(Playwright)"
+on_rust = "not_applicable"
+on_rust_reason = "DIR-6 規則 1:Rust 版不提供 Web UI(畫面為原生 GUI,另由 GUI 畫面 CHG 以 Rust 測試驗證);本測試驗的是 Python 版的 /ui,Python 退役時一併移除(DIR-6 規則 2)"
+
+[[file_entry]]
+id = "tests/ui/test_settings.py"
+reason = "Python 版 /ui 的畫面測試(Playwright)"
+on_rust = "not_applicable"
+on_rust_reason = "DIR-6 規則 1:Rust 版不提供 Web UI(畫面為原生 GUI,另由 GUI 畫面 CHG 以 Rust 測試驗證);本測試驗的是 Python 版的 /ui,Python 退役時一併移除(DIR-6 規則 2)"
+
+[[file_entry]]
+id = "tests/ui/test_shell.py"
+reason = "Python 版 /ui 的畫面測試(Playwright)"
+on_rust = "not_applicable"
+on_rust_reason = "DIR-6 規則 1:Rust 版不提供 Web UI(畫面為原生 GUI,另由 GUI 畫面 CHG 以 Rust 測試驗證);本測試驗的是 Python 版的 /ui,Python 退役時一併移除(DIR-6 規則 2)"
+
+[[file_entry]]
+id = "tests/ui/test_wizard.py"
+reason = "Python 版 /ui 的畫面測試(Playwright)"
+on_rust = "not_applicable"
+on_rust_reason = "DIR-6 規則 1:Rust 版不提供 Web UI(畫面為原生 GUI,另由 GUI 畫面 CHG 以 Rust 測試驗證);本測試驗的是 Python 版的 /ui,Python 退役時一併移除(DIR-6 規則 2)"
+
+# ---- schema v1 升級(CHG-20261108-01 AM-14;CHG-20261201-02 T10)
+[[entry]]
+kind = "pytest"
+id = "tests/blackbox/test_schema_contract.py::test_v1_to_v2_migration_with_backup"
+reason = "斷言 v1 資料庫經 serve 升級為 v2 並留下備份"
+on_rust = "not_applicable"
+on_rust_reason = "AM-14:Rust 版不升級 schema v1(結束碼 3、檔案不變、提示以 Python 版升級),升級只由 Python 版執行;Rust 的拒絕行為由 spillway-core 的 user_version 測試驗證。AM-14 原寫列差距清單,但 serve 起不來屬 RuntimeError,差距機制不接受(CHG-20261108-01 T2 仲裁 A1),故改列不適用"

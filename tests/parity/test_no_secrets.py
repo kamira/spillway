@@ -14,7 +14,7 @@ import pytest
 
 from tests.parity.corpus import CORPUS_KEYS, SAMPLE_TOKEN, SCENARIOS, FakeMode, Step, sample_capture
 from tests.parity.normalize import LOG, Exchange, compare_captures, scan_capture, sentinels_of
-from tests.parity.runner import PairResult, _log_lines, mutant_cmd, run_pair, run_scenario
+from tests.parity.runner import PairResult, _log_lines, _panic_lines, mutant_cmd, run_pair, run_scenario
 
 REPO = Path(__file__).resolve().parents[2]
 KEY = CORPUS_KEYS[0]
@@ -247,3 +247,24 @@ def test_live_key_in_response_is_reported_without_value():
     result = run_pair(scenario, cmd_b=mutant_cmd("key_in_response"))
     assert any(d.kind == "sentinel" and d.side == "b" for d in result.report.differences), result.report.text()
     assert KEY not in result.report.text()
+
+
+# ---------------------------------------------------------------- Rust panic 輸出(CHG-20261201-02 T10 ③;CHG-20261108-01 已知限制 20)
+
+
+def test_panic_block_is_extracted_until_blank_line():
+    stderr = (b"spillway: x\nthread 'main' panicked at src/a.rs:1:1:\nboom\nnote: run with `RUST_BACKTRACE=1`\n\n"
+              b"after\nthread 'tokio-runtime-worker' panicked at src/b.rs:2:2:\nagain\n")
+    assert _panic_lines(stderr) == ["thread 'main' panicked at src/a.rs:1:1:", "boom",
+                                    "note: run with `RUST_BACKTRACE=1`",
+                                    "thread 'tokio-runtime-worker' panicked at src/b.rs:2:2:", "again"]
+    assert _panic_lines(b"spillway: ok\n") == []
+
+
+def test_secret_in_panic_output_is_a_sentinel_hit():
+    a, b = sample_capture("a"), sample_capture("b")
+    b.panic_lines.extend(["thread 'main' panicked at src/a.rs:1:1:", f"bad key {KEY}"])
+    report = compare_captures(a, b)
+    hits = [d for d in report.differences if d.surface == LOG and d.kind == "sentinel" and d.location == "panic[1]"]
+    assert hits and hits[0].side == "b", report.text()
+    assert KEY not in report.text()

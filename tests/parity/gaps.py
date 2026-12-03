@@ -67,7 +67,7 @@ IMPL_DEPENDENT_FILE = REPO_ROOT / "tests/blackbox/impl_dependent.toml"
 XFAIL_RAISES: tuple[type[BaseException], ...] = (AssertionError, EndpointNotImplemented)
 KINDS = ("pytest", "behave")
 REAL_CLI_TEXT = ("PATH 上找到真實的", "PATH 中仍有不安全")     # tests/fakes/cli_upstream/harness.py 的 RealCliFound 固定文字
-BEHAVE_ROOT_CANDIDATES = ("tests/features", "tests/parity/features")
+BEHAVE_ROOT_CANDIDATES = ("tests/features", "tests/parity/features", "tests/parity/skeleton")   # skeleton:CHG-20261201-02 T10
 
 _CHG_RE = re.compile(r"CHG-\d{8}-\d{2}")
 _GAP_REQUIRED = ("kind", "id", "reason", "batch", "since")
