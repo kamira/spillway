@@ -1,6 +1,6 @@
 # 邏輯結構 — Spillway
 
-- 專案:spillway · 分支:main · 版本:v1.8(2026-11-08,CHG-20261108-01:相依方向註明本文描述 Python 版,跨實作只規範對外行為;使用者於 CHG 確認閘確認,2026-11-08) · 前版 v1.7 已確認(2026-11-08,CHG-20261107-03:新增介面層 `api.test_control`(測試控制介面 `/__test__/*`,僅測試模式);`cli` 讀取測試旋鈕並以明確參數交給 `app`;相依方向補控制介面的掛載條件;使用者於 CHG 確認閘確認,2026-11-07) · 前版 v1.6 已確認(2026-11-03,CHG-20261103-01:`web` 改為靜態檔(`spillway.web`)+ `/api`,Python 端只依賴 Starlette;新增 `api.http_headers`(安全標頭);`api.admin` 子模組 `config_http`(原名 `config_io`)與畫面用的讀取端點,依賴加 `api.mcp.catalog`(單向)與 `routing.static_plan`;`configio` 使用 `clock.utc_strftime`;流程「匯入確認」與「畫面載入」;使用者於 CHG 確認閘確認,2026-11-03) · 前版 v1.5 已確認(2026-11-02,CHG-20261102-02:應用層 `configio`(依賴只有 `store`、`domain`、`clock`、`yaml`)、介面層 `api.admin.config_file`(檔案模型與 parse)與 `api.admin.config_io`(匯入匯出端點)、帳本 CSV、設定總覽、`settings` 的環境變數名常數;設定匯入匯出流程與帳本 CSV 串流;`web` 改屬 M4b;使用者於 CHG 確認閘確認,2026-11-02) · 前版 v1.4 已確認(2026-11-02,CHG-20261102-01:`api.mcp`(MCP server、`mcp-stdio` 的 `api.mcp.bridge`、`mcp_catalog`)、`api.host_origin`、`api.drain`、`api.admin.mcp_config`(取代原 M4 的 `mcpconf`)、`quota.member_quota_rows`、`adapters.base.cli_common`;MCP 請求、`list_changed`、停機期滿流程;畫面數 8;使用者於 CHG 確認閘確認,2026-11-02) · 前版 v1.3 已確認(2026-11-01,CHG-20261101-03:`adapters.base.cli_runner`、`adapters.base.cli_prompt`、`claude_cli`/`codex_cli` 模組、`cli` 的 `init` 與停機、Router 的 CLI 守門與停機旗標、冷卻改存 `cooldowns`、`settings` 讀寫 token 雜湊;使用者於 CHG 確認閘確認,2026-11-01) · 前前版 v1.2 已確認(2026-11-01,CHG-20261101-02:`api.admin` 改為套件、新增 `api.deps`、`routing.outcome`、`adapters.base.api_adapter`、SQL 只在 store、LiteLLM 相關 logger 的 INFO 下限;使用者於 CHG 確認閘確認,2026-11-01) · v1.1 已確認(2026-10-30,CHG-20261030-02) · v1.0 已確認(2026-10-29,使用者) · 日期:2026-11-08(UTC+0)
+- 專案:spillway · 分支:main · 版本:v1.9(2026-12-03,CHG-20261201-02 T15:新增「Rust 版模組」——六個 crate 的職責與相依方向(`spillway-rs`、`spillway-desktop` → `spillway-http` → `spillway-core` → `spillway-platform`;桌面程式另直接用 `spillway-platform`;`spillway-desktop-e2e` 經 UIA 驅動桌面執行檔);待 CHG 驗收確認) · 前版 v1.8(2026-11-08,CHG-20261108-01:相依方向註明本文描述 Python 版,跨實作只規範對外行為;使用者於 CHG 確認閘確認,2026-11-08) · 前版 v1.7 已確認(2026-11-08,CHG-20261107-03:新增介面層 `api.test_control`(測試控制介面 `/__test__/*`,僅測試模式);`cli` 讀取測試旋鈕並以明確參數交給 `app`;相依方向補控制介面的掛載條件;使用者於 CHG 確認閘確認,2026-11-07) · 前版 v1.6 已確認(2026-11-03,CHG-20261103-01:`web` 改為靜態檔(`spillway.web`)+ `/api`,Python 端只依賴 Starlette;新增 `api.http_headers`(安全標頭);`api.admin` 子模組 `config_http`(原名 `config_io`)與畫面用的讀取端點,依賴加 `api.mcp.catalog`(單向)與 `routing.static_plan`;`configio` 使用 `clock.utc_strftime`;流程「匯入確認」與「畫面載入」;使用者於 CHG 確認閘確認,2026-11-03) · 前版 v1.5 已確認(2026-11-02,CHG-20261102-02:應用層 `configio`(依賴只有 `store`、`domain`、`clock`、`yaml`)、介面層 `api.admin.config_file`(檔案模型與 parse)與 `api.admin.config_io`(匯入匯出端點)、帳本 CSV、設定總覽、`settings` 的環境變數名常數;設定匯入匯出流程與帳本 CSV 串流;`web` 改屬 M4b;使用者於 CHG 確認閘確認,2026-11-02) · 前版 v1.4 已確認(2026-11-02,CHG-20261102-01:`api.mcp`(MCP server、`mcp-stdio` 的 `api.mcp.bridge`、`mcp_catalog`)、`api.host_origin`、`api.drain`、`api.admin.mcp_config`(取代原 M4 的 `mcpconf`)、`quota.member_quota_rows`、`adapters.base.cli_common`;MCP 請求、`list_changed`、停機期滿流程;畫面數 8;使用者於 CHG 確認閘確認,2026-11-02) · 前版 v1.3 已確認(2026-11-01,CHG-20261101-03:`adapters.base.cli_runner`、`adapters.base.cli_prompt`、`claude_cli`/`codex_cli` 模組、`cli` 的 `init` 與停機、Router 的 CLI 守門與停機旗標、冷卻改存 `cooldowns`、`settings` 讀寫 token 雜湊;使用者於 CHG 確認閘確認,2026-11-01) · 前前版 v1.2 已確認(2026-11-01,CHG-20261101-02:`api.admin` 改為套件、新增 `api.deps`、`routing.outcome`、`adapters.base.api_adapter`、SQL 只在 store、LiteLLM 相關 logger 的 INFO 下限;使用者於 CHG 確認閘確認,2026-11-01) · v1.1 已確認(2026-10-30,CHG-20261030-02) · v1.0 已確認(2026-10-29,使用者) · 日期:2026-12-03(UTC+0)
 - 依據:sdlc_docs/ai-guideline.md v1.11;docs/spec.md;knowledge DIR-5
 
 ## 分層 / 模組
@@ -363,3 +363,36 @@ stateDiagram-v2
 - **SQL 只在 `store`**:SQL 字串(`SELECT`、`INSERT`、`UPDATE`、`DELETE`、`WITH`、`PRAGMA` 開頭)只可出現在 `src/spillway/store/`;其他模組經 `store.repo` 的函式存取資料(CHG-20261101-02 T3,`tests/contract/test_layering.py::test_sql_only_in_store` 檢查)。
 - 連線生命週期:由開啟者關閉——`Router`(`close_conn=True`)與 `api.deps.request_conn`;`store.db.use_conn` 只交回連線、不關閉(design D27)。例外:帳本 CSV 的 async generator 自行以 `conn_factory()` 開連線並在 `finally` 關閉,回應類別在結束時一定 `aclose()` generator(design D27、D39)。
 - 日誌:`adapters.base.load_litellm` 把 `LiteLLM`、`LiteLLM Router`、`LiteLLM Proxy`、`openai`、`anthropic`、`httpx`、`httpcore` 七個 logger 的等級下限設為 INFO(低於 INFO〔NOTSET、DEBUG、自訂 1–19〕時改為 INFO),root logger 開到 DEBUG 也不會印出 prompt 原文(CHG-20261101-02 決策 13)。
+- Rust 版(CHG-20261201-02)的模組與相依方向另見下方「Rust 版模組」;與 Python 版之間沒有程式碼相依,只共用 `src/spillway/store/schema.sql`、`migrations/0002.sql` 兩個 DDL 檔(`include_str!`)與資料目錄。
+
+## Rust 版模組(CHG-20261201-02;design D45、D46、D47)
+
+Rust workspace 在 `rust/`(directory.md)。相依以 crate 為單位、單向:執行檔 → `spillway-http` → `spillway-core` → `spillway-platform`;下層不得引用上層。作業系統呼叫(`libc`、`windows-sys`)只在 `spillway-platform`。
+
+| 層 | crate | 職責 | 依賴 | 回應需求 |
+|----|-------|------|------|----------|
+| 執行檔 | `spillway-rs`(console 子系統) | `serve`(啟動順序同 Python 的 `_run_server`:旋鈕 → HOME 檢查 → 試綁埠 → 建目錄與取鎖 → 開資料庫 → TOKEN_NOTICE → 監聽)、`init [--rotate]`;結束碼與訊號(spec 14.1、14.5) | `spillway-http`、`spillway-core`、`spillway-platform`(`probe_bind`、`exit_by_sigterm`)、`tokio`、`clap` | spec 14 |
+| 執行檔 | `spillway-desktop`(windows 子系統) | Slint 外殼(功能表、側欄、狀態列、系統匣)、`desktop.json`、背景執行緒的閘道;單一實例(design D47) | `spillway-http`(背景閘道)、`spillway-core`(資料目錄、資料庫、鎖)、`spillway-platform`(`message_box`;GUI CHG 起接認證管理員 `credentials` 與登入啟動 `autostart` 到 D-2、D-6)、`slint` | spec 10.3、10.7 |
+| 介面層 | `spillway-http` | axum router:前置層(Host/Origin 先於路由、`%5F` 解碼、`no-store`/`nosniff`)、`/api/settings/context`、`/api/settings`、全域 404/405、測試控制介面(條件式組 router,未開啟時不存在) | `spillway-core`(含其重新匯出的 `rusqlite`) | spec 9、13 |
+| 核心 | `spillway-core` | `dirs`(預設資料目錄演算法,輸入全部可注入)、`db`(開庫、連線設定、`user_version` 處理表,data.md)、`token`(產生、雜湊、ensure / rotate);重新匯出 `Secret` 與資料目錄鎖 | `spillway-platform`、`rusqlite`(bundled) | spec 2、13.1.2、14 |
+| 平台 | `spillway-platform` | 資料目錄鎖(flock / `LockFileEx`)、`same_file`、帳號家目錄與 Known Folder、`probe_bind`、`message_box`、`credentials`(認證管理員)、`autostart`(HKCU Run)、`Secret` | `libc`(unix)、`windows-sys`(windows) | NFR-4、spec 10.7.2 |
+| 測試 | `spillway-desktop-e2e` | GUI 測試第 4 層:以 PowerShell 載入 .NET `UIAutomationClient`,驅動真實的 `spillway-desktop.exe`(**不連結**任何 spillway crate,只經執行檔、UIA 與 HTTP) | 標準庫(執行期依賴建好的 `spillway-desktop.exe`) | spec 12.4 |
+
+```mermaid
+flowchart TD
+  RS[spillway-rs<br/>serve / init] --> HTTP[spillway-http]
+  DT[spillway-desktop<br/>Slint 外殼 + 背景閘道] --> HTTP
+  HTTP --> CORE[spillway-core<br/>dirs / db / token]
+  CORE --> PF[spillway-platform<br/>鎖 / Known Folder / Secret]
+  RS -. 資料目錄、資料庫、鎖 .-> CORE
+  DT -. 資料目錄、資料庫、鎖 .-> CORE
+  RS -. probe_bind、exit_by_sigterm .-> PF
+  DT -. message_box;GUI CHG 起 credentials、autostart .-> PF
+  CORE -. include_str! .-> DDL[(src/spillway/store/schema.sql<br/>migrations/0002.sql)]
+  E2E[spillway-desktop-e2e] == UIA(PowerShell + .NET UIAutomationClient)、HTTP ==> DTEXE[[spillway-desktop.exe]]
+  DT -. 建置產物 .-> DTEXE
+```
+
+- 桌面程式的 GUI 在行程內直接呼叫核心,不經 HTTP;`spillway-http` 只服務外部客戶端(黑箱測試、腳本、之後的 `/v1`、`/mcp/*`)(DIR-6 規則 4,design D46)。
+- 執行緒:GUI 事件迴圈在主執行緒;閘道在專用背景執行緒的 tokio 執行期,狀態經回呼與 `slint::invoke_from_event_loop` 回到主執行緒(design D47)。
+- `spillway-desktop-e2e` 與其他 crate 之間沒有程式碼相依;它只認執行檔路徑、無障礙名稱與 HTTP 回應,換掉 GUI 內部實作不影響它。
