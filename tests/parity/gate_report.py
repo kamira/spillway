@@ -15,12 +15,17 @@ CHG-20261201-02 T10(CHG-20261108-01「後續 CHG」Rust 骨架段 ① ⑥):
   列在 `expected_failures`)、pytest 段不可全部 skip。模組層級的 skip 以模組 node ID 記為 skipped 並列出。
 - 兩側 id 比對依 `ID_PAIRS` 配對;pytest 只比共用根目錄(`SHARED_PYTEST_ROOTS`,扣除 `RUST_EXCLUDED`)。差異必須都已登記
   (差距清單,以及 `impl_dependent.toml` 中 rust 下不適用或已替代的項目)。
+
+CHG-20261202-01 決策 3 選項 A(環境限制):`env_limits.toml` 列出的 pytest node id,在 `detect_platform()` 與其 `platform`
+相符時,第一側 pytest 段中狀態為 failed 的這些測試改列 `env_limited_failures`,不使該段失敗;此時 pytest 的結束碼 1 也接受
+(其他結束碼仍判失敗)。門檻與測試本身不變;報告的 `environment` 列出平台、套用的 id 與 `acceptance-results.json` 的量測值。
 """
 from __future__ import annotations
 
 import argparse
 import json
 import sys
+import tomllib
 from collections.abc import Collection, Iterable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -38,6 +43,68 @@ SHARED_PYTEST_ROOTS = ("tests/blackbox/", "tests/acceptance/", "tests/ui/")
 RUST_EXCLUDED = ("tests/blackbox/test_harness.py",)
 _NOT_FAILED = ("passed", "skipped", "xfailed", "xpassed")
 _RESULTS_KEY = pytest.StashKey[dict[str, str]]()
+_REPO = Path(__file__).resolve().parents[2]
+ENV_LIMITS_FILE = _REPO / "tests" / "parity" / "env_limits.toml"
+ACCEPTANCE_RESULTS = _REPO / "artifacts" / "m2" / "acceptance-results.json"
+OSRELEASE = Path("/proc/sys/kernel/osrelease")
+PLATFORMS = ("wsl",)
+_PYTEST_TESTS_FAILED = 1   # pytest ExitCode.TESTS_FAILED;其他非 0 結束碼(中斷、內部錯誤、用法錯誤、沒有測試)一律判失敗
+
+
+class EnvLimit(NamedTuple):
+    id: str
+    platform: str
+    result_key: str
+    reason: str
+    since: str
+
+
+def load_env_limits(path: Path) -> list[EnvLimit]:
+    """讀 `env_limits.toml`;格式不對丟 ValueError(本機閘以結束碼 2 停止)。"""
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    if set(data) - {"limit"}:
+        raise ValueError(f"{path}: 未知的頂層鍵 {sorted(set(data) - {'limit'})}")
+    rows = data.get("limit", [])
+    if not isinstance(rows, list):
+        raise ValueError(f"{path}: limit 必須是 [[limit]] 表格陣列")
+    limits: list[EnvLimit] = []
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != set(EnvLimit._fields):
+            raise ValueError(f"{path}: 欄位必須恰為 {EnvLimit._fields}:{row}")
+        if not all(isinstance(row[f], str) and row[f].strip() for f in EnvLimit._fields):
+            raise ValueError(f"{path}: 欄位必須是非空字串:{row}")
+        test_id = row["id"]
+        if "::" not in test_id or any(c in test_id for c in "*?"):
+            raise ValueError(f"{path}: id 必須是完整的 pytest node id,不可萬用字元:{test_id}")
+        if row["platform"] not in PLATFORMS:
+            raise ValueError(f"{path}: platform 只能是 {PLATFORMS}:{row['platform']}")
+        if any(x.id == test_id for x in limits):
+            raise ValueError(f"{path}: id 重複:{test_id}")
+        limits.append(EnvLimit(**row))
+    return limits
+
+
+def detect_platform(osrelease: Path | None = None) -> str:
+    """`wsl`(WSL 核心)、`linux`(其他 Linux)或 `other`(沒有 `/proc`,例如 macOS)。不讀環境變數。"""
+    try:
+        release = (osrelease or OSRELEASE).read_text(encoding="utf-8").lower()
+    except OSError:
+        return "other"
+    return "wsl" if "microsoft" in release else "linux"
+
+
+def _measurements(limits: Iterable[EnvLimit], path: Path) -> dict[str, Any]:
+    """套用中的限制所對應的量測值(`acceptance-results.json` 的 `http` 子項,只有數字)。"""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    out: dict[str, Any] = {}
+    for key in sorted({x.result_key for x in limits}):
+        http = data.get(key, {}).get("http") if isinstance(data.get(key), dict) else None
+        if isinstance(http, dict):
+            out[key] = {k: v for k, v in http.items() if isinstance(v, (int, float))}
+    return out
 
 
 # ---------------------------------------------------------------- pytest plugin
@@ -112,23 +179,28 @@ def _load_outcomes(part: Part) -> dict[str, str] | None:
         return None
 
 
-def _part_entry(part: Part, outcomes: dict[str, str] | None, expected: Collection[str] = ()) -> dict[str, Any]:
-    """`expected`:第二側 behave 段的差距情境 id(其失敗已由 behave_gate 驗證為預期失敗,不算入 `failed`)。"""
+def _part_entry(part: Part, outcomes: dict[str, str] | None, expected: Collection[str] = (),
+                env_limited: Collection[str] = ()) -> dict[str, Any]:
+    """`expected`:第二側 behave 段的差距情境 id(其失敗已由 behave_gate 驗證為預期失敗,不算入 `failed`)。
+    `env_limited`:第一側 pytest 段套用中的環境限制 id;其中狀態為 failed 的不算入 `failed`(CHG-20261202-01)。"""
     needs_results = part.kind != "plain"
     found = outcomes or {}
     counts: dict[str, int] = {}
     for status in found.values():
         counts[status] = counts.get(status, 0) + 1
     not_ok = sorted(i for i, s in found.items() if s not in _NOT_FAILED)
-    failed = [i for i in not_ok if i not in expected]
+    limited = [i for i in not_ok if i in env_limited and found[i] == "failed"]
+    failed = [i for i in not_ok if i not in expected and i not in limited]
     all_skipped = part.kind == "pytest" and bool(found) and counts.get("skipped", 0) == len(found)
+    exit_ok = part.exit_code == 0 or (bool(limited) and part.kind == "pytest" and part.exit_code == _PYTEST_TESTS_FAILED)
     return {
         "name": part.name,
         "kind": part.kind,
         "side": "rust" if part.name in RUST_PARTS else "python",
         "exit_code": part.exit_code,
         "seconds": part.seconds,
-        "passed": part.exit_code == 0 and (not needs_results or bool(found)) and not failed and not all_skipped,
+        "passed": exit_ok and (not needs_results or bool(found)) and not failed and not all_skipped,
+        "env_limited_failures": limited,
         "results_present": bool(found) if needs_results else None,
         "all_skipped": all_skipped,
         "total": len(found),
@@ -175,7 +247,8 @@ def _id_differences(first: Mapping[str, Collection[str]], second: Mapping[str, C
 def build_report(parts: Iterable[Part], sha: str, *, dirty: bool, gap_count: int,
                  second_ids: Mapping[str, Collection[str]] | None = None, registered: Collection[str] = (),
                  expected_behave: Collection[str] = (), required: Collection[str] = (),
-                 deselected_behave: Collection[str] = ()) -> dict[str, Any]:
+                 deselected_behave: Collection[str] = (), env_limited: Collection[str] = (),
+                 environment: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """`registered` 是兩側差異已登記的 id(差距清單,以及 `impl_dependent.toml` 中 rust 下不適用或已替代的項目);
     `expected_behave` 是差距清單內的 behave 情境 id;`required` 是必須出現的段名(命令列傳 `REQUIRED_PARTS`)。
     有第二側(Rust)段落且未給 `second_ids` 時,依 `ID_PAIRS` 自行配對。"""
@@ -189,7 +262,8 @@ def build_report(parts: Iterable[Part], sha: str, *, dirty: bool, gap_count: int
         if is_rust and part.kind == "behave" and outcomes is not None:
             # behave_gate 已把 Rust 下不適用或已替代的情境移除;報告同樣不列(CHG-20261201-02 T10)
             outcomes = {i: s for i, s in outcomes.items() if not _is_registered(i, deselected_behave)}
-        entries.append(_part_entry(part, outcomes, expected_behave if is_rust and part.kind == "behave" else ()))
+        entries.append(_part_entry(part, outcomes, expected_behave if is_rust and part.kind == "behave" else (),
+                                   env_limited if not is_rust and part.kind == "pytest" else ()))
         by_part[part.name] = outcomes or {}
         if outcomes is not None and part.kind in first and not is_rust:
             first[part.kind] |= set(outcomes)
@@ -219,6 +293,8 @@ def build_report(parts: Iterable[Part], sha: str, *, dirty: bool, gap_count: int
         "rust_side": ({"exists": True, "parts": [p.name for p in parts if p.name in RUST_PARTS]} if rust_present else
                       {"exists": False, "note": "本次未執行 Rust 版段落"}),
         "missing_parts": missing,
+        "environment": dict(environment) if environment is not None else
+                       {"platform": None, "env_limits_applied": sorted(env_limited), "measurements": {}},
         "gap_count": gap_count,
         "parts": entries,
         "test_ids": {"first": {k: sorted(v) for k, v in first.items()},
@@ -247,12 +323,17 @@ def _print_summary(report: dict[str, Any]) -> None:
               f'{"ok" if part["passed"] else "FAILED"}')
         for test_id in part["failed"]:
             print(f"failed:{test_id}")
+        for test_id in part.get("env_limited_failures", []):
+            print(f"env_limited:{test_id}")
         for test_id in part["skipped"]:
             print(f"skipped:{test_id}")
     for test_id in report["id_differences"]["unregistered"]:
         print(f"unregistered:{test_id}")
     for name in report["missing_parts"]:
         print(f"missing_part:{name}")
+    env = report.get("environment", {})
+    for key, values in env.get("measurements", {}).items():
+        print(f"env_measurement:{key} " + " ".join(f"{k}={v}" for k, v in sorted(values.items())))
     side = "present" if report["rust_side"]["exists"] else "none"
     print(f'local_gate: sha={report["git_sha"]} dirty={str(report["git_dirty"]).lower()} gaps={report["gap_count"]} '
           f'rust_side={side} result={report["result"]}')
@@ -271,13 +352,19 @@ def main(argv: list[str] | None = None) -> int:
         parts = _read_parts(args.parts)
         gaps = load_gaps(RUST_GAPS_FILE)
         impl_dep = load_impl_dependent(IMPL_DEPENDENT_FILE)
-    except (OSError, ValueError, GapFileError) as exc:
+        env_limits = load_env_limits(ENV_LIMITS_FILE)
+    except (OSError, ValueError, GapFileError) as exc:   # tomllib.TOMLDecodeError 是 ValueError
         print(f"gate_report:{type(exc).__name__}", file=sys.stderr)
         return 2
     registered = [g.id for g in gaps] + [e.id for e in impl_dep if e.action in ("not_applicable", "replace")]
+    platform = detect_platform()
+    applied = [x for x in env_limits if x.platform == platform]
+    environment = {"platform": platform, "env_limits_applied": sorted(x.id for x in applied),
+                   "measurements": _measurements(applied, ACCEPTANCE_RESULTS)}
     report = build_report(parts, args.sha, dirty=args.dirty == "1", gap_count=len(gaps), registered=registered,
                           expected_behave=[g.id for g in gaps if g.kind == "behave"], required=REQUIRED_PARTS,
-                          deselected_behave=[e.id for e in impl_dep if e.kind == "behave" and e.action == "not_applicable"])
+                          deselected_behave=[e.id for e in impl_dep if e.kind == "behave" and e.action == "not_applicable"],
+                          env_limited=[x.id for x in applied], environment=environment)
     text = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
     if any(s in text for s in _sentinels()):
         print("gate_report:報告含金鑰或 token 值,不寫檔", file=sys.stderr)
