@@ -1,0 +1,105 @@
+# CHG-20261201-02 T13:GUI 測試第 4 層的 UI Automation 驅動(.NET UIAutomationClient,Windows 內建)。
+# 由 spillway-desktop-e2e 寫到暫存檔後以 powershell -File 執行;輸出一律 UTF-8 JSON(一行),失敗時結束碼非 0。
+#   walk <視窗標題>                → {"role","name","children":[...]}(控制檢視樹,深度 ≤ 14)
+#   invoke <視窗標題> <名稱>       → {"ok":true,"via":"invoke|click"}(依 Name 找第一個元件;有 InvokePattern 用它,否則點中心)
+#   shot <視窗標題> <png 路徑>     → {"ok":true,"w":..,"h":..}(視窗範圍截圖)
+#   close <視窗標題>               → {"ok":true}(WindowPattern.Close)
+#   press <視窗標題> <按鈕名稱>    → {"ok":true}(訊息框的按鈕)
+param([string]$Action, [string]$Title, [string]$Arg)
+$ErrorActionPreference = "Stop"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public static class M {
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr e);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+}
+"@
+$AE = [System.Windows.Automation.AutomationElement]
+$Scope = [System.Windows.Automation.TreeScope]
+
+function Find-Window([string]$t) {
+  $cond = New-Object System.Windows.Automation.PropertyCondition($AE::NameProperty, $t)
+  for ($i = 0; $i -lt 40; $i++) {
+    $w = $AE::RootElement.FindFirst($Scope::Children, $cond)
+    if ($w) { return $w }
+    Start-Sleep -Milliseconds 250
+  }
+  throw "window not found: $t"
+}
+
+function Node($el, [int]$depth) {
+  $c = $el.Current
+  $kids = @()
+  if ($depth -lt 14) {
+    $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+    $ch = $walker.GetFirstChild($el)
+    while ($ch) { $kids += ,(Node $ch ($depth + 1)); $ch = $walker.GetNextSibling($ch) }
+  }
+  [ordered]@{ role = $c.ControlType.ProgrammaticName.Replace("ControlType.", ""); name = $c.Name; children = $kids }
+}
+
+function Out-Json($o) { [Console]::Out.WriteLine(($o | ConvertTo-Json -Depth 40 -Compress)) }
+
+$win = Find-Window $Title
+switch ($Action) {
+  "walk" { Out-Json (Node $win 0) }
+  "invoke" {
+    # 同名的元件可能不只一個(例如頁面標題與導覽按鈕):先找按鈕,沒有才退回任何類型
+    $byName = New-Object System.Windows.Automation.PropertyCondition($AE::NameProperty, $Arg)
+    $isButton = New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+    $buttonCond = New-Object System.Windows.Automation.AndCondition($byName, $isButton)
+    $el = $null
+    for ($i = 0; $i -lt 20 -and -not $el; $i++) {
+      $el = $win.FindFirst($Scope::Descendants, $buttonCond)
+      if (-not $el) { $el = $win.FindFirst($Scope::Descendants, $byName) }
+      if (-not $el) { Start-Sleep -Milliseconds 250 }
+    }
+    if (-not $el) { throw "element not found: $Arg" }
+    $p = $null
+    if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$p)) {
+      $p.Invoke(); Out-Json @{ ok = $true; via = "invoke" }
+    } else {
+      [M]::SetForegroundWindow([IntPtr]$win.Current.NativeWindowHandle) | Out-Null
+      $r = $el.Current.BoundingRectangle
+      [M]::SetCursorPos([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)) | Out-Null
+      [M]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [M]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+      Out-Json @{ ok = $true; via = "click" }
+    }
+  }
+  "shot" {
+    [M]::SetForegroundWindow([IntPtr]$win.Current.NativeWindowHandle) | Out-Null
+    Start-Sleep -Milliseconds 300
+    $r = $win.Current.BoundingRectangle
+    $bmp = New-Object System.Drawing.Bitmap ([int]$r.Width), ([int]$r.Height)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.CopyFromScreen([int]$r.X, [int]$r.Y, 0, 0, $bmp.Size)
+    $bmp.Save($Arg, [System.Drawing.Imaging.ImageFormat]::Png)
+    $g.Dispose(); $bmp.Dispose()
+    Out-Json @{ ok = $true; w = [int]$r.Width; h = [int]$r.Height }
+  }
+  "close" {
+    $p = $win.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern)
+    $p.Close(); Out-Json @{ ok = $true }
+  }
+  "press" {
+    $cond = New-Object System.Windows.Automation.PropertyCondition($AE::NameProperty, $Arg)
+    $b = $win.FindFirst($Scope::Descendants, $cond)
+    if (-not $b) { throw "button not found: $Arg" }
+    $p = $null
+    if ($b.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$p)) {
+      $p.Invoke(); Out-Json @{ ok = $true; via = "invoke" }
+    } else {
+      # 訊息框的按鈕在 UIA 可能只是 Pane(沒有 InvokePattern):點中心
+      [M]::SetForegroundWindow([IntPtr]$win.Current.NativeWindowHandle) | Out-Null
+      Start-Sleep -Milliseconds 200
+      $r = $b.Current.BoundingRectangle
+      [M]::SetCursorPos([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)) | Out-Null
+      [M]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [M]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+      Out-Json @{ ok = $true; via = "click" }
+    }
+  }
+  default { throw "unknown action: $Action" }
+}
