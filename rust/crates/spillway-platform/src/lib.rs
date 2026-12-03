@@ -1,5 +1,11 @@
 //! 平台服務(CHG-20261201-02 T8;決策 6、7):資料目錄鎖、檔案身分比對、帳號家目錄與 Windows Known Folder。
-//! 後續 task 加入結束訊號(T9)、認證管理員與登入啟動(T11)。
+//! T9 加入試綁埠與結束訊號;T11 加入認證管理員(`credentials`)與登入啟動(`autostart`)、秘密型別(`Secret`)。
+
+pub mod autostart;
+pub mod credentials;
+mod secret;
+
+pub use secret::Secret;
 
 use std::fs::{File, OpenOptions};
 use std::io;

@@ -3,10 +3,10 @@
 
 pub mod db;
 pub mod dirs;
-pub mod secret;
 pub mod token;
 
-pub use secret::Secret;
+/// 秘密型別定義在 `spillway-platform`(認證管理員需要回傳它,T11),此處重新匯出。
+pub use spillway_platform::Secret;
 /// 讓上層 crate(`spillway-http`)直接查詢資料庫而不另加相依(相依只經核准清單)。
 pub use rusqlite;
 pub use spillway_platform::{DataDirLock, LOCK_FILENAME, LockError};
