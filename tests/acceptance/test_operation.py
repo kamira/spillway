@@ -26,7 +26,7 @@ import httpx
 import pytest
 
 from tests.acceptance import procs
-from tests.acceptance.results import ARTIFACTS, record_result
+from tests.acceptance.results import artifacts_dir, record_result
 from tests.blackbox.mask import mask_secrets
 
 pytestmark = pytest.mark.skipif(not procs.HAS_LSOF, reason="需要 lsof(macOS 驗收平台)")
@@ -37,7 +37,7 @@ assert KEY != CRED
 SLOT1, SLOT2, LOCAL = "op-api-1", "op-api-2", "op-local"
 MODEL1, MODEL2 = "gpt-4o-mini", "gpt-4.1-mini"
 ROUTE = "op-route"
-HTTP_LOG = ARTIFACTS / "http-log.jsonl"
+HTTP_LOG = artifacts_dir("m2") / "http-log.jsonl"
 
 
 class LoggedClient:
