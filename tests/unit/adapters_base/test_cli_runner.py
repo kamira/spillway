@@ -87,12 +87,49 @@ def marker() -> str:
     return f"spillway-t2-{uuid.uuid4().hex}"
 
 
+_PROC = Path("/proc")
+_HAS_PROC = (_PROC / "self" / "stat").exists()
+
+
+def _proc_stat(pid: int) -> tuple[str, int] | None:
+    """Linux:`/proc/<pid>/stat` 的(狀態, pgid);行程不存在回 None。
+
+    comm 可含空白與括號,所以從最後一個 `)` 之後切欄位(CHG-20261202-01 決策 2)。
+    """
+    try:
+        raw = (_PROC / str(pid) / "stat").read_text()
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    fields = raw[raw.rindex(")") + 2:].split()
+    return fields[0], int(fields[2])
+
+
 def _alive(pid: int) -> bool:
+    """行程是否仍存活;已死、尚未被回收的 zombie 視為已死。
+
+    Linux + Python ≥ 3.12 的 asyncio 以 pidfd 監看子行程,只在事件迴圈運轉時回收;測試同步輪詢時
+    子行程會停在 zombie,`os.kill(pid, 0)` 仍成功(CHG-20261202-01 項目 1)。有 `/proc` 就讀狀態;
+    沒有(macOS)維持 `os.kill` 判斷,macOS 的 asyncio 以執行緒 waitpid,zombie 不會留到斷言時。
+    """
+    if _HAS_PROC:
+        st = _proc_stat(pid)
+        return st is not None and st[0] != "Z"
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
     return True
+
+
+def _group_members_alive(pgid: int) -> bool:
+    """Linux:pgid 為 `pgid` 的行程裡有沒有非 zombie 的。"""
+    for entry in _PROC.iterdir():
+        if not entry.name.isdigit():
+            continue
+        st = _proc_stat(int(entry.name))
+        if st is not None and st[1] == pgid and st[0] != "Z":
+            return True
+    return False
 
 
 def _wait_dead(pids, timeout: float = 3.0) -> list[int]:
@@ -305,6 +342,11 @@ async def test_cancel_with_sigterm_ignored_still_kills(runner, piddir, marker):
 def _group_gone(pgid: int, timeout: float = 3.0) -> bool:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
+        if _HAS_PROC:   # Linux:只剩 zombie 的 group 對 killpg(…, 0) 仍回成功,改看成員狀態
+            if not _group_members_alive(pgid):
+                return True
+            time.sleep(0.02)
+            continue
         try:
             os.killpg(pgid, 0)
         except ProcessLookupError:
@@ -702,3 +744,29 @@ def test_cli_timeout_rejects(v):
 def test_cli_timeout_accepts(v, expected):
     from spillway.adapters.base import cli_timeout
     assert cli_timeout(v) == expected
+
+
+# ---------------------------------------------------------------- 存活判斷本身(CHG-20261202-01 T1)
+_linux_only = pytest.mark.skipif(not _HAS_PROC, reason="zombie 判斷只在有 /proc 的平台(Linux)啟用")
+
+
+@_linux_only
+def test_helpers_treat_zombie_as_dead_and_live_as_alive():
+    """未被回收的子行程(zombie)判為已死;仍在執行的行程(與其 group)判為存活。"""
+    live = subprocess.Popen([PY, "-c", "import time; time.sleep(60)"], start_new_session=True)
+    dead = subprocess.Popen([PY, "-c", "pass"], start_new_session=True)
+    try:
+        deadline = time.monotonic() + 10
+        while _proc_stat(dead.pid) and _proc_stat(dead.pid)[0] != "Z":   # 不 wait:讓它停在 zombie
+            assert time.monotonic() < deadline, "子行程沒有結束"
+            time.sleep(0.01)
+        assert _proc_stat(dead.pid)[0] == "Z"
+        os.kill(dead.pid, 0)                     # 前提:Linux 上 zombie 對 kill(…, 0) 仍成功
+        assert not _alive(dead.pid)
+        assert _group_gone(dead.pid, timeout=0.2)
+        assert _alive(live.pid)
+        assert not _group_gone(live.pid, timeout=0.2)
+    finally:
+        live.kill()
+        live.wait()
+        dead.wait()
