@@ -41,7 +41,10 @@ export component SearchBox inherits Rectangle {
             }
 
             if input.text == "": Text {
+                x: 0;
+                width: parent.width;
                 text: root.placeholder;
+                horizontal-alignment: left;
                 color: Theme.muted;
                 vertical-alignment: center;
             }
