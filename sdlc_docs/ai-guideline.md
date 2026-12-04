@@ -3,9 +3,9 @@
 - 專案:spillway
 - 分支(Branch):main
 - 帳本落點(Ledger root):`sdlc_docs/` ← `docs/` 已存放專案自己的企劃書、規格書與 UI 設計稿,帳本不寫入該目錄
-- 版本:v1.13
-- 日期:2026-12-03(UTC+0)
-- 狀態:已確認(2026-10-29,使用者);v1.5 記錄使用者於 2026-11-01 決定的 M3 拆分(CHG-20261101-03 決策 1);v1.6 記錄使用者於 2026-11-02 提出的 UI-8(FR-26)與 M3b 範圍(CHG-20261102-01);v1.7 記錄使用者於 2026-11-02 決定的 M4 拆分、UI-8 名稱「API 參考」與 M4b 測試方式(CHG-20261102-02 決策 1–3);v1.8 記錄 M4b(CHG-20261103-01):使用者於 2026-11-03 決定的 UI-8 版面與 Playwright 沿用已快取的 Chromium(決策 3、4)、前端為靜態頁經 `/api` 取資料(決策 5)、使用者指示語言不限定 Python(knowledge DIR-5);v1.9 記錄使用者於 2026-11-07 依 DIR-5 完成 Rust 評估後決定規劃改寫(CHG-20261107-01 決策 2);v1.10 記錄 M5 進度:測試黑箱化分兩筆 CHG(CHG-20261107-03 決策 4);v1.11 記錄使用者於 2026-11-08 決定保留 Python 版並新增 Rust 版(CHG-20261108-01 決策 1);v1.12 記錄使用者於 2026-12-01 決定產品改為 Rust 原生桌面程式、Python 版凍結並於追齊後退役、`/api` 保留、Windows 先(CHG-20261201-01 決策 1–5,knowledge DIR-6);v1.13 記錄使用者於 2026-12-03 決定 NFR-1 / AC-7 在 WSL 為具名環境限制、門檻不變(CHG-20261202-01 決策 3 選項 A)
+- 版本:v1.14
+- 日期:2026-12-04(UTC+0)
+- 狀態:已確認(2026-10-29,使用者);v1.5 記錄使用者於 2026-11-01 決定的 M3 拆分(CHG-20261101-03 決策 1);v1.6 記錄使用者於 2026-11-02 提出的 UI-8(FR-26)與 M3b 範圍(CHG-20261102-01);v1.7 記錄使用者於 2026-11-02 決定的 M4 拆分、UI-8 名稱「API 參考」與 M4b 測試方式(CHG-20261102-02 決策 1–3);v1.8 記錄 M4b(CHG-20261103-01):使用者於 2026-11-03 決定的 UI-8 版面與 Playwright 沿用已快取的 Chromium(決策 3、4)、前端為靜態頁經 `/api` 取資料(決策 5)、使用者指示語言不限定 Python(knowledge DIR-5);v1.9 記錄使用者於 2026-11-07 依 DIR-5 完成 Rust 評估後決定規劃改寫(CHG-20261107-01 決策 2);v1.10 記錄 M5 進度:測試黑箱化分兩筆 CHG(CHG-20261107-03 決策 4);v1.11 記錄使用者於 2026-11-08 決定保留 Python 版並新增 Rust 版(CHG-20261108-01 決策 1);v1.12 記錄使用者於 2026-12-01 決定產品改為 Rust 原生桌面程式、Python 版凍結並於追齊後退役、`/api` 保留、Windows 先(CHG-20261201-01 決策 1–5,knowledge DIR-6);v1.13 記錄 Rust 骨架完成與使用者於 2026-12-02 選定的 GUI 套件 Slint、WSL 交叉建置 gnu(CHG-20261201-02 決策 1 定案、建置目標定案);v1.14 記錄使用者於 2026-12-03 決定 NFR-1 / AC-7 在 WSL 為具名環境限制、門檻不變(CHG-20261202-01 決策 3 選項 A)
 - Skill:ai-sdlc v1.69
 
 ## 0. 需求來源與優先序
@@ -34,7 +34,7 @@
 | M2 路由核心 | SQLite schema 與帳本、路由器與額度計算、LiteLLM adapter(api、local)、OpenAI 相容 HTTP API、管理 API | 路由測試全過(G3、G4) |
 | M3 CLI 與 MCP | 拆為兩筆 CHG(使用者決定 2026-11-01):**M3a**(CHG-20261101-03)claude-cli、codex-cli adapter 與子行程執行器 CliRunner、CLI 併發上限、schema v2(冷卻獨立成 `cooldowns` 表)與 v1→v2 migration、存取 token 與 `spillway init`、graceful shutdown;**M3b**(CHG-20261102-01)MCP server(Streamable HTTP + stdio 橋接 `mcp-stdio`)、MCP 設定輸出、全端點 Host/Origin 檢查——**已完成**(自動化驗收與擁有者真實冒煙皆通過,ACC-20261102-01) | 4 種工具可連線(G1、G6);閘門於 M3b 結束時驗收(已通過) |
 | M4 Web UI | 拆為兩筆 CHG(使用者決定 2026-11-02,CHG-20261102-02 決策 1):**M4a**(CHG-20261102-02,後端)設定匯入匯出(含 `dry_run`、`privileged`、replace 自動備份)、帳本 CSV 匯出、設定總覽 `GET /api/settings`、群組名稱規則與 M3b 帶入項;**M4b**(CHG-20261103-01,本筆)8 個畫面(UI-1–UI-8)、首次設定精靈畫面、M4a 帶入項(畫面需要的讀取端點與小型整理),畫面以 Playwright 自動測試(dev 相依 `playwright==1.64.1`,沿用已快取的 Chromium 1248、不下載瀏覽器;CHG-20261103-01 決策 3) | 空 DB 首呼 ≤ 10 分(G2、G5、G7);閘門於 M4b 結束時驗收 |
-| M5 Rust 桌面版(規劃中;原「雙實作」) | **2026-12-01 方向更新(CHG-20261201-01,knowledge DIR-6)**:產品改為 Rust 原生桌面程式(閘道服務與原生 GUI 同一行程,無 Web UI、不用 webview;畫面 D-1–D-9 見 spec 10.3);Python 版凍結只修缺陷,Rust 版追齊後由獨立 CHG 退役 Python 版;`/api` 保留給黑箱測試與腳本;平台 Windows 先;GUI 套件由 Rust 骨架 CHG 評估後決定。後續順序:Rust 骨架(含 GUI 套件評估、Windows 打包、系統匣)→ 設定檔驅動 adapter → 黑箱化(二)→ 逐模組移植 → GUI 畫面(可拆)→ macOS → Python 退役。以下為 2026-11-08 以前的紀錄,其中「Python 版不退役」已由 DIR-6 取代,其餘(順序、四項選擇、雙實作閘)適用到 Python 退役為止。使用者 2026-11-07 依 DIR-5 完成評估(`sdlc_docs/knowledge/rust-evaluation.md`)後,決定規劃改寫;2026-11-08 改為保留 Python 版並新增 Rust 版,Python 版不退役(CHG-20261108-01 決策 1,原話見 knowledge DIR-5);四項選擇見 knowledge DIR-5 規則 4。順序:CHG-20261107-01 鎖定相依 → 測試黑箱化(一)→ CHG-20261108-01 方向、spec 15 與差分管線 → Rust 骨架 CHG、設定檔驅動 adapter CHG → 黑箱化(二)→ 逐模組移植(另開 CHG,可再拆)→ 追齊差距清單後,每筆 CHG 依 DIR-5 規則 5 兩邊同時通過。Python 版的現行選型(§6)不變;Rust 骨架 CHG 開立前不新增 Rust 程式碼或建置流程(DIR-5 規則 3)。**進度**:鎖定相依已完成(CHG-20261107-01,ACC-20261107-01);測試黑箱化分兩筆 CHG(CHG-20261107-03 決策 4)——**黑箱化(一)**(CHG-20261107-03):測試控制介面 `/__test__/*`(僅測試模式)、行程契約(spec 13、14)、資料庫宣告為跨語言契約、黑箱 harness `tests/blackbox/`,轉換 behave、acceptance 與畫面測試;**黑箱化(二)**(另開 CHG):HTTP 層的 integration 測試與剩餘的行程內輔助(範圍見 CHG-20261107-03「後續 CHG」) | 各 CHG 開立時定;整體閘門見第 7 節「M5 閘門」 |
+| M5 Rust 桌面版(規劃中;原「雙實作」) | **2026-12-01 方向更新(CHG-20261201-01,knowledge DIR-6)**:產品改為 Rust 原生桌面程式(閘道服務與原生 GUI 同一行程,無 Web UI、不用 webview;畫面 D-1–D-9 見 spec 10.3);Python 版凍結只修缺陷,Rust 版追齊後由獨立 CHG 退役 Python 版;`/api` 保留給黑箱測試與腳本;平台 Windows 先;GUI 套件由 Rust 骨架 CHG 評估後決定。後續順序:Rust 骨架(含 GUI 套件評估、Windows 打包、系統匣)→ 設定檔驅動 adapter → 黑箱化(二)→ 逐模組移植 → GUI 畫面(可拆)→ macOS → Python 退役。以下為 2026-11-08 以前的紀錄,其中「Python 版不退役」已由 DIR-6 取代,其餘(順序、四項選擇、雙實作閘)適用到 Python 退役為止。使用者 2026-11-07 依 DIR-5 完成評估(`sdlc_docs/knowledge/rust-evaluation.md`)後,決定規劃改寫;2026-11-08 改為保留 Python 版並新增 Rust 版,Python 版不退役(CHG-20261108-01 決策 1,原話見 knowledge DIR-5);四項選擇見 knowledge DIR-5 規則 4。順序:CHG-20261107-01 鎖定相依 → 測試黑箱化(一)→ CHG-20261108-01 方向、spec 15 與差分管線 → Rust 骨架 CHG、設定檔驅動 adapter CHG → 黑箱化(二)→ 逐模組移植(另開 CHG,可再拆)→ 追齊差距清單後,每筆 CHG 依 DIR-5 規則 5 兩邊同時通過。Python 版的現行選型(§6)不變;Rust 骨架 CHG 開立前不新增 Rust 程式碼或建置流程(DIR-5 規則 3)。**進度**:鎖定相依已完成(CHG-20261107-01,ACC-20261107-01);測試黑箱化分兩筆 CHG(CHG-20261107-03 決策 4)——**黑箱化(一)**(CHG-20261107-03):測試控制介面 `/__test__/*`(僅測試模式)、行程契約(spec 13、14)、資料庫宣告為跨語言契約、黑箱 harness `tests/blackbox/`,轉換 behave、acceptance 與畫面測試;**黑箱化(二)**(另開 CHG):HTTP 層的 integration 測試與剩餘的行程內輔助(範圍見 CHG-20261107-03「後續 CHG」)。**進度(2026-12-03)**:Rust 骨架已建置(CHG-20261201-02)——`rust/` workspace、CLI `spillway-rs`(`serve`、`init`,AM-13 範圍)、桌面外殼 `spillway-desktop`(Slint;功能表、可摺疊側欄、狀態列、系統匣、單一實例、背景閘道,七頁為佔位)、雙實作本機閘(`scripts/local_gate.sh` 第二側為 Rust,差距清單 `tests/parity/rust_gaps.toml`)、GUI 測試四層、可攜式 zip(`spillway-windows-x64.zip`,只依 Windows 內建 DLL) | 各 CHG 開立時定;整體閘門見第 7 節「M5 閘門」 |
 
 ### 不納入(明確排除)
 - 多使用者、權限角色、帳號共享、對外開放的服務(spec 1.1.1)。
@@ -97,13 +97,14 @@
 | 效能 | 路由決策 P95 < 20 ms;`/api/dashboard` P95 < 200 ms(100 成員、10,000 列帳本) | NFR-1、NFR-2 |
 | 安全 | 預設只綁 127.0.0.1;資料庫、匯出檔、日誌無金鑰明文;`usage_ledger` 不存內容,payload 過期 1 小時內刪除 | NFR-3、NFR-4、NFR-5 |
 | 並行 | CLI 成員同時執行數上限預設 1,超過不排隊 | NFR-6 |
-| 相容性 | Python 3.11+(Python 版,POSIX-only,Windows 上以 WSL 開發與測試);Rust 桌面版先支援 Windows,工具鏈版本由 Rust 骨架 CHG 指定 | NFR-7(驗收平台見第 6 節 Q2) |
+| 相容性 | Python 3.11+(Python 版,POSIX-only,Windows 上以 WSL 開發與測試);Rust 桌面版先支援 Windows,工具鏈寫死 Rust 1.100.0(`rust/rust-toolchain.toml`);Windows 執行檔在 WSL 以 `x86_64-pc-windows-gnu`(mingw-w64)交叉建置(CHG-20261201-02 建置目標定案);工具鏈安裝與 `Cargo.lock` 變動後的第一次下載 crate、建置由擁有者執行,之後一律 `--offline --locked` | NFR-7(驗收平台見第 6 節 Q2) |
 | 可維護性 | 新增供應商只加 adapter 檔;新增 MCP 設定輸出的工具只加模板檔與 `TOOL_FORMATS` 一行;CLI 參數、上游訊號規則放在成員設定 | 7.1.2、8.2.3、5.3.1、6.3.2 |
 
 ## 6. 限制與假設
 
-- 限制(2026-12-01,DIR-6):產品為 Rust 原生桌面程式,不提供 Web UI、不用 webview;GUI 在行程內呼叫核心,`/api` 保留給黑箱測試與腳本;GUI 套件由 Rust 骨架 CHG 決定。Python 版凍結(只修缺陷),Rust 版追齊後退役;下一行的 Python 版選型與前端限制只適用到 Python 退役。
+- 限制(2026-12-01,DIR-6):產品為 Rust 原生桌面程式,不提供 Web UI、不用 webview;GUI 在行程內呼叫核心,`/api` 保留給黑箱測試與腳本;GUI 套件由 Rust 骨架 CHG 決定(已定案為 Slint,見下方 2026-12-02 一行)。Python 版凍結(只修缺陷),Rust 版追齊後退役;下一行的 Python 版選型與前端限制只適用到 Python 退役。
 - 限制:Python 版技術選型 Python + FastAPI + LiteLLM SDK + SQLite(WAL)(企劃書第六節)。前端為靜態頁加少量 JavaScript,經 `/api` 取資料(企劃書第六節授權由規格書定案;spec 10),不引入前端建置流程;語言不限定 Python,見 DIR-5。Rust 版(同 repo `rust/`,執行檔 `spillway-rs`,CHG-20261108-01 決策 7)的相依由 Rust 骨架 CHG 審議(決策 10);兩版的對外行為依 spec 15 一致。
+- 限制(2026-12-02,CHG-20261201-02 決策 1 定案;使用者選「Slint (Recommended)」):Rust 桌面版 GUI 套件為 Slint 1.19,不含 Skia(`default-features = false`)、不用 webview。PoC 評分(滿分 105):Slint 84、egui 83、iced 71(knowledge `rust-evaluation.md`「GUI 套件評估」)。授權採 Slint 免權利金授權 2.0(「關於」顯示 `AboutSlint`、授權全文附 `LICENSES/`)。
 - 限制:遠端為公開 repo https://github.com/kamira/spillway(`origin`,預設分支 main);目前無 CI。
 - 限制:威脅模型僅擁有者本人本機使用(knowledge DIR-2)。
 - 假設:企劃書與規格書衝突時以規格書為準(例:負載平衡以 slot 為單位,而非企劃書寫的「訂閱層與 API 層內部」)。
@@ -144,7 +145,8 @@
 | v1.10 | 2026-11-08 | CHG-20261107-03:M5 列補進度——鎖定相依已完成;測試黑箱化分兩筆,本筆為黑箱化(一)(控制介面、harness,轉換 behave、acceptance、畫面測試),integration 於黑箱化(二) |
 | v1.11 | 2026-11-08 | CHG-20261108-01(使用者決定 2026-11-08,決策 1):M5 改為雙實作,保留 Python 版並新增 Rust 版,取消原訂的 Python 版退役;新增 FR-27(spec 15 跨實作一致性)、M5 閘門(含 Rust 真實冒煙);§5 相容性、§6 選型與 Q1 補充 Rust 版的適用方式 |
 | v1.12 | 2026-12-01 | CHG-20261201-01(使用者決定 2026-12-01,決策 1–5;knowledge DIR-6):M5 改為 Rust 原生桌面版,取代「Python 版不退役」——Python 版凍結,Rust 版追齊後退役;新增 FR-28–FR-31(桌面程式、趨勢線、日誌、Context 視窗,spec 10.3–10.7、AC-23–AC-26);FR-27 加註適用期;§5 相容性、§6 限制與 Q2 修訂(驗收平台改 Windows);§7 M5 閘門補充 |
-| v1.13 | 2026-12-03 | CHG-20261202-01(使用者決定 2026-12-03,決策 3 選項 A):§6 Q2 補述 NFR-1 / AC-7 在 WSL 的適用方式(具名環境限制,門檻不變) |
+| v1.13 | 2026-12-03 | CHG-20261201-02(使用者決定 2026-12-02:決策 1 定案 Slint、建置目標 WSL gnu):M5 列補進度——Rust 骨架已建置(`spillway-rs`、`spillway-desktop`、雙實作本機閘、可攜式 zip);§5 相容性寫入工具鏈 Rust 1.100.0 與 WSL 交叉建置;§6 新增 GUI 套件選型(Slint 1.19,無 Skia、無 webview;評分 Slint 84、egui 83、iced 71) |
+| v1.14 | 2026-12-04 | CHG-20261202-01(使用者決定 2026-12-03,決策 3 選項 A):§6 Q2 補述 NFR-1 / AC-7 在 WSL 的適用方式(具名環境限制,門檻不變) |
 
 ## 8. AI 開發約定
 

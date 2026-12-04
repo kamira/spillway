@@ -7,4 +7,5 @@ artifacts/
 
 # CHG-20261201-02:Rust 建置輸出
 rust/target/
+# PoC 已於 CHG-20261201-02 T15 刪除;保留下一行避免本機殘留的建置產物被加入
 rust/poc/*/target/
