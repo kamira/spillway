@@ -213,10 +213,23 @@ def _finite_float(text: str) -> float:
     return value
 
 
+def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """spec 15.5.4(CHG-20261201-02 T10;CHG-20261108-01 已知限制 22):同一物件內重複的鍵使整份 body 不合法,
+    不取任一值(`json.loads` 預設取最後一個,重複鍵會被吃掉而比不出差異)。"""
+    out: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise StrictJsonError("duplicate_key")
+        out[k] = v
+    return out
+
+
 def parse_strict(data: bytes | str) -> Any:
-    """解析 JSON;`NaN`、`Infinity`、`-Infinity` 與溢位成無限大的數值(`1e999`)視為不合法(`StrictJsonError`)。"""
+    """解析 JSON;`NaN`、`Infinity`、`-Infinity`、溢位成無限大的數值(`1e999`)與同一物件內的重複鍵視為不合法
+    (`StrictJsonError`)。"""
     try:
-        return json.loads(data, parse_constant=_reject_constant, parse_float=_finite_float)
+        return json.loads(data, parse_constant=_reject_constant, parse_float=_finite_float,
+                          object_pairs_hook=_no_duplicate_keys)
     except StrictJsonError:
         raise
     except ValueError as exc:   # JSONDecodeError、UnicodeDecodeError
@@ -254,6 +267,8 @@ class Capture:
     db: dict[str, list[dict[str, tuple[str, Any]]]] = field(default_factory=dict, repr=False)   # 表 → 列(欄 → (typeof, 值))
     user_version: int | None = None
     log_lines: list[str] = field(default_factory=list, repr=False)
+    # Rust panic 輸出(`thread '…' panicked at …` 起到空行為止);CHG-20261108-01 已知限制 20,只掃 sentinel
+    panic_lines: list[str] = field(default_factory=list, repr=False)
     model_credentials: dict[str, bool] = field(default_factory=dict)   # 上游 model → 成員是否有 credential_ref
     seeded_param_ids: frozenset[str] = frozenset()   # 以 13.4.5 種入 params 的成員
 
@@ -476,6 +491,9 @@ def scan_capture(capture: Capture, side: str) -> list[Difference]:
                     if col == "params" and _is_seeded_row(table, row, capture):
                         continue
                     out.append(Difference(DB_ROWS, f"{table}[{r}]", col, "sentinel", side))
+    for i, line in enumerate(capture.panic_lines):
+        if _contains(line, sentinels):
+            out.append(Difference(LOG, f"panic[{i}]", "$", "sentinel", side))
     for i, line in enumerate(capture.log_lines):
         if line.startswith(LOG_CONT_PREFIX):
             pass

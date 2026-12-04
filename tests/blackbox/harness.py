@@ -175,10 +175,15 @@ def _resolve_cmd(cmd: list[str]) -> list[str]:
     return cmd
 
 
+def python_cmd() -> list[str]:
+    """Python 版的命令列(`SPILLWAY_CMD` 未設定時的預設;雙實作比對固定的第一側,CHG-20261201-02 T10)。"""
+    return [sys.executable, "-m", "spillway"]
+
+
 def spillway_cmd() -> list[str]:
     raw = os.environ.get(CMD_ENV, "")
     if not raw.strip():
-        return [sys.executable, "-m", "spillway"]
+        return python_cmd()
     return _resolve_cmd(shlex.split(raw))
 
 

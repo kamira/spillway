@@ -1,21 +1,25 @@
 # 資料結構 — Spillway
 
-- 專案:spillway · 分支:main · 版本:v1.7(2026-11-08,CHG-20261108-01:無 schema 變更、無資料遷移;資料庫列入跨實作比對面,比對規則見 spec 15.8;使用者於 CHG 確認閘確認,2026-11-08) · 前版 v1.6 已確認(2026-11-08,CHG-20261107-03:無 schema 變更、無資料遷移;資料庫與資料目錄配置宣告為跨語言契約(對象為 serve 在空資料目錄建出的資料庫的正規化快照,AM-2);v2 DDL 由 `store/db.py` 搬到 `store/migrations/0002.sql`(內容逐字不變);資料目錄鎖為 `flock(2)` `LOCK_EX|LOCK_NB`;`access_token_sha256` 鍵名列為契約;不定義日誌檔;使用者於 CHG 確認閘確認,2026-11-07) · 前版 v1.5 已確認(2026-11-03,CHG-20261103-01:無 schema 變更、無資料遷移;畫面只經 `/api` 讀寫;帳本查詢與 CSV 加篩選 `min_depth`(`usage_ledger.fallback_depth >= min_depth`);讀交易 `repo.read_tx`(已在交易內時沿用外層,否則 BEGIN … ROLLBACK);使用者於 CHG 確認閘確認,2026-11-03) · 前版 v1.4 已確認(2026-11-02,CHG-20261102-02:無 schema 變更;資料目錄 `backups/`;設定匯入匯出涵蓋與不含的表、replace 的刪除範圍與保留項;使用者於 CHG 確認閘確認,2026-11-02) · 前版 v1.3 已確認(2026-11-02,CHG-20261102-01:無 schema 變更;`access_token_sha256` 的讀取方補 `/mcp/*` 的 Bearer 驗證;使用者於 CHG 確認閘確認,2026-11-02) · 前版 v1.2 已確認(2026-11-01,CHG-20261101-03:schema v2——冷卻獨立成 `cooldowns` 表、`budgets` 移除 `exhausted_until`;v1→v2 migration 的前置條件、備份與回滾;`access_token_sha256` 由 `spillway init`、serve 首次啟動、rotate 寫入;使用者於 CHG 確認閘確認,2026-11-01) · 前前版 v1.1 已確認(2026-10-30,CHG-20261030-02:`access_token_sha256` 產生時機改 M3 起、`bind_host`/`port` 鍵 M2 不讀取;使用者於 CHG 確認閘確認,2026-10-30) · v1.0 已確認(2026-10-29,使用者) · 日期:2026-11-08(UTC+0)
+- 專案:spillway · 分支:main · 版本:v1.8(2026-12-03,CHG-20261201-02 T15:無 schema 變更、無資料遷移;資料目錄鎖加 Windows `LockFileEx` 與跨 OS 限制;Rust 版 `user_version` 處理表(CHG-20261108-01 AM-14);連線設定、檔案權限與 SQLite 最低 3.35;桌面程式偏好檔 `desktop.json`;「共用資料目錄」限定為兩實作支援同一 schema 版本時;待 CHG 驗收確認) · 前版 v1.7(2026-11-08,CHG-20261108-01:無 schema 變更、無資料遷移;資料庫列入跨實作比對面,比對規則見 spec 15.8;使用者於 CHG 確認閘確認,2026-11-08) · 前版 v1.6 已確認(2026-11-08,CHG-20261107-03:無 schema 變更、無資料遷移;資料庫與資料目錄配置宣告為跨語言契約(對象為 serve 在空資料目錄建出的資料庫的正規化快照,AM-2);v2 DDL 由 `store/db.py` 搬到 `store/migrations/0002.sql`(內容逐字不變);資料目錄鎖為 `flock(2)` `LOCK_EX|LOCK_NB`;`access_token_sha256` 鍵名列為契約;不定義日誌檔;使用者於 CHG 確認閘確認,2026-11-07) · 前版 v1.5 已確認(2026-11-03,CHG-20261103-01:無 schema 變更、無資料遷移;畫面只經 `/api` 讀寫;帳本查詢與 CSV 加篩選 `min_depth`(`usage_ledger.fallback_depth >= min_depth`);讀交易 `repo.read_tx`(已在交易內時沿用外層,否則 BEGIN … ROLLBACK);使用者於 CHG 確認閘確認,2026-11-03) · 前版 v1.4 已確認(2026-11-02,CHG-20261102-02:無 schema 變更;資料目錄 `backups/`;設定匯入匯出涵蓋與不含的表、replace 的刪除範圍與保留項;使用者於 CHG 確認閘確認,2026-11-02) · 前版 v1.3 已確認(2026-11-02,CHG-20261102-01:無 schema 變更;`access_token_sha256` 的讀取方補 `/mcp/*` 的 Bearer 驗證;使用者於 CHG 確認閘確認,2026-11-02) · 前版 v1.2 已確認(2026-11-01,CHG-20261101-03:schema v2——冷卻獨立成 `cooldowns` 表、`budgets` 移除 `exhausted_until`;v1→v2 migration 的前置條件、備份與回滾;`access_token_sha256` 由 `spillway init`、serve 首次啟動、rotate 寫入;使用者於 CHG 確認閘確認,2026-11-01) · 前前版 v1.1 已確認(2026-10-30,CHG-20261030-02:`access_token_sha256` 產生時機改 M3 起、`bind_host`/`port` 鍵 M2 不讀取;使用者於 CHG 確認閘確認,2026-10-30) · v1.0 已確認(2026-10-29,使用者) · 日期:2026-12-03(UTC+0)
 - 依據:docs/spec.md 第 2 節(DDL 正本)、第 3 節(YAML);sdlc_docs/structure/design.md D2、D3
 
 **DDL 正本是 `docs/spec.md` 2.3**,本文件不重抄欄位;只記關聯、約束、列舉、設定鍵與本設計新增的部分。實作的 `store/schema.sql` 是 schema v1 基線;v2(`cooldowns` 表、`budgets` 移除 `exhausted_until`)的 DDL 在 `store/migrations/0002.sql`(CHG-20261107-03 AM-4 自 `store/db.py` 搬出,內容逐字不變),由 `store/db.py` 讀入為 `_SCHEMA_V2`、經 `MIGRATIONS` 套用,migration 後的結果必須與 spec 2.3 一致,差異走 CHG。
 
 ## 資料庫為跨語言契約(CHG-20261107-03 決策 3)
 
-資料庫 schema 與資料目錄配置是跨語言契約:任何 spillway 實作(Python 版、Rust 版)都必須建出同一個 schema,並能直接開啟擁有者現有的資料目錄,不需要遷移。
+資料庫 schema 與資料目錄配置是跨語言契約:任何 spillway 實作(Python 版、Rust 版)都必須建出同一個 schema;**兩個實作支援同一 schema 版本時**,能直接開啟對方建出的資料目錄,不需要遷移(CHG-20261108-01 AM-14)。schema 版本不同時不保證可切換:Rust 版遇到它不支援的版本一律以結束碼 3 拒絕、不寫入(下方「Rust 版的 `user_version` 處理」)。遷移是單向的,切換實作前先備份資料目錄。
 
 - **契約對象**(AM-2):serve 在**空資料目錄**建出的資料庫,經正規化後的快照——`PRAGMA user_version`、`PRAGMA journal_mode`、`sqlite_master`(type、name、tbl_name;sql 去註解並合併空白)、每張表的 `PRAGMA table_info`、`index_list`(與各索引的 `index_info`)、`foreign_key_list`。凍結黃金檔為 `tests/blackbox/golden/schema_v2.json`;`tests/blackbox/test_schema_contract.py` 以黑箱方式比對,並核對表名集合與本文件「實體 / 資料表」、spec 2.2 一致,欄、索引、外鍵與 spec 2.3 DDL 的執行結果一致;Python 版另以 `tests/contract/test_schema_python.py` 核對 `MIGRATIONS`。schema 變更必須走 CHG,並同步更新黃金檔。
 - **migration**:v1 DDL 為 `store/schema.sql`(與 schema v1 的基線 commit d89118c 相同;黑箱測試用的凍結副本為 `tests/blackbox/golden/schema_v1.sql`),v2 為 `store/migrations/0002.sql`;v1 → v2 的行為(含 `spillway.db.v1.bak`)依下方「Schema 版本與 migration」,黑箱測試以 serve 啟動前用 sqlite3 建出的 v1 舊庫驗證。
 - **資料目錄配置**:檔名與用途依 directory.md「資料目錄」(`spillway.db` 與 WAL 檔、`spillway.lock`、`spillway.db.v1.bak`、`backups/`、`work/`)。
-- **資料目錄鎖**:`spillway.lock` 以 `flock(2)` 取得,旗標為 `LOCK_EX|LOCK_NB`(非阻塞;取不到即失敗,不等待);serve 持有到行程結束,init 只在執行期間持有。其他實作必須用同一種鎖,兩個實作之間才會互斥。
+- **資料目錄鎖**:`spillway.lock` 獨占、非阻塞(取不到即失敗,不等待);serve 與桌面程式持有到行程結束,init 只在執行期間持有。其他實作在同一 OS 上必須用同一種鎖,兩個實作之間才會互斥。
+  - POSIX:`flock(2)`,旗標 `LOCK_EX|LOCK_NB`;鎖檔新建時權限 0600;fd 帶 close-on-exec,子行程不繼承(Python 版 `store/db.py`、Rust 版 `spillway-platform::acquire_data_dir_lock`)。
+  - Windows(Rust 版,CHG-20261201-02 T8):`LockFileEx`,旗標 `LOCKFILE_EXCLUSIVE_LOCK|LOCKFILE_FAIL_IMMEDIATELY`,鎖第 0 位元組起 1 位元組;handle 不可繼承。被占用時回 `ERROR_LOCK_VIOLATION`,判為「已有實例在執行」。
+  - 兩種鎖都以開檔為單位:同一行程對同一鎖檔再取一次也取不到(同行程不得重開鎖檔,AM-14)。
+  - **跨 OS 限制**:WSL 內的 Python 版(`flock`)與 Windows 上的 Rust 版(`LockFileEx`)開同一個目錄時**不互斥**;不要讓兩者同時開同一資料目錄(CHG-20261201-02 已知限制)。同 OS 內的互斥由 `tests/parity/test_cross_open.py` 雙向驗證(持鎖時另一側 `serve`、`init` 結束碼 1)。
 - **設定鍵名**:`settings` 的鍵名(下方「`settings` 鍵」)屬於契約;黑箱測試以字面值 `access_token_sha256` 經唯讀連線讀取 token 雜湊(決策 11)。
 - **不定義日誌檔**:serve 不在資料目錄寫日誌;輸出只到 stdout、stderr,stderr 承諾的行見 spec 14.3(其他內容不屬於契約)。
-- **跨實作比對**(CHG-20261108-01,spec 15.8):parity 在情境結束時以唯讀連線比對 10 張表的全部資料列與 `PRAGMA user_version`;逐欄方式與 JSON 文字欄位的規範形式見 spec 15.8.2、15.8.3,`usage_payloads` 的寫入形式見 spec 15.8.4。兩個實作切換同一資料目錄的保證(只在兩實作支援同一 schema 版本時成立)與 `user_version` 處理表由 Rust 骨架 CHG 寫入本節(CHG-20261108-01 決策 8、AM-14)。
+- **跨實作比對**(CHG-20261108-01,spec 15.8):parity 在情境結束時以唯讀連線比對 10 張表的全部資料列與 `PRAGMA user_version`;逐欄方式與 JSON 文字欄位的規範形式見 spec 15.8.2、15.8.3,`usage_payloads` 的寫入形式見 spec 15.8.4。兩個實作切換同一資料目錄的保證只在兩實作支援同一 schema 版本時成立;Rust 版的 `user_version` 處理表見下方「Rust 版的 `user_version` 處理」(CHG-20261108-01 決策 8、AM-14;CHG-20261201-02 寫入)。過渡期 Python 版若升 schema,Rust 版以結束碼 3 安全拒絕,該 CHG 列已知限制;差距清單清空後,schema 升版必須同一筆 CHG 帶兩邊。
 - **黑箱測試的存取方式**:只可唯讀開啟資料庫檔案(`sqlite3` URI `file:…?mode=ro`,`tests/blackbox/db.read_db`);所有寫入一律經 `/api` 或測試控制介面 `/__test__/*`(spec 13)。例外(AM-2):遷移類案例可在 serve 啟動**之前**以 sqlite3 從 SQL 檔建立測試資料庫(例如 v1 舊庫、設定匯出黃金檔的種入資料;`tests/blackbox/db.build_db`)。
 
 ## 實體 / 資料表
@@ -58,6 +62,9 @@ erDiagram
 - `ix_ledger_dep_ts`:本期花費加總與 P50/P90 統計(NFR-1、NFR-2)。
 - `ix_payloads_ts`:每小時清理(NFR-5)。
 - 連線後 `PRAGMA journal_mode=WAL`、`PRAGMA foreign_keys=ON`(spec 2.1.1)。
+- **連線設定**(兩實作相同,CHG-20261108-01 AM-14):`busy_timeout` 5000 ms(並行寫入短暫等待,不立刻 `database is locked`);`journal_mode=WAL`;`foreign_keys=ON`(每條連線明確設定,不依賴編譯預設——Rust 的 bundled SQLite 預設即開啟,Python 的不一定);autocommit(Python `isolation_level=None`、Rust rusqlite 預設),多敘述要原子時一律明確 `BEGIN IMMEDIATE`;`synchronous` 不設定,用 SQLite 預設。Rust 版在 `user_version` 為 1 或 > 2 時於切換 WAL **之前**就拒絕,不改動檔案。
+- **檔案權限**:`spillway.lock` 新建時 0600(POSIX);`backups/` 目錄新建時 0700、備份檔 0600(下方「資料目錄內的設定備份」);`spillway.db`、`-wal`、`-shm` 與資料目錄本身由 SQLite 與 `mkdir` 依 umask 建立,兩實作都不另設權限。Windows 不設 ACL,沿用使用者設定檔目錄的繼承權限。
+- **SQLite 最低 3.35**(v1→v2 需要 `ALTER TABLE … DROP COLUMN`)。Rust 版用 `rusqlite` 的 bundled SQLite(`libsqlite3-sys` 0.40.0,SQLite 3.54.1),開庫前檢查版本,低於 3.35 時拒絕開啟;Python 版用執行環境的 `sqlite3` 模組。
 - **本設計新增**:`PRAGMA user_version` 記 schema 版本(design D3)。v1 為 M2 的 9 張表;**目前為 2**(CHG-20261101-03:新增 `cooldowns`、移除 `budgets.exhausted_until`),升級方式見下方「Schema 版本與 migration」。
 - 時間欄位:UTC ISO 8601 字串,精度到秒(spec 2.1.2)。
 
@@ -110,6 +117,22 @@ v1 → v2 的內容(單一交易,CHG-20261101-03 決策 4):① 建 `cooldowns`;�
 
 回滾(擁有者手動):停止 serve;刪除 `spillway.db`、`spillway.db-wal`、`spillway.db-shm`;把 `spillway.db.v1.bak` 改名為 `spillway.db`;回退程式版本。v2 期間寫入的資料會遺失;v2 資料庫無法被 v1 程式開啟(`SchemaVersionError`)。
 
+上表與升級步驟是 **Python 版**的行為。
+
+### Rust 版的 `user_version` 處理(CHG-20261108-01 AM-14;CHG-20261201-02 T8)
+
+Rust 版(`spillway-rs`、`spillway-desktop`)以 `include_str!` 讀入 Python 版的 `store/schema.sql`(v1)與 `store/migrations/0002.sql`(v2),不另存 DDL 副本(`spillway-core::db`)。Rust 版**不做 v1 → v2 升級**(含備份)。
+
+| `user_version` | 開啟時的處理 |
+|----------------|--------------|
+| 0(空庫) | 單一 `BEGIN IMMEDIATE` 交易內依序套用 v1、v2,完成後 `PRAGMA foreign_key_check` 必須為空 |
+| 2 | 直接使用 |
+| 1 | 結束碼 3;不寫入,檔案逐位元組不變(在切換 WAL 之前拒絕);訊息提示先以 Python 版開啟一次完成升級(升級前備份) |
+| > 2 | 結束碼 3;不寫入。不得列入差距清單 |
+
+- 結束碼 3 為 spec 14.1 的「啟動失敗」;`spillway-desktop` 以訊息框顯示同一訊息後結束碼 3。
+- v1 舊庫的升級測試(`test_v1_to_v2_migration_with_backup`)對 Rust 版列為不適用(`tests/blackbox/impl_dependent.toml`,CHG-20261201-02 X8);Rust 版拒絕 v1 由 `spillway-core` 的 `cargo test` 驗證。
+
 ## 設定匯入匯出涵蓋的資料(CHG-20261102-02,spec 3;design D38)
 
 | 表 / 鍵 | 匯出 | merge 匯入 | replace 匯入 |
@@ -130,6 +153,22 @@ v1 → v2 的內容(單一交易,CHG-20261101-03 決策 4):① 建 `cooldowns`;�
 - 權限:目錄新建時 0700(既有目錄不收緊),檔案 0600;`backups` 是 symlink 或不是目錄時拒絕匯入(500)。
 - 內容與匯出檔相同:不含 token 雜湊、冷卻、帳本、payload;以 `replace` 匯入備份即可還原設定(帳本與 payload 不在備份內,也不受還原影響)。
 - 不自動清理;備份不進版控(在 repo 外的資料目錄)。
+
+## 桌面程式偏好檔 `desktop.json`(CHG-20261201-02 決策 12、T12;design D47)
+
+Rust 桌面程式 `spillway-desktop` 自己的偏好,放在資料目錄 `<資料目錄>/desktop.json`(與 `spillway.db` 同層),**不入資料庫**、不進設定匯出檔,Python 版不讀寫。實作為 `spillway-desktop::settings`。
+
+| 鍵 | 型別 | 預設 | 用途 |
+|----|------|------|------|
+| `sidebar_collapsed` | bool | `true` | 側欄摺疊成只剩圖示 |
+| `last_page` | 字串 | `"overview"` | 上次所在頁面(`overview`、`members`、`routes`、`mcp`、`ledger`、`logs`、`settings`) |
+| `close_to_tray` | bool | `true` | 關閉主視窗時縮到系統匣(spec 10.7.1) |
+| `port` | 整數 | `8787` | 閘道埠號(命令列 `--port` 可覆寫,不寫回) |
+
+- 缺檔:用預設值;第一次寫回時建立。
+- 未知鍵:讀入後原樣保留,寫回時一併寫出(新版加的鍵不會被舊版刪掉)。
+- 毀損(不是 JSON 物件、欄位型別錯或讀檔失敗):用預設值,且之後**一律不覆寫原檔**(留給使用者檢查或刪除)。
+- 寫入先寫 `desktop.json.tmp` 再改名,不留下寫到一半的檔案。
 
 ## JSON 欄位形狀
 

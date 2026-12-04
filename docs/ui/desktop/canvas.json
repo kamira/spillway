@@ -1,1 +1,146 @@
-{"v":3,"createdOnFiles":{"v":1,"at":"2026-12-01T09:30:00Z"},"title":"Spillway 桌面版 Mockup（Rust + 原生 GUI）","launch":{"view":"canvas"},"pages":[],"boards":{"Main.dc.html":{"x":0,"y":0,"w":1280,"h":800,"title":"D-1 總覽","is_interactive":true},"Members.dc.html":{"x":1360,"y":0,"w":1280,"h":800,"title":"D-2 成員","is_interactive":true},"Routes.dc.html":{"x":2720,"y":0,"w":1280,"h":800,"title":"D-3 Route 與群組","is_interactive":true},"Mcp.dc.html":{"x":0,"y":920,"w":1280,"h":800,"title":"D-4 MCP 設定","is_interactive":true},"Ledger.dc.html":{"x":1360,"y":920,"w":1280,"h":800,"title":"D-5 帳本","is_interactive":true},"Settings.dc.html":{"x":2720,"y":920,"w":1280,"h":800,"title":"D-6 設定","is_interactive":true},"Tray.dc.html":{"x":4080,"y":0,"w":360,"h":520,"title":"D-7 系統匣選單"},"Logs.dc.html":{"x":0,"y":1840,"w":1280,"h":800,"title":"D-8 日誌","is_interactive":true},"Context.dc.html":{"x":1360,"y":1840,"w":960,"h":640,"title":"D-9 Context 視窗（由帳本開啟）","is_interactive":true}},"order":["Main.dc.html","Members.dc.html","Routes.dc.html","Mcp.dc.html","Ledger.dc.html","Settings.dc.html","Tray.dc.html","Logs.dc.html","Context.dc.html"],"notes":{"title":{"x":0,"y":-300,"text":"Spillway 桌面版：Rust + 原生 GUI（無 Web UI）","kind":"title1","maxW":4440},"assume":{"x":4080,"y":620,"w":360,"size":"s","fill":"orange","text":"假設：\n• 單一桌面程式，內含閘道服務（/v1 與 /mcp 仍綁 127.0.0.1:8787，供 CLI 與 MCP 用戶端呼叫）\n• 移除 /ui 靜態網頁；/api 是否保留待定\n• 關閉視窗時縮到系統匣，閘道繼續執行\n• 畫面數值皆為示意"}},"designSystems":[]}
+{
+  "v": 3,
+  "attachments": {},
+  "boards": {
+    "Context.dc.html": {
+      "h": 640,
+      "title": "D-9 Context 視窗",
+      "w": 900,
+      "x": 0,
+      "y": 1840
+    },
+    "Ledger.dc.html": {
+      "expand": "fill",
+      "h": 800,
+      "is_interactive": true,
+      "title": "D-5 帳本",
+      "w": 1280,
+      "x": 0,
+      "y": 920
+    },
+    "Logs.dc.html": {
+      "expand": "fill",
+      "h": 800,
+      "is_interactive": true,
+      "title": "D-8 日誌",
+      "w": 1280,
+      "x": 1360,
+      "y": 920
+    },
+    "Main.dc.html": {
+      "expand": "fill",
+      "h": 800,
+      "is_interactive": true,
+      "title": "D-1 總覽(側欄展開)",
+      "w": 1280,
+      "x": 0,
+      "y": 0
+    },
+    "Mcp.dc.html": {
+      "expand": "fill",
+      "h": 800,
+      "is_interactive": true,
+      "title": "D-4 MCP 設定",
+      "w": 1280,
+      "x": 4080,
+      "y": 0
+    },
+    "McpReference.dc.html": {
+      "h": 640,
+      "title": "D-4 MCP 介面參考(說明視窗)",
+      "w": 900,
+      "x": 980,
+      "y": 1840
+    },
+    "Members.dc.html": {
+      "expand": "fill",
+      "h": 800,
+      "is_interactive": true,
+      "title": "D-2 成員",
+      "w": 1280,
+      "x": 1360,
+      "y": 0
+    },
+    "Menus.dc.html": {
+      "h": 640,
+      "title": "功能表內容(檔案、編輯、檢視、閘道、工具、說明)",
+      "w": 1600,
+      "x": 0,
+      "y": 2600
+    },
+    "Routes.dc.html": {
+      "expand": "fill",
+      "h": 800,
+      "is_interactive": true,
+      "title": "D-3 Route 與群組(側欄摺疊)",
+      "w": 1280,
+      "x": 2720,
+      "y": 0
+    },
+    "Settings.dc.html": {
+      "expand": "fill",
+      "h": 800,
+      "is_interactive": true,
+      "title": "D-6 設定",
+      "w": 1280,
+      "x": 2720,
+      "y": 920
+    },
+    "Tray.dc.html": {
+      "h": 340,
+      "title": "D-7 系統匣選單",
+      "w": 360,
+      "x": 3480,
+      "y": 1840
+    },
+    "Wizard.dc.html": {
+      "h": 520,
+      "title": "首次設定精靈",
+      "w": 720,
+      "x": 2680,
+      "y": 1840
+    },
+    "WriteDialog.dc.html": {
+      "h": 520,
+      "title": "D-4 寫入專案資料夾(差異確認)",
+      "w": 640,
+      "x": 1960,
+      "y": 1840
+    }
+  },
+  "createdOnFiles": {
+    "at": "2026-12-02T09:30:00Z",
+    "v": 1
+  },
+  "designSystems": [],
+  "launch": {
+    "view": "canvas"
+  },
+  "notes": {
+    "principles": {
+      "fill": "blue",
+      "size": 24,
+      "text": "設計原則(擁有者 2026-12-02)\n· 版面採 XP:功能表列(檔案、編輯、檢視、閘道、工具、說明,帶存取鍵)、工具列、群組框、分格狀態列;對話框與精靈採 XP 版型(橫幅、上一步/下一步、確定/取消靠右)\n· 風格一致:單一中性配色,所有列、側欄、按鈕共用 4px 圓角、#e1e1e1 框線、#e8e8e8 hover,強調色 #005fb8\n· 工具列:常用標準動作只放圖示(重新整理、新增、復原、上一筆/下一筆),滑鼠移上去顯示提示與快捷鍵;其餘圖示加文字\n· 側欄採 Win11:☰ 可摺疊成只剩圖示;摺疊時滑鼠移到某一項,只有該項以動畫向右延伸顯示名稱(覆蓋內容),側欄本身不展開;減少動態時不做動畫\n· 程式碼與設定內容不加群組框,右上角放複製圖示\n· 功能表內容見最下方畫板\n· 訊息列(InfoBar)在頁首下方,可關閉\n· 視窗外框由 Windows 11 繪製",
+      "w": 560,
+      "x": 4080,
+      "y": 920
+    }
+  },
+  "order": [
+    "Main.dc.html",
+    "Members.dc.html",
+    "Routes.dc.html",
+    "Mcp.dc.html",
+    "Ledger.dc.html",
+    "Logs.dc.html",
+    "Settings.dc.html",
+    "Context.dc.html",
+    "McpReference.dc.html",
+    "WriteDialog.dc.html",
+    "Wizard.dc.html",
+    "Tray.dc.html",
+    "Menus.dc.html"
+  ],
+  "pages": [],
+  "title": "Spillway 桌面版整體 mockup(XP 原則 + Win11 側欄)"
+}

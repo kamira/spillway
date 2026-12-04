@@ -5,6 +5,7 @@
 - 性質:評估,不改程式;決定由擁有者做
 - 擁有者決定(2026-11-07):規劃改寫;四項選擇見 knowledge DIR-5 規則 4 與 CHG-20261107-01 決策 2
 - 增補(2026-11-08,CHG-20261108-01):擁有者改為保留 Python 版並新增 Rust 版(雙實作,knowledge DIR-5);本文為 2026-11-07 當時的評估,內文未改。文中「422 訊息格式是契約,需逐字對齊」的說法改依 spec 15.7.3:跨實作只比對欄位路徑集合
+- 增補(2026-12-03,CHG-20261201-02):文末新增「GUI 套件評估」節——Rust 桌面版 GUI 套件的 PoC 結果、擁有者定案(Slint)、隨之而來的義務與施工經驗
 
 ## 1. 結論先講
 
@@ -74,3 +75,33 @@
 - [LiteLLM:Migrating to Rust](https://docs.litellm.ai/blog/tags/performance)、[LiteLLM Rust 遷移](https://docs.litellm.ai/blog/tags/rust-migration)
 - [LiteLLM:Oct 21, 2026 v1.107.0 compromised](https://docs.litellm.ai/blog/security-incident-oct-21-2026)、[GitHub issue #47826](https://github.com/BerriAI/litellm/issues/47826)、[Datadog Security Labs](https://securitylabs.datadoghq.com/articles/litellm-compromised-pypi-docker/)、[Microsoft Security Blog](https://www.microsoft.com/en-us/security/blog/2026/10/23/inside-the-litellm-1-107-0-supply-chain-compromise-credential-theft-through-python-startup-hooks/)
 - [LiteLLM March 2026 security update](https://docs.litellm.ai/blog/security-update-march-2026)、[GitHub issue #24518](https://github.com/BerriAI/litellm/issues/24518)
+
+## GUI 套件評估(2026-12,CHG-20261201-02)
+
+三個候選都做了同一份 PoC(200 列可排序表格、拖曳排序、系統匣、繁中顯示與注音輸入、Windows 打包、無頭測試與 UI Automation、量測),並依擁有者確認的整體 mockup 做同一外殼(XP 功能表列、圖示工具列、只延伸所指項目的摺疊側欄、InfoBar、分格狀態列)。評分準則 C1–C10 與逐項依據見 CHG-20261201-02「GUI 套件評估結果」。
+
+| 套件 | 加權總分(滿分 105) | 強項 | 弱項 |
+|------|----------------------|------|------|
+| Slint 1.19 | 84 | 最接近設計(擁有者評估);原生 Windows 功能表;表格、系統匣、提示、拖放內建;記憶體約 103 MB | 免權利金授權須顯示 `AboutSlint`;預設 Skia 會在建置時下載未稽核二進位,須關閉;測試建置須開除錯資訊、只能操作可視元件 |
+| egui 0.37 | 83 | 自動測試最完整(kittest 與 UIA);MIT/Apache;內建拖放;子選單滑鼠移上去即展開 | 記憶體約 344 MB;須自行載入字型;功能表非原生;版面符合度略低 |
+| iced 0.14 | 71 | 執行檔最小(strip 後 17 MB);Elm 架構狀態轉移易測 | 沒有無障礙層(UIA 只看到視窗);功能表、拖放須自製;版面符合度最低 |
+
+### 定案
+
+擁有者在確認閘 2(2026-12-02)於「Slint (Recommended)」「egui」「iced」中選定 **Slint**(CHG-20261201-02「決策 1 定案」)。建置目標同日定案為在 WSL 以 `x86_64-pc-windows-gnu`(mingw-w64)交叉建置(「建置目標定案」)。PoC(`rust/poc/`)於 T15 刪除,評估證據保留在該 CHG 的 T3–T5、P8 證據摘要。
+
+### 隨之而來的義務
+
+- `slint` 一律 `default-features = false`,只開 `std`、`backend-winit`、`renderer-femtovg`、`renderer-software`、`accessibility`、`compat-1-2`、`system-tray`;不得引入 Skia(`skia-bindings` 的 build script 在建置時下載預先編譯的二進位,不在 `Cargo.lock` 與稽核檔的 checksum 範圍內,且與 `--offline` 衝突)。`tests/contract/test_cargo_lock.py` 的建置時下載守門持續適用。
+- 授權採 Slint 免權利金授權 2.0:「說明 › 關於 Spillway」顯示 `AboutSlint`(由 GUI 畫面 CHG 實作);可攜式 zip 的 `LICENSES/` 附該授權全文(`LICENSES/crates/slint-1.19.0/LICENSES/`)。不得散布對外暴露 Slint API 的程式、不得用於嵌入式系統——本產品都不觸及。
+- 系統匣用 Slint 內建 `SystemTrayIcon`,不再需要 `tray-icon`。
+- GUI 測試第 2 層用 `i-slint-backend-testing`;測試建置須帶 Slint 除錯資訊(`build.rs` 在 debug 建置以 `with_debug_info(true)` 編譯),只能操作可視範圍內的元件;表格欄頭在 UIA 為 Text 而非 Button(design D47)。
+
+### 施工經驗
+
+- **防毒刪除 build script**:Windows 原生 MSVC 建置時,Kaspersky 以啟發式偵測 `HEUR:Exploit.Win32.Convagent.gen` 刪除剛編出的 build script 執行檔(檢視原始碼判定為誤判)。擁有者不採排除設定,改在 WSL 以 gnu target 交叉建置:build script 以 Linux 程式在 WSL 內執行,建置輸出放 WSL 原生檔案系統,只把產出的 `.exe` 帶到 Windows。gnu 靜態連結後只依 Windows 內建 DLL,不需 VC++ 可轉散發套件;資源改由 mingw `windres` 嵌入。
+- **UIA 驅動**:`windows-sys` 只提供 UIA COM 介面的不透明指標,核准清單也沒有 UIA crate;第 4 層改以 Windows 內建的 .NET `UIAutomationClient` 經 PowerShell 驅動,不新增相依。
+- **`accessible-label` 會蓋掉 Text 內容**:對 Slint `Text` 設 `accessible-label` 後,UIA 與螢幕閱讀器只讀到標籤、讀不到實際文字(狀態列曾只讀到「閘道狀態」「資料目錄」);顯示動態內容的 `Text` 不要另設標籤。
+- **訊息框的確定鈕在 UIA 是 Pane**:`MessageBoxW` 的確定鈕沒有 InvokePattern,驅動要依名稱找、必要時點元件中心。
+- **`cargo test` 不更新頂層 bin**:`cargo test` 不會重建 `<profile>/spillway-desktop.exe`,跑第 4 層(啟動該執行檔)前要先 `cargo build -p spillway-desktop`。
+- **WSL interop 送不到主控台事件**:經 WSL interop 執行的 Windows 測試,Ctrl-C、Ctrl-Break 送不到受測行程;這類測試標 `#[ignore]`,從 Windows 主控台以 `--ignored` 執行。GUI 與 UIA 經 interop 則正常。

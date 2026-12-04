@@ -10,7 +10,7 @@
 
 M2 路由核心已完成(CHG-20261030-02、整理 CHG-20261101-02)。M3 分兩部分：M3a（CHG-20261101-03）加入訂閱 CLI 成員（claude-cli、codex-cli）、CLI 併發上限、schema v2、存取 token 與 `spillway init`、graceful shutdown；M3b（CHG-20261102-01）加入 MCP server、`mcp-stdio`、MCP 設定輸出與全端點 Host／Origin 檢查，M3 閘門已通過（ACC-20261102-01）。M4 分兩部分：M4a（CHG-20261102-02，後端）加入設定匯入匯出（含 `dry_run` 預覽與 replace 自動備份）、帳本 CSV 匯出、設定總覽與群組名稱規則；M4b（CHG-20261103-01）加入 Web UI 8 個畫面（UI-1–UI-8）與首次設定精靈，以及畫面需要的讀取端點；M4 閘門於 ACC-20261103-01 驗收。
 
-**方向（2026-12-01，CHG-20261201-01）**：產品改為 Rust 原生桌面程式——閘道服務與原生 GUI 在同一行程，常駐系統匣，不提供 Web UI；畫面清單見規格書 10.3（D-1–D-9），設計稿在 [`docs/ui/desktop/`](docs/ui/desktop/)。目前的 Python 版凍結，只修缺陷，Rust 版追齊後退役；`/api` 會保留給測試與腳本。平台先支援 Windows。Rust 程式尚未開始，下一步為 Rust 骨架 CHG（含 GUI 套件評估）。
+**方向（2026-12-01，CHG-20261201-01）**：產品改為 Rust 原生桌面程式——閘道服務與原生 GUI 在同一行程，常駐系統匣，不提供 Web UI；畫面清單見規格書 10.3（D-1–D-9），設計稿在 [`docs/ui/desktop/`](docs/ui/desktop/)。目前的 Python 版凍結，只修缺陷，Rust 版追齊後退役；`/api` 會保留給測試與腳本。平台先支援 Windows。Rust 骨架已完成（CHG-20261201-02）：CLI `spillway-rs`（`serve`、`init`）與桌面外殼 `spillway-desktop`（GUI 套件 Slint，各頁為佔位），建置與測試見「Rust 版」。
 
 ## 核心概念
 
@@ -35,7 +35,7 @@ M2 路由核心已完成(CHG-20261030-02、整理 CHG-20261101-02)。M3 分兩�
 
 Python · FastAPI · LiteLLM SDK · SQLite（WAL）（現行 Python 版，凍結）
 
-Rust 桌面版的相依與 GUI 套件由 Rust 骨架 CHG 決定（不使用 webview）。
+Rust · Slint 1.19（不含 Skia、不使用 webview）· tokio · axum · rusqlite（Rust 桌面版；相依清單與稽核見 CHG-20261201-02、`rust/supply-chain/lock-audit.toml`）
 
 ## 初始化與啟動
 
@@ -201,6 +201,65 @@ curl -fsS -X POST --data-binary @"$SPILLWAY_HOME/backups/<backup>" -H 'Content-T
 | `functions`、`function_call`（OpenAI 舊版函式呼叫） | 丟棄，不轉交上游；請改用 `tools` 與 `tool_choice` |
 | 其他不在白名單內的參數 | 丟棄，不轉交上游 |
 
+## Rust 版
+
+Rust 程式在 `rust/`（workspace；工具鏈寫死 Rust 1.100.0，`rust/rust-toolchain.toml`）。Windows 執行檔在 WSL（Ubuntu）以 `x86_64-pc-windows-gnu` 交叉建置（Windows 原生建置的 build script 會被防毒軟體刪除）。以下指令都在 WSL 的 `rust/` 目錄執行。
+
+### 首次設定（擁有者執行）
+
+1. 以 rustup 安裝工具鏈：`rustup toolchain install 1.100.0 --profile minimal --component clippy,rustfmt`，再 `rustup target add x86_64-pc-windows-gnu --toolchain 1.100.0`。
+2. `sudo apt install build-essential mingw-w64`。
+3. 下載 crate（只下載、不執行程式碼；`Cargo.lock` 每次變動後都要重做這一步與下兩步）：
+
+   ```bash
+   cargo fetch --locked --target x86_64-pc-windows-gnu --target x86_64-unknown-linux-gnu
+   ```
+
+4. 過目會執行的 build script 與 proc-macro 名單（`rust/supply-chain/lock-audit.toml`，由 `scripts/gen_lock_audit.py` 以 `cargo tree` / `cargo metadata` 產生）。
+5. 過目後建置（見下）。
+
+### 平常建置
+
+一律 `--offline --locked`，建置輸出放 WSL 原生檔案系統：
+
+```bash
+export CARGO_TARGET_DIR=~/cargo-target/spillway
+cargo build --release --offline --locked --target x86_64-pc-windows-gnu   # spillway-rs.exe、spillway-desktop.exe
+cargo build --release --offline --locked -p spillway-rs                   # Linux 版 CLI（本機閘用；不建桌面程式）
+```
+
+### 測試
+
+```bash
+cargo test --offline --locked -p spillway-core -p spillway-platform -p spillway-http -p spillway-rs   # Linux
+cargo test --offline --locked --target x86_64-pc-windows-gnu                                         # Windows（經 WSL interop 執行，含桌面程式第 1、2、3 層）
+```
+
+- 第 4 層（UI Automation，需 Windows 互動式工作階段）：先 `cargo build --offline --locked --target x86_64-pc-windows-gnu -p spillway-desktop`（`cargo test` 不會更新桌面程式執行檔），再 `cargo test --offline --locked --target x86_64-pc-windows-gnu -p spillway-desktop-e2e --test e2e -- --ignored`；產物在 `artifacts/m5-skel/desktop/`。
+- 需要送 Ctrl-C / Ctrl-Break 的 `--ignored` 測試（`spillway-rs` 的 `win_exit`）經 WSL interop 收不到主控台事件，請從 Windows PowerShell 直接執行測試檔。
+
+### 雙實作本機閘
+
+第二側為 Linux 版 `spillway-rs`。WSL 的 git 讀不到 Windows 上的 worktree，且 `/mnt/d` 上的測試很慢，請在 WSL 原生目錄的 clone（checkout 同一 commit，venv 依「開發與測試」建立）執行：
+
+```bash
+SPILLWAY_PARITY_CMD_B=~/cargo-target/spillway/release/spillway-rs scripts/local_gate.sh
+```
+
+### 可攜式 zip
+
+從 Windows 執行（實際建置與打包在 WSL）：
+
+```powershell
+powershell -File scripts/package_windows.ps1 -Offline
+```
+
+產出 `artifacts/m5-skel/spillway-windows-x64.zip`：`spillway/spillway-desktop.exe`、`spillway/spillway-rs.exe`、`README.txt`、`LICENSES/`（第三方授權，含 Slint 免權利金授權）。只依 Windows 內建 DLL，解壓即可執行。
+
+### 從 Python 版切換（單向）
+
+Rust 版不升級 schema v1：遇到 v1 資料庫以結束碼 3 拒絕、不改動檔案。請先用 Python 版開啟一次（自動升級為 v2，見「升級與備份」），再切換。兩版可開啟同一個 v2 資料目錄，但**切換實作前請先停止另一版並備份資料目錄**。
+
 ## 開發與測試
 
 相依以雜湊鎖定（CHG-20261107-01）：`requirements.lock` 為執行期（Python ≥3.11），`requirements-dev.lock` 為開發與測試（Python ≥3.12，`playwright==1.64.1` 需要），`build-constraints.lock` 為建置 `-e .` 用的 setuptools。安裝一律加 `--require-hashes --no-build`，雜湊不符或沒有 wheel 時拒裝，不會退回建置原始碼套件。兩行要一起執行：`sync` 會移除 lock 以外的套件，包括已裝的 editable spillway。
@@ -248,21 +307,23 @@ SPILLWAY_IMPL=python SPILLWAY_CMD="/path/to/spillway" .venv/bin/python -m pytest
 
 ### 雙實作方向與差距清單
 
-2026-12-01 起方向改為 Rust 原生桌面版（DIR-6、CHG-20261201-01）：Python 版凍結，Rust 版追齊後退役；追齊之前沿用 2026-11-08 的雙實作安排（DIR-5、CHG-20261108-01），本節的差分比對與差距清單適用到 Python 退役為止。目前還沒有 Rust 程式；Rust 骨架與設定檔驅動的 adapter 由後續的 CHG 處理。兩邊的輸入輸出以 `docs/spec.md` §15 的「語意一致」為準：比對狀態碼、契約 header、JSON 內容、資料庫資料列與送往上游的請求，不定值依 §15 正規化，log 事件內容不比對。
+2026-12-01 起方向改為 Rust 原生桌面版（DIR-6、CHG-20261201-01）：Python 版凍結，Rust 版追齊後退役；追齊之前沿用 2026-11-08 的雙實作安排（DIR-5、CHG-20261108-01），本節的差分比對與差距清單適用到 Python 退役為止。Rust 骨架已完成（CHG-20261201-02），設定檔驅動的 adapter 與逐模組移植由後續的 CHG 處理。兩邊的輸入輸出以 `docs/spec.md` §15 的「語意一致」為準：比對狀態碼、契約 header、JSON 內容、資料庫資料列與送往上游的請求，不定值依 §15 正規化，log 事件內容不比對。
 
-`tests/parity/` 是差分比對：同一份語料由兩側各跑一次，再依 §15 比較。本階段的第二側是 `tests/parity/mutant_wrapper.py`，它包裝同一份 Python 並改動線上內容，只能證明比對管線抓得到差異，不能證明 Rust 版一致。
+`tests/parity/` 是差分比對：同一份語料由兩側各跑一次，再依 §15 比較。`tests/parity/mutant_wrapper.py` 包裝同一份 Python 並改動線上內容，用來證明比對管線抓得到差異；Rust 版的比對由本機閘的第二側執行。
 
-Rust 版尚未做到的測試列在 `tests/parity/rust_gaps.toml`（差距清單，目前為空），依 strict 預期失敗處理：清單內的測試在 Rust 版必須失敗，通過時該次執行失敗，必須刪除該項。清單對 Python 版不生效。`tests/parity/protected.toml` 的安全邊界測試不得列入差距清單。「追齊」的定義是差距清單清空、`tests/blackbox/impl_dependent.toml` 中 `on_rust = replace` 的項目都有替代測試、§15 狀態表沒有待定義列。
+Rust 版尚未做到的測試列在 `tests/parity/rust_gaps.toml`（差距清單），依 strict 預期失敗處理：清單內的測試在 Rust 版必須失敗，通過時該次執行失敗，必須刪除該項。清單對 Python 版不生效。`tests/parity/protected.toml` 的安全邊界測試不得列入差距清單。「追齊」的定義是差距清單清空、`tests/blackbox/impl_dependent.toml` 中 `on_rust = replace` 的項目都有替代測試、§15 狀態表沒有待定義列。
 
 ### 本機閘
 
-合併前執行（前景執行；含 SIGINT 類測試，不可放到背景，全程超過 10 分鐘）：
+合併前執行（前景執行；含 SIGINT 類測試，不可放到背景，全程超過 10 分鐘；Rust 第二側與執行位置見「Rust 版 › 雙實作本機閘」）：
 
 ```bash
-scripts/local_gate.sh
+SPILLWAY_PARITY_CMD_B=~/cargo-target/spillway/release/spillway-rs scripts/local_gate.sh
 ```
 
-腳本依序跑六段，任一段失敗就以非 0 結束，但每一段都會跑完並回報：
+未設 `SPILLWAY_PARITY_CMD_B` 或其執行檔不存在時，腳本以結束碼 1 結束，不得略過。
+
+腳本先跑第一側（Python）八段，再跑第二側（Rust），任一段失敗就以非 0 結束，但每一段都會跑完並回報：
 
 1. `pytest` 全量。
 2. 邊界守門：`SPILLWAY_BLACKBOX_GUARD=1`，只收集 `tests/blackbox` 與 `tests/blackbox/converted_roots.txt` 列出的目錄。
@@ -270,8 +331,12 @@ scripts/local_gate.sh
 4. `artifacts/m5a/baseline/compare.py`：測試集合與斷言數不低於黑箱化前的基準。
 5. `pytest tests/parity`。
 6. `behave tests/parity/features`。
+7. `behave tests/parity/skeleton`：Rust 骨架的行程契約（受測為 Python，另一實作為 Rust）。
+8. `pytest tests/parity/test_cross_open.py`：兩個實作開同一資料目錄。
 
-結果寫入 `artifacts/gate/<sha>.json`（不進版控）：git sha、工作目錄是否乾淨、兩側實作標籤、測試 id 集合、各段的狀態計數、skip 清單、差距條數。skip 要列出；`tests/features` 由第 4 段依 CHG-20261107-03 基準要求 0 skipped，其餘各段不要求 0。`git_dirty` 為 true（開始時不乾淨，或執行期間 HEAD、工作目錄有變動）的報告不能當驗收證據。目前沒有 Rust 版，報告以 `rust_side.exists = false` 明寫，也不比對兩側的 id 集合。終端輸出只有測試 id、狀態與計數，不轉印失敗內容；要看細節時單獨重跑該測試。腳本會清除 `SPILLWAY_CMD`、`SPILLWAY_IMPL`，這一版只驗 Python 版。
+第二側：Rust 冒煙（`tests/parity/rust_smoke.py`）、以 `SPILLWAY_IMPL=rust` 跑 `pytest` 黑箱與驗收、`behave tests/features`、`behave tests/parity/skeleton`；Rust 尚未實作的測試依差距清單預期失敗。
+
+結果寫入 `artifacts/gate/<sha>.json`（不進版控）：git sha、工作目錄是否乾淨、兩側實作標籤、測試 id 集合、各段的狀態計數、skip 清單、差距條數。skip 要列出；`tests/features` 由第 4 段依 CHG-20261107-03 基準要求 0 skipped，其餘各段不要求 0。`git_dirty` 為 true（開始時不乾淨，或執行期間 HEAD、工作目錄有變動）的報告不能當驗收證據。報告的 `rust_side` 記錄第二側，並比對兩側的 id 集合。終端輸出只有測試 id、狀態與計數，不轉印失敗內容；要看細節時單獨重跑該測試。腳本會清除 `SPILLWAY_CMD`、`SPILLWAY_IMPL`；第一側各段看不到 `SPILLWAY_PARITY_CMD_B`，只有需要第二實作的段落明確帶入。
 
 第一段是全量，會收集 unit 與 integration（它們本來就 import spillway），所以黑箱的執行期守門在這一段不生效。第二段有守門：只收集黑箱範圍，以 `SPILLWAY_BLACKBOX_GUARD=1` 開啟執行期守門，`sys.meta_path` 的 import 阻擋器在 import 當下擋下 `spillway`、`litellm`，session 結束時再檢查 `sys.modules`。behave 在 `after_all` 做同樣的檢查。
 

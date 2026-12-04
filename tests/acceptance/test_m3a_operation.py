@@ -38,6 +38,7 @@ import httpx
 import pytest
 
 from tests.acceptance import procs
+from tests.acceptance.results import artifacts_dir
 from tests.acceptance.seed import seed_nfr_dataset
 from tests.blackbox.db import build_db, read_db
 from tests.blackbox.harness import EXIT_SIGTERM, Serve, child_env, drain_expire_delay, run_cli
@@ -47,7 +48,7 @@ from tests.fakes.cli_upstream import FakeCli, assert_only_fakes, install
 pytestmark = pytest.mark.skipif(not procs.HAS_LSOF, reason="需要 lsof(macOS 驗收平台)")
 
 REPO_ROOT = procs.REPO_ROOT
-ARTIFACTS = REPO_ROOT / "artifacts" / "m3a"
+ARTIFACTS = artifacts_dir("m3a")   # rust 時為 artifacts/m3a/rust(CHG-20261201-02 T10 ⑤)
 HTTP_LOG = ARTIFACTS / "http-log.jsonl"
 RESULTS = ARTIFACTS / "operation-results.json"
 V1_COMMIT = "d89118c"

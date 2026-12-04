@@ -1,0 +1,16 @@
+# CHG-20261201-02 T9:console 子系統的命令列(serve、init [--rotate])
+[package]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+name = "spillway-rs"
+
+[dependencies]
+spillway-core.workspace = true
+spillway-http.workspace = true
+spillway-platform.workspace = true
+clap.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

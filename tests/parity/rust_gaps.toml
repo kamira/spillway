@@ -5,4 +5,754 @@
 #       readd_chg(加回已刪除 id 時指向的 CHG;該文件要有一行以 `決策 6 判定:<id>:` 開頭,其後寫理由,冒號是全形)。
 # 清單以腳本依實際收集結果產生:python -m tests.parity.gaps render ...
 # strict:清單內的測試若通過,該次執行失敗,必須刪除該項。tests/parity/protected.toml 的測試不得列入。
-# 本筆(CHG-20261108-01)沒有 Rust 程式,清單為空;第一筆跑 Rust 閘的 CHG 依實際收集結果列入。
+# CHG-20261201-02 T10:依 Rust 骨架實際收集結果產生(scratchpad make_gaps.py);AM-13 範圍內的項目不得列入。
+# CHG-20261201-02 T10:依 Rust 骨架實際收集結果產生(scratchpad make_gaps.py);AM-13 範圍內的項目不得列入。
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m3a_cli.feature::預設順序下 task 請求由有額度的訂閱 CLI 成員處理 (AC-1)"
+reason = "行為情境需 CLI adapter(AM-13 範圍外)"
+batch = "CLI adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m3a_cli.feature::擁有者把 api 成員拖到 slot 1 後由它處理 (AC-2)"
+reason = "行為情境需 CLI adapter(AM-13 範圍外)"
+batch = "CLI adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m3a_cli.feature::第二個 claude-cli 成員被拒 (AC-12)"
+reason = "行為情境需 CLI adapter(AM-13 範圍外)"
+batch = "CLI adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m3a_cli.feature::預估花費超過 credit_pool 剩餘時跳過 CLI 成員 (AC-16 CLI 版)"
+reason = "行為情境需 CLI adapter(AM-13 範圍外)"
+batch = "CLI adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m3a_cli.feature::上游回報額度用完後冷卻、重置後恢復 (AC-17 CLI 版)"
+reason = "行為情境需 CLI adapter(AM-13 範圍外)"
+batch = "CLI adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m3a_cli.feature::CLI 成員併發額滿時由下一位接手、不排隊 (NFR-6)"
+reason = "行為情境需 CLI adapter(AM-13 範圍外)"
+batch = "CLI adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m3a_cli.feature::codex 成員花費記為 NULL 且依上游訊號判定狀態 (spec 5.2.3、5.3.1)"
+reason = "行為情境需 CLI adapter(AM-13 範圍外)"
+batch = "CLI adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m3a_cli.feature::CLI 子行程不帶 API 金鑰與改道變數、帶深度標記、不載入任何 MCP (spec 7.3.2、7.3.3、7.4.3)"
+reason = "行為情境需 CLI adapter(AM-13 範圍外)"
+batch = "CLI adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m3a_cli.feature::chat route 不選用 CLI 成員 (spec 4.2.3)"
+reason = "行為情境需 CLI adapter(AM-13 範圍外)"
+batch = "CLI adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/parity/skeleton/rust_skeleton.feature::一側 init 的 token 能被另一側接受"
+reason = "Rust 骨架沒有需驗證的端點(/mcp/* 未移植)"
+batch = "MCP"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m3b_mcp.feature::群組端點只列出該群組的 route,all 列出全部 (spec 8.1.4)"
+reason = "行為情境需 /mcp/*(AM-13 範圍外)"
+batch = "MCP"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m3b_mcp.feature::ask 由 route 處理並回報成員、slot 與花費 (spec 8.1、4.2.3)"
+reason = "行為情境需 /mcp/*(AM-13 範圍外)"
+batch = "MCP"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m3b_mcp.feature::list_routes 的順序與管理 API 一致 (spec 8.1、4.3;使用者故事 2)"
+reason = "行為情境需 /mcp/*(AM-13 範圍外)"
+batch = "MCP"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m3b_mcp.feature::沒有或錯誤的 token 被拒,rotate 後舊 token 被拒 (spec 8.1.3)"
+reason = "行為情境需 /mcp/*(AM-13 範圍外)"
+batch = "MCP"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m3b_mcp.feature::遞迴呼叫被拒 (spec 8.1.6;AC-11)"
+reason = "行為情境需 /mcp/*(AM-13 範圍外)"
+batch = "MCP"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m3b_mcp.feature::新增 route 後已連線的 session 收到 list_changed (spec 8.1.5)"
+reason = "行為情境需 /mcp/*(AM-13 範圍外)"
+batch = "MCP"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m3b_mcp.feature::跨站 Origin 與非本機 Host 的請求被拒 (spec 9.1.4)"
+reason = "行為情境需 /mcp/*(AM-13 範圍外)"
+batch = "MCP"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m3b_mcp.feature::設定輸出 5 種工具皆以 SPILLWAY_TOKEN 參照 token (spec 8.2)"
+reason = "行為情境需 /mcp/*(AM-13 範圍外)"
+batch = "MCP"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m3b_mcp.feature::停機中進行中的 ask 得到 shutting_down (決策 14、18;ACC-20261101-02 F2)"
+reason = "行為情境需 /mcp/*(AM-13 範圍外)"
+batch = "MCP"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m2_adapters.feature::新增模組資料夾後被列出並可被路由 (AC-19)"
+reason = "行為情境需 /v1 與內建協定 adapter(AM-13 範圍外)"
+batch = "內建協定 adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m2_adapters.feature::single 模組只允許 1 個成員 (7.6.5、9.2.3;AC-12 的 M2 邏輯部分,不計入 M2 閘門)"
+reason = "行為情境需 /v1 與內建協定 adapter(AM-13 範圍外)"
+batch = "內建協定 adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m2_adapters.feature::無法載入的模組不影響其他模組 (7.6.7;AC-21 的 M2 邏輯部分,不計入 M2 閘門)"
+reason = "行為情境需 /v1 與內建協定 adapter(AM-13 範圍外)"
+batch = "內建協定 adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m2c_cleanup.feature::成員 params 含變體憑證鍵名時被拒且不回顯值"
+reason = "行為情境需保存清理(AM-13 範圍外)"
+batch = "設定與資料目錄"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m2c_cleanup.feature::params.signals 的合法結構可寫入、不合法格式寫入時即被拒"
+reason = "行為情境需保存清理(AM-13 範圍外)"
+batch = "設定與資料目錄"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m2c_cleanup.feature::修改 local 成員的 api_base 後,經 route 的下一次請求立即以新設定判斷健康"
+reason = "行為情境需保存清理(AM-13 範圍外)"
+batch = "設定與資料目錄"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m2c_cleanup.feature::未給 seed 的亂數來源下,同 slot 權重 high 與 low 的第一順位比例"
+reason = "行為情境需保存清理(AM-13 範圍外)"
+batch = "設定與資料目錄"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m2_context.feature::預設開啟時保存請求與回應 (AC-13、NFR-5)"
+reason = "行為情境需內容紀錄與 context 設定寫入(AM-13 範圍外)"
+batch = "設定與資料目錄"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m2_context.feature::過期內容被清除並回 410 (AC-14)"
+reason = "行為情境需內容紀錄與 context 設定寫入(AM-13 範圍外)"
+batch = "設定與資料目錄"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m2_context.feature::金鑰被遮罩 (AC-15)"
+reason = "行為情境需內容紀錄與 context 設定寫入(AM-13 範圍外)"
+batch = "設定與資料目錄"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m2_context.feature::route 關閉 context 記錄時不保存內容 (2.4.2)"
+reason = "行為情境需內容紀錄與 context 設定寫入(AM-13 範圍外)"
+batch = "設定與資料目錄"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m4a_config.feature::匯出檔含成員、群組、route 與拖曳順序且不含憑證值 (spec 3.1.1;AC-10;NFR-4)"
+reason = "行為情境需設定匯入匯出(AM-13 範圍外)"
+batch = "設定與資料目錄"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m4a_config.feature::匯出後在空資料庫以 replace 匯入,再匯出內容相同 (AC-10)"
+reason = "行為情境需設定匯入匯出(AM-13 範圍外)"
+batch = "設定與資料目錄"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m4a_config.feature::merge 匯入只更新檔案列出的項目 (spec 3.1.3)"
+reason = "行為情境需設定匯入匯出(AM-13 範圍外)"
+batch = "設定與資料目錄"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m4a_config.feature::任一欄位驗證失敗時整批不寫入並回傳欄位路徑 (spec 3.1.2)"
+reason = "行為情境需設定匯入匯出(AM-13 範圍外)"
+batch = "設定與資料目錄"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m4a_config.feature::replace 匯入前自動備份目前設定"
+reason = "行為情境需設定匯入匯出(AM-13 範圍外)"
+batch = "設定與資料目錄"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m4a_config.feature::dry_run 匯入不寫入並列出變更 privileged 欄位的成員 (spec 3.1;決策 20)"
+reason = "行為情境需設定匯入匯出(AM-13 範圍外)"
+batch = "設定與資料目錄"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m4a_config.feature::匯入違反 single 模組限制時回 409 (spec 9.2.3)"
+reason = "行為情境需設定匯入匯出(AM-13 範圍外)"
+batch = "設定與資料目錄"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m4a_config.feature::帳本匯出 CSV 依篩選條件且不含 payload (UI-6)"
+reason = "行為情境需設定匯入匯出(AM-13 範圍外)"
+batch = "設定與資料目錄"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m4a_config.feature::設定總覽不含 token 明文 (UI-7、首次設定精靈)"
+reason = "行為情境需設定匯入匯出(AM-13 範圍外)"
+batch = "設定與資料目錄"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m4a_config.feature::新群組名稱不可為 \".\" 或 \"..\" 或含控制字元 (CHG-20261102-01 已知限制)"
+reason = "行為情境需設定匯入匯出(AM-13 範圍外)"
+batch = "設定與資料目錄"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m2_routing.feature::slot 1 冷卻時由 slot 2 接手 (AC-3)"
+reason = "行為情境需路由(AM-13 範圍外)"
+batch = "路由與額度"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m2_routing.feature::slot 內依優先權重分攤 (AC-4)"
+reason = "行為情境需路由(AM-13 範圍外)"
+batch = "路由與額度"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m2_routing.feature::local/ 直呼不經路由 (AC-5)"
+reason = "行為情境需路由(AM-13 範圍外)"
+batch = "路由與額度"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m2_routing.feature::找不到 route"
+reason = "行為情境需路由(AM-13 範圍外)"
+batch = "路由與額度"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m2_routing.feature::全部失敗回 503 並列出每次嘗試"
+reason = "行為情境需路由(AM-13 範圍外)"
+batch = "路由與額度"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m2_routing.feature::限流後冷卻並在到期後自動恢復 (4.2.6、4.5.2)"
+reason = "行為情境需路由(AM-13 範圍外)"
+batch = "路由與額度"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m2_estimate.feature::dry-run 顯示的 P50、P90 與帳本一致 (AC-18)"
+reason = "行為情境需預估(AM-13 範圍外)"
+batch = "路由與額度"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m2_estimate.feature::帳本不足 5 筆時使用預設值 (5.4.3)"
+reason = "行為情境需預估(AM-13 範圍外)"
+batch = "路由與額度"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m2_estimate.feature::請求帶 max_tokens 時以它為預估 (5.4.3)"
+reason = "行為情境需預估(AM-13 範圍外)"
+batch = "路由與額度"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m2_quota.feature::預估超過剩餘時跳過並由下一位處理 (AC-16 api 版,4.2.5)"
+reason = "行為情境需額度(AM-13 範圍外)"
+batch = "路由與額度"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "behave"
+id = "tests/features/m2_quota.feature::上游回報額度用完後冷卻到重置點並自動恢復 (AC-17 api 版,4.2.6)"
+reason = "行為情境需額度(AM-13 範圍外)"
+batch = "路由與額度"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/blackbox/test_control_contract.py::test_cli_slots_acquire_release_limits"
+reason = "/__test__/cli-slots 未移植(AM-13 範圍外)"
+batch = "CLI adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/blackbox/test_control_contract.py::test_cli_subprocess_does_not_inherit_knobs"
+reason = "CLI adapter 未移植(AM-13 範圍外)"
+batch = "CLI adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/acceptance/test_m3a_operation.py::test_m3a_acceptance_operation"
+reason = "M3a 驗收需 CLI adapter 與 /v1(AM-13 範圍外)"
+batch = "CLI adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/acceptance/test_m3a_operation.py::test_seed_has_two_cli_members"
+reason = "M3a 驗收需 CLI adapter 與 /v1(AM-13 範圍外)"
+batch = "CLI adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/blackbox/test_control_contract.py::test_mcp_session_stream_open"
+reason = "/mcp/* 未移植(AM-13 範圍外)"
+batch = "MCP"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/blackbox/test_control_contract.py::test_no_token_knob_mcp_401"
+reason = "/mcp/* 未移植(AM-13 範圍外)"
+batch = "MCP"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/acceptance/test_m3b_operation.py::test_m3b_operation_auth_and_tools"
+reason = "M3b 驗收需 /mcp/*(AM-13 範圍外)"
+batch = "MCP"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/acceptance/test_m3b_operation.py::test_m3b_operation_list_changed"
+reason = "M3b 驗收需 /mcp/*(AM-13 範圍外)"
+batch = "MCP"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/acceptance/test_m3b_operation.py::test_m3b_operation_shutdown"
+reason = "M3b 驗收需 /mcp/*(AM-13 範圍外)"
+batch = "MCP"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/acceptance/test_m3b_operation.py::test_m3b_operation_stdio"
+reason = "M3b 驗收需 /mcp/*(AM-13 範圍外)"
+batch = "MCP"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/blackbox/test_process_contract.py::test_exit_3_on_adapter_conflict"
+reason = "以 Python 模組觸發 7.6.6 衝突;Rust 版的 adapter 外掛由 WASM 外掛 CHG 實作(F12)"
+batch = "adapter 外掛"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/acceptance/test_ac07_dry_run_p95.py::test_ac07_dry_run_p95_under_20ms"
+reason = "M2 驗收與 NFR 量測需 /v1 與 /api 管理端點(AM-13 範圍外)"
+batch = "內建協定 adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/acceptance/test_nfr1_dry_run_p95.py::test_nfr1_routing_decision_p95_under_20ms"
+reason = "M2 驗收與 NFR 量測需 /v1 與 /api 管理端點(AM-13 範圍外)"
+batch = "內建協定 adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/acceptance/test_nfr1_dry_run_p95.py::test_nfr1_task_route_with_cli_members_p95_under_20ms"
+reason = "M2 驗收與 NFR 量測需 /v1 與 /api 管理端點(AM-13 範圍外)"
+batch = "內建協定 adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/acceptance/test_nfr2_dashboard_p95.py::test_nfr2_dashboard_p95_under_200ms"
+reason = "M2 驗收與 NFR 量測需 /v1 與 /api 管理端點(AM-13 範圍外)"
+batch = "內建協定 adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/acceptance/test_nfr2_dashboard_p95.py::test_seed_generator_exact_volume"
+reason = "M2 驗收與 NFR 量測需 /v1 與 /api 管理端點(AM-13 範圍外)"
+batch = "內建協定 adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/acceptance/test_nfr3_bind.py::test_nfr3_default_bind_is_loopback_only"
+reason = "M2 驗收與 NFR 量測需 /v1 與 /api 管理端點(AM-13 範圍外)"
+batch = "內建協定 adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/acceptance/test_nfr4_prescan.py::test_nfr4_known_key_prescan"
+reason = "M2 驗收與 NFR 量測需 /v1 與 /api 管理端點(AM-13 範圍外)"
+batch = "內建協定 adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/acceptance/test_nfr5_payload_expiry.py::test_nfr5_payload_deleted_within_one_hour_of_expiry"
+reason = "M2 驗收與 NFR 量測需 /v1 與 /api 管理端點(AM-13 範圍外)"
+batch = "內建協定 adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/acceptance/test_nfr5_payload_expiry.py::test_nfr5_payload_expiry_and_ledger_has_no_content"
+reason = "M2 驗收與 NFR 量測需 /v1 與 /api 管理端點(AM-13 範圍外)"
+batch = "內建協定 adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/acceptance/test_operation.py::test_acceptance_operation"
+reason = "M2 驗收與 NFR 量測需 /v1 與 /api 管理端點(AM-13 範圍外)"
+batch = "內建協定 adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/blackbox/test_process_contract.py::test_log_level_lines_format[DEBUG]"
+reason = "SPILLWAY-LOG 日誌與 /v1 未移植(AM-13 明列)"
+batch = "內建協定 adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/blackbox/test_process_contract.py::test_log_level_lines_format[INFO]"
+reason = "SPILLWAY-LOG 日誌與 /v1 未移植(AM-13 明列)"
+batch = "內建協定 adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/parity/test_rust_compare.py::test_corpus_matches_second_implementation[db_rows]"
+reason = "語料情境需 /v1 與 /api 管理端點(AM-13 範圍外)"
+batch = "內建協定 adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/parity/test_rust_compare.py::test_corpus_matches_second_implementation[deployment_test]"
+reason = "語料情境需 /v1 與 /api 管理端點(AM-13 範圍外)"
+batch = "內建協定 adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/parity/test_rust_compare.py::test_corpus_matches_second_implementation[errors]"
+reason = "語料情境需 /v1 與 /api 管理端點(AM-13 範圍外)"
+batch = "內建協定 adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/parity/test_rust_compare.py::test_corpus_matches_second_implementation[fallback]"
+reason = "語料情境需 /v1 與 /api 管理端點(AM-13 範圍外)"
+batch = "內建協定 adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/parity/test_rust_compare.py::test_corpus_matches_second_implementation[headers]"
+reason = "語料情境需 /v1 與 /api 管理端點(AM-13 範圍外)"
+batch = "內建協定 adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/parity/test_rust_compare.py::test_corpus_matches_second_implementation[json_body]"
+reason = "語料情境需 /v1 與 /api 管理端點(AM-13 範圍外)"
+batch = "內建協定 adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/parity/test_rust_compare.py::test_corpus_matches_second_implementation[ledger_query]"
+reason = "語料情境需 /v1 與 /api 管理端點(AM-13 範圍外)"
+batch = "內建協定 adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/parity/test_rust_compare.py::test_corpus_matches_second_implementation[secret_in_prompt]"
+reason = "語料情境需 /v1 與 /api 管理端點(AM-13 範圍外)"
+batch = "內建協定 adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/parity/test_rust_compare.py::test_corpus_matches_second_implementation[seeded_params]"
+reason = "語料情境需 /v1 與 /api 管理端點(AM-13 範圍外)"
+batch = "內建協定 adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/parity/test_rust_compare.py::test_corpus_matches_second_implementation[status]"
+reason = "語料情境需 /v1 與 /api 管理端點(AM-13 範圍外)"
+batch = "內建協定 adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/parity/test_rust_compare.py::test_corpus_matches_second_implementation[token_rotate]"
+reason = "語料情境需 /v1 與 /api 管理端點(AM-13 範圍外)"
+batch = "內建協定 adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/parity/test_rust_compare.py::test_corpus_matches_second_implementation[truncated_payload]"
+reason = "語料情境需 /v1 與 /api 管理端點(AM-13 範圍外)"
+batch = "內建協定 adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/parity/test_rust_compare.py::test_corpus_matches_second_implementation[upstream_chat]"
+reason = "語料情境需 /v1 與 /api 管理端點(AM-13 範圍外)"
+batch = "內建協定 adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/parity/test_rust_compare.py::test_corpus_matches_second_implementation[upstream_failures]"
+reason = "語料情境需 /v1 與 /api 管理端點(AM-13 範圍外)"
+batch = "內建協定 adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/blackbox/test_process_contract.py::test_graceful_shutdown_waits_for_in_flight_request"
+reason = "需 /v1 經假上游的進行中請求(AM-13 明列)"
+batch = "內建協定 adapter"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/acceptance/test_m4a_operation.py::test_m4a_operation_config"
+reason = "M4a 驗收需設定匯入匯出與 /api 管理端點(AM-13 範圍外)"
+batch = "設定與資料目錄"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/acceptance/test_m4a_operation.py::test_m4a_operation_mcp_stdio_max_sessions"
+reason = "M4a 驗收需設定匯入匯出與 /api 管理端點(AM-13 範圍外)"
+batch = "設定與資料目錄"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/blackbox/test_control_contract.py::test_retention_run_and_get"
+reason = "保存排程與 /__test__/retention 未移植(AM-13 範圍外)"
+batch = "設定與資料目錄"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/blackbox/test_control_contract.py::test_stepped_loop_does_not_run_without_tick"
+reason = "保存排程與 /__test__/retention/tick 未移植(AM-13 範圍外)"
+batch = "設定與資料目錄"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/blackbox/test_control_contract.py::test_stepped_tick_goes_through_due_check"
+reason = "保存排程與 /__test__/retention/tick 未移植(AM-13 範圍外)"
+batch = "設定與資料目錄"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/blackbox/test_control_contract.py::test_stepped_tick_with_system_clock"
+reason = "保存排程與 /__test__/retention/tick 未移植(AM-13 範圍外)"
+batch = "設定與資料目錄"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/blackbox/test_control_contract.py::test_ledger_422[row0]"
+reason = "帳本與 /__test__/ledger 未移植(AM-13 範圍外)"
+batch = "設定與資料目錄"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/blackbox/test_control_contract.py::test_ledger_422[row1]"
+reason = "帳本與 /__test__/ledger 未移植(AM-13 範圍外)"
+batch = "設定與資料目錄"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/blackbox/test_control_contract.py::test_ledger_422[row2]"
+reason = "帳本與 /__test__/ledger 未移植(AM-13 範圍外)"
+batch = "設定與資料目錄"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/blackbox/test_control_contract.py::test_ledger_422[row3]"
+reason = "帳本與 /__test__/ledger 未移植(AM-13 範圍外)"
+batch = "設定與資料目錄"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/blackbox/test_control_contract.py::test_ledger_422[row4]"
+reason = "帳本與 /__test__/ledger 未移植(AM-13 範圍外)"
+batch = "設定與資料目錄"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/blackbox/test_control_contract.py::test_ledger_422[row5]"
+reason = "帳本與 /__test__/ledger 未移植(AM-13 範圍外)"
+batch = "設定與資料目錄"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/blackbox/test_control_contract.py::test_ledger_insert_and_upsert_replaces_whole_row"
+reason = "帳本與 /__test__/ledger 未移植(AM-13 範圍外)"
+batch = "設定與資料目錄"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/blackbox/test_control_contract.py::test_payload_upsert_atomic_batch_and_missing_ledger_422"
+reason = "帳本與 /__test__/ledger 未移植(AM-13 範圍外)"
+batch = "設定與資料目錄"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/blackbox/test_control_contract.py::test_raw_params_only_updates_params_and_never_echoes"
+reason = "成員管理與 /__test__/raw 未移植(AM-13 範圍外)"
+batch = "設定與資料目錄"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/blackbox/test_control_contract.py::test_get_endpoints_do_not_change_database"
+reason = "需 /api 管理端點或其他控制端點(AM-13 範圍外)"
+batch = "設定與資料目錄"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/blackbox/test_control_contract.py::test_health_cache_lists_live_entries_only"
+reason = "健康快取未移植(AM-13 範圍外)"
+batch = "路由與額度"
+since = "CHG-20261201-02"
+
+[[gap]]
+kind = "pytest"
+id = "tests/blackbox/test_control_contract.py::test_cooldown_overwrites_even_to_earlier_time"
+reason = "冷卻與 /__test__/cooldowns 未移植(AM-13 範圍外)"
+batch = "路由與額度"
+since = "CHG-20261201-02"

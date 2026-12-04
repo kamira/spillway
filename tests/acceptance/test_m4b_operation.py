@@ -46,6 +46,7 @@ import yaml
 from playwright.sync_api import Browser, Error, Page, Playwright, Response, expect, sync_playwright
 
 from tests.acceptance import procs
+from tests.acceptance.results import artifacts_dir
 from tests.blackbox.control import Control
 from tests.blackbox.harness import Serve, child_env, run_cli
 from tests.blackbox.mask import redact_tokens
@@ -62,7 +63,7 @@ from tests.fakes.cli_upstream import assert_only_fakes, install
 pytestmark = pytest.mark.skipif(not procs.HAS_LSOF, reason="需要 lsof(macOS 驗收平台)")
 
 REPO_ROOT = procs.REPO_ROOT
-ARTIFACTS = REPO_ROOT / "artifacts" / "m4b"
+ARTIFACTS = artifacts_dir("m4b")   # rust 時為 artifacts/m4b/rust(CHG-20261201-02 T10 ⑤)
 SCREENS = ARTIFACTS / "screens"
 RESULTS = ARTIFACTS / "operation-results.json"
 AC8 = ARTIFACTS / "ac8-timing.json"
