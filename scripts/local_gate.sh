@@ -8,6 +8,11 @@
 #
 # 第二實作(DIR-5 規則 5 (c)):未設 SPILLWAY_PARITY_CMD_B、或其執行檔不存在、不可執行,判失敗(結束碼 1),不得略過。
 # 第一側(Python)各段看不到 SPILLWAY_PARITY_CMD_B 與 SPILLWAY_CMD;需要第二實作的段落(skeleton、cross-open、Rust 側)明確帶入。
+#
+# 環境限制(CHG-20261202-01):在 WSL 上,tests/parity/env_limits.toml 列出的 3 個 P95 測試照常執行;其 failed 由 gate_report
+# 列為 env_limited,不使 Python 段失敗,報告照列 P95。效能測試會受同機負載影響(重負載下 P95 曾到 50–60 ms):
+# 跑閘時不要同時跑其他重負載(建置、其他專案的容器或測試)。
+
 set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd) || exit 2
