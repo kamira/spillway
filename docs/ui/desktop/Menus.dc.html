@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>功能表內容</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#005fb8}a:hover{color:#003e78}
+.hov:hover{background:#e8e8e8 !important}
+.mi{display:grid;grid-template-columns:20px minmax(0,1fr) auto 14px;align-items:center;gap:6px;width:100%;box-sizing:border-box;min-height:30px;padding:0 8px;border:0;border-radius:4px;background:transparent;font:inherit;color:#1b1b1b;text-align:left}
+.panel{width:236px;box-sizing:border-box;padding:4px;border:1px solid #e1e1e1;border-radius:4px;background:#ffffff;box-shadow:0 4px 12px rgba(0,0,0,.14);display:flex;flex-direction:column}
+.sep{height:1px;margin:4px 6px;background:#e1e1e1}
+.key{color:#5c5c5c;font-size:12px;white-space:nowrap}
+</style>
+</helmet>
+<div style="width: 1600px; height: 640px; box-sizing: border-box; padding: 0; display: flex; flex-direction: column; font-family: 'Segoe UI', 'Microsoft JhengHei UI', 'Microsoft JhengHei', sans-serif; font-size: 13px; color: #1b1b1b; background: #ffffff; border: 1px solid #d1d1d1">
+
+<!-- 功能表列(全部展開示意) -->
+<div style="display: flex; gap: 2px; padding: 2px 6px; background: #f7f7f7; border-bottom: 1px solid #e1e1e1">
+<sc-for list="{{menus}}" as="m" hint-placeholder-count="6">
+<span style="width: 240px; box-sizing: border-box"><span style="display: inline-block; padding: 4px 9px; border-radius: 4px; background: #e5e5e5">{{m.title}}</span></span>
+</sc-for>
+</div>
+
+<div style="flex: 1 1 auto; display: flex; gap: 4px; padding: 2px 6px 16px; background: #fafafa; align-items: flex-start">
+<sc-for list="{{menus}}" as="m" hint-placeholder-count="6">
+<div style="width: 240px; display: flex; flex-direction: column; gap: 10px">
+<div role="menu" aria-label="{{m.plain}}" class="panel">
+<sc-for list="{{m.items}}" as="it" hint-placeholder-count="8">
+<sc-if value="{{it.isSep}}" hint-placeholder-val="{{ false }}">
+<div role="separator" class="sep"></div>
+</sc-if>
+<sc-if value="{{it.isHeader}}" hint-placeholder-val="{{ false }}">
+<div style="padding: 6px 8px 4px 34px; color: {{it.color}}; font-size: 12px">{{it.label}}</div>
+</sc-if>
+<sc-if value="{{it.isItem}}" hint-placeholder-val="{{ true }}">
+<button type="button" role="{{it.role}}" aria-checked="{{it.ariaChecked}}" aria-disabled="{{it.ariaDisabled}}" class="mi hov" style="color: {{it.color}}; background: {{it.bg}}">
+<span aria-hidden="true" style="text-align: center">{{it.mark}}</span>
+<span>{{it.label}}</span>
+<span class="key">{{it.key}}</span>
+<span aria-hidden="true" style="color: #5c5c5c">{{it.arrow}}</span>
+</button>
+</sc-if>
+</sc-for>
+</div>
+<sc-if value="{{m.hasSub}}" hint-placeholder-val="{{ false }}">
+<div role="menu" aria-label="{{m.subTitle}}" class="panel" style="margin-left: 28px">
+<div style="padding: 4px 8px 2px; color: #5c5c5c; font-size: 12px">{{m.subTitle}} ▸</div>
+<sc-for list="{{m.sub}}" as="it" hint-placeholder-count="5">
+<sc-if value="{{it.isSep}}" hint-placeholder-val="{{ false }}">
+<div role="separator" class="sep"></div>
+</sc-if>
+<sc-if value="{{it.isItem}}" hint-placeholder-val="{{ true }}">
+<button type="button" role="{{it.role}}" aria-checked="{{it.ariaChecked}}" class="mi hov" style="color: {{it.color}}; background: {{it.bg}}">
+<span aria-hidden="true" style="text-align: center">{{it.mark}}</span>
+<span>{{it.label}}</span>
+<span class="key">{{it.key}}</span>
+<span></span>
+</button>
+</sc-if>
+</sc-for>
+</div>
+</sc-if>
+</div>
+</sc-for>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1600,"height":640}}'>
+class Component extends DCLogic {
+  renderVals() {
+    // 項目語法:'-' 分隔線;'#文字' 標題列(停用);其他為 [文字, 快捷鍵, 旗標],旗標:c=勾選中、u=可勾選未勾、d=停用、s=有子選單、h=醒目(目前狀態)
+    const item = (x) => {
+      if (x === '-') return { isSep: true, isHeader: false, isItem: false };
+      if (typeof x === 'string' && x.startsWith('#')) return { isSep: false, isHeader: true, isItem: false, label: x.slice(1), color: '#5c5c5c' };
+      const [label, key = '', flags = ''] = x;
+      const checkable = flags.includes('c') || flags.includes('u');
+      return {
+        isSep: false, isHeader: false, isItem: true, label, key,
+        role: checkable ? 'menuitemcheckbox' : 'menuitem',
+        ariaChecked: checkable ? (flags.includes('c') ? 'true' : 'false') : 'false',
+        ariaDisabled: flags.includes('d') ? 'true' : 'false',
+        mark: flags.includes('c') ? '✓' : '',
+        arrow: flags.includes('s') ? '▸' : '',
+        color: flags.includes('d') ? '#9a9a9a' : '#1b1b1b',
+        bg: flags.includes('h') ? '#e8e8e8' : 'transparent'
+      };
+    };
+    const menu = (title, plain, items, subTitle, sub) => ({
+      title, plain, items: items.map(item),
+      hasSub: !!sub, subTitle: subTitle || '', sub: (sub || []).map(item)
+    });
+    return {
+      menus: [
+        menu('檔案(F)', '檔案', [
+          ['匯入設定…', 'Ctrl+O'], ['匯出設定…', 'Ctrl+S'], ['匯出帳本 CSV…', 'Ctrl+E'], '-',
+          ['開啟資料目錄'], ['開啟日誌資料夾'], '-',
+          ['關閉視窗(縮到系統匣)', 'Ctrl+W'], ['結束(X)', 'Ctrl+Q']
+        ]),
+        menu('編輯(E)', '編輯', [
+          ['復原', 'Ctrl+Z'], ['重做', 'Ctrl+Y', 'd'], '-',
+          ['剪下', 'Ctrl+X', 'd'], ['複製', 'Ctrl+C'], ['貼上', 'Ctrl+V', 'd'], ['全選', 'Ctrl+A'], '-',
+          ['尋找…', 'Ctrl+F'], ['篩選…', 'Ctrl+L']
+        ]),
+        menu('檢視(V)', '檢視', [
+          ['前往', '', 'sh'], '-',
+          ['摺疊側欄', 'Ctrl+B', 'u'], ['工具列', '', 'c'], ['狀態列', '', 'c'], '-',
+          ['縮放', '', 's'], ['重新整理', 'F5']
+        ], '前往', [
+          ['總覽', 'Ctrl+1', 'c'], ['成員', 'Ctrl+2'], ['Route 與群組', 'Ctrl+3'], ['MCP 設定', 'Ctrl+4'],
+          ['帳本', 'Ctrl+5'], ['日誌', 'Ctrl+6'], '-', ['設定', 'Ctrl+,']
+        ]),
+        menu('閘道(G)', '閘道', [
+          '#● 執行中 · 127.0.0.1:8787',
+          ['暫停閘道', 'Ctrl+Shift+P'], ['重新啟動閘道'], '-',
+          ['清除所有冷卻'], ['試算(dry-run)…', 'Ctrl+T'], '-',
+          ['存取 token', '', 'sh'], ['複製 MCP 連線資訊']
+        ], '存取 token', [
+          ['複製環境變數名稱'], ['重新產生…']
+        ]),
+        menu('工具(T)', '工具', [
+          ['首次設定精靈…'], ['測試呼叫…'], '-',
+          ['寫入 MCP 設定到專案…'], ['MCP 介面參考', 'Shift+F1'], '-',
+          ['登入時自動啟動', '', 'u'], ['低額度通知', '', 'c'], '-',
+          ['選項…', 'Ctrl+,']
+        ]),
+        menu('說明(H)', '說明', [
+          ['使用說明', 'F1'], ['鍵盤快捷鍵', 'Ctrl+/'], ['MCP 介面參考', 'Shift+F1'], '-',
+          ['開啟日誌資料夾'], ['匯出診斷資訊…'], '-',
+          ['關於 Spillway']
+        ])
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>

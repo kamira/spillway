@@ -6,7 +6,8 @@
 //! 關閉主視窗縮到系統匣(`close_to_tray`,預設開);功能表「檔案 › 結束」或系統匣「結束」做與 spec 14.1 相同的正常關閉。
 //!
 //! 參數:`--autostart`(登入啟動:只放系統匣,不顯示主視窗)、`--port <n>`(覆寫 `desktop.json` 的埠號)、
-//! `--headless-test`(L3 測試:不建立視窗,閘道就緒時在 stdout 印 `ready <位址>`,stdin 關閉後正常關閉並結束)。
+//! `--headless-test`(L3 測試:不建立視窗,閘道就緒時在 stdout 印 `ready <位址>`,stdin 關閉後正常關閉並結束)、
+//! `--test-exit-on-stdin-eof`(L4 測試專用結束通道:照常顯示視窗,stdin 關閉時走與「結束」相同的正常關閉)。
 //! 本筆不簽發存取 token(由 D-6 / 首次設定精靈,GUI CHG;或 `spillway-rs init`)。
 
 use std::cell::RefCell;
@@ -32,6 +33,7 @@ const EXIT_STARTUP: i32 = 3;
 struct Args {
     autostart: bool,
     headless_test: bool,
+    test_exit_on_stdin_eof: bool,
     port: Option<u16>,
 }
 
@@ -42,6 +44,7 @@ fn parse_args() -> Result<Args, String> {
         match arg.as_str() {
             "--autostart" => a.autostart = true,
             "--headless-test" => a.headless_test = true,
+            "--test-exit-on-stdin-eof" => a.test_exit_on_stdin_eof = true,
             "--port" => {
                 let v = it.next().ok_or("--port 需要埠號")?;
                 a.port = Some(v.parse::<u16>().ok().filter(|p| *p > 0).ok_or("--port 必須是 1–65535")?);
@@ -103,7 +106,7 @@ fn real_main() -> i32 {
     if h {
         return headless(cfg);
     }
-    match gui(cfg, &dir, prefs, args.autostart) {
+    match gui(cfg, &dir, prefs, args.autostart, args.test_exit_on_stdin_eof) {
         Ok(()) => 0,
         Err(e) => {
             report(false, &format!("無法建立視窗:{e}"));
@@ -138,7 +141,13 @@ fn headless(cfg: GatewayConfig) -> i32 {
     0
 }
 
-fn gui(cfg: GatewayConfig, dir: &std::path::Path, prefs: SettingsFile, autostart: bool) -> Result<(), slint::PlatformError> {
+fn gui(
+    cfg: GatewayConfig,
+    dir: &std::path::Path,
+    prefs: SettingsFile,
+    autostart: bool,
+    exit_on_stdin_eof: bool,
+) -> Result<(), slint::PlatformError> {
     let close_to_tray = prefs.values.close_to_tray;
     let ui = MainWindow::new()?;
     wire(&ui, dir, Rc::new(RefCell::new(prefs)));
@@ -187,6 +196,24 @@ fn gui(cfg: GatewayConfig, dir: &std::path::Path, prefs: SettingsFile, autostart
         if let Some(ui) = w.upgrade() {
             let _ = ui.show();
         }
+    });
+    // L4 測試專用結束通道:背景執行緒讀到 stdin 結束就設旗標,主執行緒的計時器看到旗標後走正常的「結束」
+    let _exit_timer = exit_on_stdin_eof.then(|| {
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let f = flag.clone();
+        std::thread::spawn(move || {
+            let mut sink = Vec::new();
+            let _ = std::io::stdin().read_to_end(&mut sink);
+            f.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        let timer = slint::Timer::default();
+        let q = quit.clone();
+        timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(200), move || {
+            if flag.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                q();
+            }
+        });
+        timer
     });
     let q = quit;
     ui.window().on_close_requested(move || {

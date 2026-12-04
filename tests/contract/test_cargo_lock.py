@@ -1,6 +1,6 @@
 """Rust 相依稽核契約(CHG-20261201-02 T2、T7;CHG-20261108-01 AM-16)。
 
-只讀檔,不連網、不需要 cargo:`rust/` 底下每個 `Cargo.lock`(主 workspace 與 `rust/poc/*`)都要有同層的
+只讀檔,不連網、不需要 cargo:`rust/` 底下每個 `Cargo.lock`(主 workspace;PoC 期間另有 `rust/poc/*`,T15 已刪除)都要有同層的
 `supply-chain/lock-audit.toml`(由 `scripts/gen_lock_audit.py` 產生),且
 - lock 內每個 registry 套件在稽核檔恰有一列,checksum 相同;稽核檔沒有多出的列;
 - 每個套件的 `source` 是 crates.io 且有 checksum;

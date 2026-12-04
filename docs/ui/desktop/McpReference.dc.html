@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>MCP 介面參考</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#005fb8}a:hover{color:#003e78}
+.hov:hover{background:#e8e8e8 !important}
+.ctl{font:inherit;height:30px;box-sizing:border-box;padding:0 8px;border:1px solid #d1d1d1;border-radius:4px;background:#ffffff;color:#1b1b1b}
+details>summary{list-style:none;cursor:default}
+details>summary::-webkit-details-marker{display:none}
+.code{margin:0;padding:10px 12px;overflow:auto;border:1px solid #e1e1e1;border-radius:4px;background:#fafafa;font-family:'Cascadia Mono',Consolas,monospace;font-size:12px;line-height:1.55;white-space:pre}
+</style>
+</helmet>
+<div style="width: 900px; height: 640px; box-sizing: border-box; display: flex; flex-direction: column; font-family: 'Segoe UI', 'Microsoft JhengHei UI', 'Microsoft JhengHei', sans-serif; font-size: 13px; color: #1b1b1b; background: #ffffff; border: 1px solid #d1d1d1">
+
+<div style="height: 32px; flex: 0 0 32px; display: flex; align-items: center; gap: 8px; padding-left: 12px; background: #f3f3f3">
+<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.3" fill="none" stroke="#005fb8" stroke-width="1.4"></circle><path d="M6.3 6.3a1.8 1.8 0 1 1 2.5 1.6c-.5.3-.8.6-.8 1.1M8 11v.2" fill="none" stroke="#005fb8" stroke-width="1.4" stroke-linecap="round"></path></svg>
+<span style="flex: 1 1 auto">MCP 介面參考 — Spillway</span>
+<span style="display: flex">
+<button type="button" class="hov" aria-label="最小化" style="width: 46px; height: 32px; border: 0; background: transparent; font: inherit">—</button>
+<button type="button" class="hov" aria-label="最大化" style="width: 46px; height: 32px; border: 0; background: transparent; font: inherit">☐</button>
+<button type="button" class="hov" aria-label="關閉" style="width: 46px; height: 32px; border: 0; background: transparent; font: inherit">✕</button>
+</span>
+</div>
+
+<div style="display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: #f7f7f7; border-top: 1px solid #e1e1e1; border-bottom: 1px solid #e1e1e1">
+<label for="g">群組</label>
+<select id="g" class="ctl"><option>all</option><option>coding</option></select>
+<span style="flex: 1 1 auto"></span>
+<span style="color: #5c5c5c">內容由執行中的閘道產生,只列 MCP 介面</span>
+</div>
+
+<div style="flex: 1 1 auto; min-height: 0; display: flex">
+<!-- XP 說明視窗的樹狀索引 -->
+<nav aria-label="索引" style="flex: 0 0 230px; box-sizing: border-box; padding: 8px; overflow: auto; border-right: 1px solid #e1e1e1; background: #ffffff">
+<details open>
+<summary class="hov" style="display: flex; align-items: center; gap: 6px; padding: 5px 6px; border-radius: 4px">▾ 連線</summary>
+<div style="display: flex; flex-direction: column; padding-left: 18px">
+<a href="#" class="hov" style="padding: 4px 6px; border-radius: 4px; color: #1b1b1b; text-decoration: none">端點 URL 與傳輸</a>
+<a href="#" class="hov" style="padding: 4px 6px; border-radius: 4px; color: #1b1b1b; text-decoration: none">驗證(Bearer token)</a>
+<a href="#" class="hov" style="padding: 4px 6px; border-radius: 4px; color: #1b1b1b; text-decoration: none">stdio 橋接</a>
+</div>
+</details>
+<details open>
+<summary class="hov" style="display: flex; align-items: center; gap: 6px; padding: 5px 6px; border-radius: 4px">▾ 工具</summary>
+<div style="display: flex; flex-direction: column; padding-left: 18px">
+<a href="#" aria-current="true" style="padding: 4px 6px; border-radius: 4px; color: #1b1b1b; text-decoration: none; background: #cce4f7">ask</a>
+<a href="#" class="hov" style="padding: 4px 6px; border-radius: 4px; color: #1b1b1b; text-decoration: none">list_routes</a>
+<a href="#" class="hov" style="padding: 4px 6px; border-radius: 4px; color: #1b1b1b; text-decoration: none">quota_status</a>
+</div>
+</details>
+<details>
+<summary class="hov" style="display: flex; align-items: center; gap: 6px; padding: 5px 6px; border-radius: 4px">▸ 通知</summary>
+</details>
+<details>
+<summary class="hov" style="display: flex; align-items: center; gap: 6px; padding: 5px 6px; border-radius: 4px">▸ 錯誤碼</summary>
+</details>
+</nav>
+
+<article style="flex: 1 1 auto; min-width: 0; box-sizing: border-box; padding: 16px 20px; overflow: auto; display: flex; flex-direction: column; gap: 12px">
+<div style="color: #5c5c5c">工具 › ask</div>
+<h1 style="margin: 0; font-size: 20px; font-weight: 600; font-family: 'Cascadia Mono', Consolas, monospace">ask</h1>
+<p style="margin: 0">把一段 prompt 交給群組內的 route,由 Spillway 依 slot 順序與額度選擇成員回答。</p>
+<section style="position: relative; padding: 16px 12px 12px; border: 1px solid #e1e1e1; border-radius: 4px">
+<h2 style="position: absolute; top: -9px; left: 10px; margin: 0; padding: 0 6px; font-size: 12px; font-weight: 400; color: #5c5c5c; background: #ffffff">inputSchema</h2>
+<pre class="code">{
+  "type": "object",
+  "properties": {
+    "route":  { "type": "string" },
+    "prompt": { "type": "string" },
+    "effort": { "enum": ["minimal", "low", "medium", "high", "max"] }
+  },
+  "required": ["route", "prompt"]
+}</pre>
+</section>
+<section style="position: relative; padding: 16px 12px 12px; border: 1px solid #e1e1e1; border-radius: 4px">
+<h2 style="position: absolute; top: -9px; left: 10px; margin: 0; padding: 0 6px; font-size: 12px; font-weight: 400; color: #5c5c5c; background: #ffffff">可能的錯誤碼</h2>
+<p style="margin: 0"><code>no_candidate</code>、<code>recursion_blocked</code>、<code>route_not_found</code>(詳見「錯誤碼」)</p>
+</section>
+</article>
+</div>
+
+<div style="display: flex; justify-content: flex-end; gap: 8px; padding: 10px 12px; border-top: 1px solid #e1e1e1; background: #f7f7f7">
+<button type="button" style="font: inherit; height: 30px; min-width: 88px; padding: 0 12px; border: 1px solid #d1d1d1; border-radius: 4px; background: #ffffff">複製</button>
+<button type="button" style="font: inherit; height: 30px; min-width: 88px; padding: 0 12px; border: 1px solid #005fb8; border-radius: 4px; background: #005fb8; color: #ffffff">關閉</button>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":900,"height":640}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

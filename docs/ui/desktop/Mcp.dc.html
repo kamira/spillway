@@ -10,50 +10,117 @@
 <helmet>
 <style>
 body{margin:0}
-a{color:#2450D8}a:hover{color:#1A3BA6}
+a{color:#005fb8}a:hover{color:#003e78}
+.hov:hover{background:#e8e8e8 !important}
+.tipwrap{position:relative}
+.tip{display:none;position:absolute;left:50%;top:calc(100% + 6px);transform:translateX(-50%);padding:5px 9px;border:1px solid #e1e1e1;border-radius:4px;background:#ffffff;box-shadow:0 4px 12px rgba(0,0,0,.14);white-space:nowrap;font-weight:400;color:#1b1b1b;z-index:20}
+.tipwrap:hover .tip,.tipwrap:focus-visible .tip{display:block}
+.sidewrap{position:relative;flex:0 0 220px;background:#f7f7f7;border-right:1px solid #e1e1e1}
+.sidewrap.collapsed{flex-basis:50px}
+.sidepanel{position:absolute;top:0;bottom:0;left:0;width:100%;box-sizing:border-box;padding:6px;display:flex;flex-direction:column;align-items:flex-start;gap:2px;background:#f7f7f7;z-index:30}
+.sidewrap:not(.collapsed) .navitem{align-self:stretch}
+.navitem{position:relative;white-space:nowrap;box-sizing:border-box}
+.collapsed .navitem{width:max-content;max-width:38px;overflow:hidden;transition:max-width .18s ease,box-shadow .18s ease,padding-right .18s ease}
+.collapsed .navitem:hover,.collapsed .navitem:focus-visible{max-width:240px;padding-right:16px;background:#e8e8e8;box-shadow:0 2px 10px rgba(0,0,0,.16);z-index:40;transition-delay:.12s}
+.navlabel{transition:opacity .15s ease}
+.collapsed .navitem:not(:hover):not(:focus-visible) .navlabel{opacity:0}
+@media (prefers-reduced-motion: reduce){.navitem,.navlabel{transition:none}}
+.ctl{font:inherit;height:30px;box-sizing:border-box;padding:0 8px;border:1px solid #d1d1d1;border-radius:4px;background:#ffffff;color:#1b1b1b}
+.tab{font:inherit;height:34px;padding:0 14px;border:1px solid transparent;border-bottom:0;border-radius:4px 4px 0 0;background:transparent}
 </style>
 </helmet>
-<div style="width: 1280px; height: 800px; display: flex; flex-direction: column; background: #F5F6F8; border: 1px solid #B8BEC9; box-sizing: border-box; overflow: hidden; font-family: 'Segoe UI Variable', 'Segoe UI', 'Noto Sans TC', 'Microsoft JhengHei', system-ui, sans-serif; font-size: 13px; color: #15171C; line-height: 1.45">
-  <div style="height: 36px; display: flex; align-items: center; justify-content: space-between; background: #FFFFFF; border-bottom: 1px solid #E2E5EA; padding-left: 12px; flex-shrink: 0">
-    <div style="font-size: 12px; color: #3F4550">Spillway 溢流閘 — MCP 設定</div>
-    <div style="display: flex">
-      <button aria-label="最小化" style="width: 46px; height: 36px; border: 0; background: transparent"><svg width="10" height="10" viewBox="0 0 10 10" stroke="#3F4550" aria-hidden="true"><path d="M0 5h10"/></svg></button>
-      <button aria-label="最大化" style="width: 46px; height: 36px; border: 0; background: transparent"><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="#3F4550" aria-hidden="true"><rect x="0.5" y="0.5" width="9" height="9"/></svg></button>
-      <button aria-label="關閉（縮到系統匣）" style="width: 46px; height: 36px; border: 0; background: transparent"><svg width="10" height="10" viewBox="0 0 10 10" stroke="#3F4550" aria-hidden="true"><path d="M0 0l10 10M10 0L0 10"/></svg></button>
-    </div>
-  </div>
-  <div style="flex: 1; display: flex; min-height: 0">
-    <nav aria-label="主選單" style="width: 200px; background: #15171C; padding: 14px 10px; display: flex; flex-direction: column; gap: 2px; box-sizing: border-box; flex-shrink: 0">
-      <a href="Main.dc.html" style="display: flex; align-items: center; min-height: 38px; padding: 0 12px; border-radius: 6px; text-decoration: none; color: #C9CDD6">總覽</a>
-      <a href="Members.dc.html" style="display: flex; align-items: center; min-height: 38px; padding: 0 12px; border-radius: 6px; text-decoration: none; color: #C9CDD6">成員</a>
-      <a href="Routes.dc.html" style="display: flex; align-items: center; min-height: 38px; padding: 0 12px; border-radius: 6px; text-decoration: none; color: #C9CDD6">Route 與群組</a>
-      <a href="Mcp.dc.html" style="display: flex; align-items: center; min-height: 38px; padding: 0 12px; border-radius: 6px; text-decoration: none; background: #2450D8; color: #FFFFFF">MCP 設定</a>
-      <a href="Ledger.dc.html" style="display: flex; align-items: center; min-height: 38px; padding: 0 12px; border-radius: 6px; text-decoration: none; color: #C9CDD6">帳本</a>
-      <a href="Logs.dc.html" style="display: flex; align-items: center; min-height: 38px; padding: 0 12px; border-radius: 6px; text-decoration: none; color: #C9CDD6">日誌</a>
-      <a href="Settings.dc.html" style="display: flex; align-items: center; min-height: 38px; padding: 0 12px; border-radius: 6px; text-decoration: none; color: #C9CDD6">設定</a>
-    </nav>
-    <main style="flex: 1; min-width: 0; padding: 20px 24px; display: flex; flex-direction: column; gap: 14px; overflow: hidden">
-      <div>
-        <h1 style="margin: 0; font-size: 20px; font-weight: 600">MCP 設定</h1>
-        <p style="margin: 2px 0 0; color: #5B616E">選群組與工具，產生設定並直接寫入工具的設定檔（寫入前顯示差異）</p>
-      </div>
-      <div style="display: flex; gap: 16px; align-items: flex-end">
-        <label style="display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #5B616E">群組<select style="min-height: 32px; min-width: 180px; border: 1px solid #CDD2DA; border-radius: 6px; font: inherit; font-size: 13px; color: #15171C; padding: 0 8px"><option>coding</option></select></label>
-        <div role="tablist" aria-label="工具" style="display: flex; border: 1px solid #CDD2DA; border-radius: 6px; overflow: hidden; background: #FFFFFF">
-          <button role="tab" aria-selected="true" style="border: 0; padding: 7px 14px; background: #2450D8; color: #FFFFFF; font: inherit; font-weight: 600">Claude Code</button>
-          <button role="tab" aria-selected="false" style="border: 0; border-left: 1px solid #CDD2DA; padding: 7px 14px; background: #FFFFFF; font: inherit">Codex</button>
-          <button role="tab" aria-selected="false" style="border: 0; border-left: 1px solid #CDD2DA; padding: 7px 14px; background: #FFFFFF; font: inherit">Cursor</button>
-          <button role="tab" aria-selected="false" style="border: 0; border-left: 1px solid #CDD2DA; padding: 7px 14px; background: #FFFFFF; font: inherit">Gemini CLI</button>
-          <button role="tab" aria-selected="false" style="border: 0; border-left: 1px solid #CDD2DA; padding: 7px 14px; background: #FFFFFF; font: inherit">stdio</button>
-        </div>
-      </div>
-      <div style="display: flex; gap: 14px; flex: 1; min-height: 0">
-        <section style="flex: 1; min-width: 0; background: #FFFFFF; border: 1px solid #E2E5EA; border-radius: 8px; display: flex; flex-direction: column">
-          <div style="padding: 10px 14px; border-bottom: 1px solid #E2E5EA; display: flex; justify-content: space-between; align-items: center">
-            <div><span style="font-weight: 600">專案 .mcp.json</span> <span style="font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: #E5F3EC; color: #1A6B43">建議</span></div>
-            <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: #5B616E">放置方式<select style="min-height: 28px; border: 1px solid #CDD2DA; border-radius: 6px; font: inherit"><option>專案 .mcp.json</option><option>claude mcp add 指令</option></select></label>
-          </div>
-          <div style="flex: 1; background: #15171C; color: #D7DBE3; margin: 12px; border-radius: 6px; padding: 14px; font-family: Consolas, ui-monospace, monospace; font-size: 12px; white-space: pre; line-height: 1.6">{
+<div style="width: 100%; max-width: 1440px; min-height: 800px; margin: 0 auto; box-sizing: border-box; display: flex; flex-direction: column; font-family: 'Segoe UI', 'Microsoft JhengHei UI', 'Microsoft JhengHei', sans-serif; font-size: 13px; color: #1b1b1b; background: #ffffff; border: 1px solid #d1d1d1">
+
+<div style="height: 32px; display: flex; align-items: center; gap: 8px; padding-left: 12px; background: #f3f3f3">
+<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="1.5" width="13" height="13" rx="3" fill="none" stroke="#005fb8" stroke-width="1.5"></rect><path d="M4 10c2-3 4-3 8-5" fill="none" stroke="#005fb8" stroke-width="1.5"></path></svg>
+<span style="flex: 1 1 auto">Spillway 溢流閘 — MCP 設定</span>
+<span style="display: flex">
+<button type="button" class="hov" aria-label="最小化" style="width: 46px; height: 32px; border: 0; background: transparent; font: inherit">—</button>
+<button type="button" class="hov" aria-label="最大化" style="width: 46px; height: 32px; border: 0; background: transparent; font: inherit">☐</button>
+<button type="button" class="hov" aria-label="關閉" style="width: 46px; height: 32px; border: 0; background: transparent; font: inherit">✕</button>
+</span>
+</div>
+
+<nav aria-label="功能表" style="display: flex; flex-wrap: wrap; gap: 2px; padding: 2px 6px; background: #f7f7f7; border-top: 1px solid #e1e1e1">
+<button type="button" class="hov" style="border: 0; border-radius: 4px; background: transparent; font: inherit; padding: 4px 9px">檔案(<u>F</u>)</button>
+<button type="button" class="hov" style="border: 0; border-radius: 4px; background: transparent; font: inherit; padding: 4px 9px">編輯(<u>E</u>)</button>
+<button type="button" class="hov" style="border: 0; border-radius: 4px; background: transparent; font: inherit; padding: 4px 9px">檢視(<u>V</u>)</button>
+<button type="button" class="hov" style="border: 0; border-radius: 4px; background: transparent; font: inherit; padding: 4px 9px">閘道(<u>G</u>)</button>
+<button type="button" class="hov" style="border: 0; border-radius: 4px; background: transparent; font: inherit; padding: 4px 9px">工具(<u>T</u>)</button>
+<button type="button" class="hov" style="border: 0; border-radius: 4px; background: transparent; font: inherit; padding: 4px 9px">說明(<u>H</u>)</button>
+</nav>
+
+<div role="toolbar" aria-label="MCP 工具列" style="display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 4px 6px; background: #f7f7f7; border-bottom: 1px solid #e1e1e1">
+<button type="button" class="hov" style="display: flex; align-items: center; gap: 6px; height: 36px; border: 0; border-radius: 4px; background: transparent; font: inherit; padding: 0 10px">
+<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M3 3h10l2 2v10H3zM6 3v4h6V3M6 15v-5h6v5" fill="none" stroke="#1b1b1b" stroke-width="1.4" stroke-linejoin="round"></path></svg>另存新檔…</button>
+<a href="WriteDialog.dc.html" class="hov" style="display: flex; align-items: center; gap: 6px; height: 36px; border-radius: 4px; color: #1b1b1b; text-decoration: none; padding: 0 10px">
+<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M2 5h5l1.5 2H16v8H2zM9 9v4M7 11l2 2 2-2" fill="none" stroke="#1b1b1b" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"></path></svg>寫入專案資料夾…</a>
+<span aria-hidden="true" style="width: 1px; height: 22px; margin: 0 6px; background: #d1d1d1"></span>
+<a href="McpReference.dc.html" class="hov" style="display: flex; align-items: center; gap: 6px; height: 36px; border-radius: 4px; color: #1b1b1b; text-decoration: none; padding: 0 10px">
+<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="7" fill="none" stroke="#1b1b1b" stroke-width="1.4"></circle><path d="M7 7a2 2 0 1 1 2.8 1.8c-.5.3-.8.7-.8 1.2M9 12.5v.2" fill="none" stroke="#1b1b1b" stroke-width="1.4" stroke-linecap="round"></path></svg>MCP 介面參考</a>
+</div>
+
+<div style="display: flex; flex-wrap: wrap; flex: 1 1 auto; min-height: 0">
+
+<div class="sidewrap {{navClass}}">
+<nav aria-label="主要導覽" class="sidepanel">
+<button type="button" class="hov" aria-label="{{toggleLabel}}" aria-expanded="{{expanded}}" onClick="{{toggle}}" style="display: flex; align-items: center; justify-content: center; flex: 0 0 36px; width: 36px; height: 36px; margin-bottom: 4px; border: 0; border-radius: 4px; background: transparent; font: inherit">
+<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M3 5h12M3 9h12M3 13h12" fill="none" stroke="#1b1b1b" stroke-width="1.4" stroke-linecap="round"></path></svg>
+</button>
+<sc-for list="{{nav}}" as="item" hint-placeholder-count="6">
+<a href="{{item.href}}" aria-current="{{item.current}}" class="hov navitem" style="display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 0 11px; border-radius: 4px; text-decoration: none; color: #1b1b1b; background: {{item.bg}}">
+<span aria-hidden="true" style="position: absolute; left: 0; top: 12px; width: 3px; height: 16px; border-radius: 2px; background: {{item.bar}}"></span>
+<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true" style="flex: 0 0 18px"><path d="{{item.icon}}" fill="none" stroke="#1b1b1b" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+<span class="navlabel">{{item.label}}</span>
+</a>
+</sc-for>
+<span style="flex: 1 1 auto"></span>
+<a href="Settings.dc.html" class="hov navitem" style="display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 0 11px; border-radius: 4px; text-decoration: none; color: #1b1b1b">
+<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true" style="flex: 0 0 18px"><circle cx="9" cy="9" r="2.5" fill="none" stroke="#1b1b1b" stroke-width="1.4"></circle><path d="M9 1.5v2.2M9 14.3v2.2M1.5 9h2.2M14.3 9h2.2M3.7 3.7l1.5 1.5M12.8 12.8l1.5 1.5M14.3 3.7l-1.5 1.5M5.2 12.8l-1.5 1.5" fill="none" stroke="#1b1b1b" stroke-width="1.4" stroke-linecap="round"></path></svg>
+<span class="navlabel">設定</span>
+</a>
+</nav>
+</div>
+
+<main style="flex: 999 1 560px; min-width: 0; box-sizing: border-box; padding: 16px 20px; display: flex; flex-direction: column; gap: 14px">
+<div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap">
+<h1 style="margin: 0; font-size: 20px; font-weight: 600">MCP 設定</h1>
+<span style="flex: 1 1 auto"></span>
+<label for="grp" style="color: #5c5c5c">群組</label>
+<select id="grp" class="ctl"><option>coding</option><option>all</option></select>
+</div>
+
+<!-- 工具分頁(XP 屬性頁分頁) -->
+<div role="tablist" aria-label="工具" style="display: flex; flex-wrap: wrap; gap: 2px; border-bottom: 1px solid #d1d1d1">
+<sc-for list="{{tabs}}" as="t" hint-placeholder-count="5">
+<button type="button" role="tab" aria-selected="{{t.sel}}" class="tab hov" style="background: {{t.bg}}; border-color: {{t.border}}; margin-bottom: -1px">{{t.label}}</button>
+</sc-for>
+</div>
+
+<div style="display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start">
+<div style="flex: 3 1 420px; min-width: 0; display: flex; flex-direction: column; gap: 12px">
+<section style="position: relative; padding: 18px 14px 12px; border: 1px solid #e1e1e1; border-radius: 4px">
+<h2 style="position: absolute; top: -9px; left: 10px; margin: 0; padding: 0 6px; font-size: 12px; font-weight: 400; color: #5c5c5c; background: #ffffff">放置方式</h2>
+<div role="radiogroup" aria-label="放置方式" style="display: flex; flex-direction: column; gap: 6px">
+<label style="display: flex; align-items: center; gap: 6px"><input type="radio" name="v" checked="">專案設定 <code>.mcp.json</code>(HTTP,建議)</label>
+<label style="display: flex; align-items: center; gap: 6px"><input type="radio" name="v">使用者設定(所有專案共用)</label>
+<label style="display: flex; align-items: center; gap: 6px"><input type="radio" name="v">stdio 橋接(<code>spillway-rs mcp-stdio</code>)</label>
+</div>
+</section>
+<!-- 設定內容(不加群組框;右上角複製圖示) -->
+<div style="display: flex; flex-direction: column; gap: 6px">
+<h2 style="margin: 0; font-size: 15px; font-weight: 600">設定內容 <span style="font-weight: 400; color: #5c5c5c">· .mcp.json</span></h2>
+<div style="position: relative">
+<button type="button" class="hov tipwrap" aria-label="{{copyLabel}}" onClick="{{copy}}" style="position: absolute; top: 6px; right: 6px; display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; border: 1px solid #e1e1e1; border-radius: 4px; background: #ffffff; font: inherit; z-index: 5">
+<sc-if value="{{copied}}" hint-placeholder-val="{{ false }}">
+<svg width="16" height="16" viewBox="0 0 18 18" aria-hidden="true"><path d="m4 9.5 3.2 3.2L14 5.5" fill="none" stroke="#0f7b0f" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+</sc-if>
+<sc-if value="{{notCopied}}" hint-placeholder-val="{{ true }}">
+<svg width="16" height="16" viewBox="0 0 18 18" aria-hidden="true"><rect x="6" y="6" width="9" height="10" rx="1.5" fill="none" stroke="#1b1b1b" stroke-width="1.4"></rect><path d="M12 6V3.5A1.5 1.5 0 0 0 10.5 2H4.5A1.5 1.5 0 0 0 3 3.5v7A1.5 1.5 0 0 0 4.5 12H6" fill="none" stroke="#1b1b1b" stroke-width="1.4"></path></svg>
+</sc-if>
+<span class="tip" aria-hidden="true">{{copyTip}}</span>
+</button>
+<pre style="margin: 0; padding: 12px 48px 12px 14px; overflow-x: auto; background: #fafafa; border: 1px solid #e1e1e1; border-radius: 4px; font-family: 'Cascadia Mono', Consolas, monospace; font-size: 12.5px; line-height: 1.55; white-space: pre">{
   "mcpServers": {
     "spillway-coding": {
       "type": "http",
@@ -63,47 +130,82 @@ a{color:#2450D8}a:hover{color:#1A3BA6}
       }
     }
   }
-}</div>
-          <div style="padding: 0 12px 12px; display: flex; gap: 8px; align-items: center">
-            <button style="min-height: 34px; padding: 0 14px; border-radius: 6px; border: 1px solid #CDD2DA; background: #FFFFFF; font: inherit; font-weight: 600; cursor: pointer">複製</button>
-            <button style="min-height: 34px; padding: 0 14px; border-radius: 6px; border: 1px solid #CDD2DA; background: #FFFFFF; font: inherit; font-weight: 600; cursor: pointer">另存新檔…</button>
-            <button style="min-height: 34px; padding: 0 14px; border-radius: 6px; border: 0; background: #2450D8; color: #FFFFFF; font: inherit; font-weight: 600; cursor: pointer">寫入專案資料夾…</button>
-            <span style="font-size: 12px; color: #5B616E">選資料夾後顯示合併差異，確認才寫入</span>
-          </div>
-        </section>
-        <aside style="width: 330px; display: flex; flex-direction: column; gap: 14px; flex-shrink: 0">
-          <section style="background: #FFFFFF; border: 1px solid #E2E5EA; border-radius: 8px; padding: 14px; display: flex; flex-direction: column; gap: 8px">
-            <h2 style="margin: 0; font-size: 14px; font-weight: 600">連線狀態</h2>
-            <div style="display: flex; justify-content: space-between"><span>端點</span><span style="font-family: Consolas, ui-monospace, monospace; font-size: 12px">/mcp/coding</span></div>
-            <div style="display: flex; justify-content: space-between"><span>目前 session</span><span>2</span></div>
-            <div style="display: flex; justify-content: space-between"><span>工具</span><span>ask · list_routes · quota_status</span></div>
-          </section>
-          <section style="background: #FFFFFF; border: 1px solid #E2E5EA; border-radius: 8px; padding: 14px; display: flex; flex-direction: column; gap: 8px">
-            <h2 style="margin: 0; font-size: 14px; font-weight: 600">注意事項</h2>
-            <p style="margin: 0; color: #3F4550">設定檔以環境變數 SPILLWAY_TOKEN 參照 token，不寫入明文。請先在啟動工具的 shell 設定它。</p>
-            <p style="margin: 0; color: #3F4550">套用後以 <span style="font-family: Consolas, ui-monospace, monospace; font-size: 12px">claude mcp get spillway-coding</span> 確認 header 顯示的是字面 ${SPILLWAY_TOKEN}。</p>
-            <a href="Settings.dc.html">到設定產生存取 token</a>
-          </section>
-          <section style="background: #FFFFFF; border: 1px solid #E2E5EA; border-radius: 8px; padding: 14px; display: flex; flex-direction: column; gap: 6px">
-            <h2 style="margin: 0; font-size: 14px; font-weight: 600">API 參考</h2>
-            <p style="margin: 0; color: #5B616E">原 UI-8 改為說明 → 「MCP 介面參考」，以內建文件視窗開啟（連線、工具、通知、錯誤碼）。</p>
-            <button style="align-self: flex-start; min-height: 30px; padding: 0 12px; border-radius: 6px; border: 1px solid #CDD2DA; background: #FFFFFF; font: inherit; cursor: pointer">開啟參考</button>
-          </section>
-        </aside>
-      </div>
-    </main>
-  </div>
-  <div style="height: 26px; background: #FFFFFF; border-top: 1px solid #E2E5EA; display: flex; align-items: center; gap: 20px; padding: 0 12px; font-size: 12px; color: #5B616E; flex-shrink: 0">
-    <span style="display: flex; align-items: center; gap: 6px"><svg width="8" height="8" aria-hidden="true"><circle cx="4" cy="4" r="4" fill="#1A8F55"/></svg>閘道執行中 127.0.0.1:8787</span>
-    <span>MCP 連線 2</span>
-  </div>
+}</pre>
+</div>
+</div>
+</div>
+<div style="flex: 1 1 240px; min-width: 0; display: flex; flex-direction: column; gap: 12px">
+<section style="position: relative; padding: 18px 14px 12px; border: 1px solid #e1e1e1; border-radius: 4px; display: flex; flex-direction: column; gap: 6px">
+<h2 style="position: absolute; top: -9px; left: 10px; margin: 0; padding: 0 6px; font-size: 12px; font-weight: 400; color: #5c5c5c; background: #ffffff">注意事項</h2>
+<p style="margin: 0">token 由環境變數 <code>SPILLWAY_TOKEN</code> 提供,設定檔不含明文。</p>
+<p style="margin: 0">寫入前會顯示與既有檔案合併後的差異,確認後才寫入。</p>
+</section>
+<section style="position: relative; padding: 18px 14px 12px; border: 1px solid #e1e1e1; border-radius: 4px; display: flex; flex-direction: column; gap: 6px">
+<h2 style="position: absolute; top: -9px; left: 10px; margin: 0; padding: 0 6px; font-size: 12px; font-weight: 400; color: #5c5c5c; background: #ffffff">連線狀態</h2>
+<div style="display: flex; justify-content: space-between"><span>Claude Code</span><span style="color: #0f7b0f">● 已連線</span></div>
+<div style="display: flex; justify-content: space-between"><span>Codex</span><span style="color: #0f7b0f">● 已連線</span></div>
+<div style="display: flex; justify-content: space-between"><span>Cursor</span><span style="color: #5c5c5c">○ 未連線</span></div>
+</section>
+</div>
+</div>
+</main>
+</div>
+
+<footer style="display: flex; flex-wrap: wrap; align-items: center; min-height: 26px; padding: 0 4px; background: #f7f7f7; border-top: 1px solid #e1e1e1; color: #3b3b3b">
+<span style="display: flex; align-items: center; gap: 6px; flex: 2 1 220px; padding: 3px 10px; border-right: 1px solid #d1d1d1"><span aria-hidden="true" style="color: #107c10">●</span>閘道執行中 127.0.0.1:8787</span>
+<span style="flex: 1 1 110px; padding: 3px 10px; border-right: 1px solid #d1d1d1">MCP 連線 2</span>
+<span style="flex: 1 1 120px; padding: 3px 10px; border-right: 1px solid #d1d1d1">進行中請求 1</span>
+<span style="flex: 3 1 260px; padding: 3px 10px">資料目錄 %LOCALAPPDATA%\spillway\spillway</span>
+</footer>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+<script type="text/x-dc" data-dc-script data-props='{"sidebarCollapsed":{"editor":"boolean","default":true,"section":"側欄"},"$preview":{"width":1280,"height":800}}'>
 class Component extends DCLogic {
-renderVals() {
-return {};
-}
+  renderVals() {
+    const collapsed = this.state?.collapsed ?? (this.props.sidebarCollapsed ?? true);
+    const icons = {
+      home: 'M2.5 8 9 2.5 15.5 8M4 7v8h4v-4h2v4h4V7',
+      members: 'M6.5 8a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM2 15c.6-2.6 2.4-4 4.5-4s3.9 1.4 4.5 4M12 4.5a2 2 0 1 1 0 4M13 11c1.6.3 2.6 1.6 3 3.5',
+      routes: 'M3 4h7M3 9h12M3 14h9M12 2l2 2-2 2M13 12l2 2-2 2',
+      mcp: 'M6 3v4M12 3v4M4 7h10v3a5 5 0 0 1-10 0zM9 15v2',
+      ledger: 'M4 2.5h10v13H4zM6.5 6h5M6.5 9h5M6.5 12h3',
+      logs: 'M3 4h12M3 8h12M3 12h8M3 16h5'
+    };
+    const items = [
+      ['總覽', 'home', 'Main.dc.html'], ['成員', 'members', 'Members.dc.html'], ['Route 與群組', 'routes', 'Routes.dc.html'],
+      ['MCP 設定', 'mcp', 'Mcp.dc.html'], ['帳本', 'ledger', 'Ledger.dc.html'], ['日誌', 'logs', 'Logs.dc.html']
+    ];
+    const cur = 3;
+    const nav = items.map(([label, icon, href], i) => ({
+      label, href, icon: icons[icon],
+      current: i === cur ? 'page' : 'false',
+      bg: i === cur ? '#e5e5e5' : 'transparent',
+      bar: i === cur ? '#005fb8' : 'transparent'
+    }));
+    const tabs = ['Claude Code', 'Codex', 'Cursor', 'Gemini CLI', '通用 stdio'].map((label, i) => ({
+      label, sel: i === 0 ? 'true' : 'false',
+      bg: i === 0 ? '#ffffff' : 'transparent',
+      border: i === 0 ? '#d1d1d1' : 'transparent'
+    }));
+    const copied = !!this.state?.copied;
+    const config = '{\n  "mcpServers": {\n    "spillway-coding": {\n      "type": "http",\n      "url": "http://127.0.0.1:8787/mcp/coding",\n      "headers": {\n        "Authorization": "Bearer ${SPILLWAY_TOKEN}"\n      }\n    }\n  }\n}';
+    return {
+      copied, notCopied: !copied,
+      copyLabel: copied ? '已複製' : '複製設定內容',
+      copyTip: copied ? '已複製' : '複製(Ctrl+C)',
+      copy: () => {
+        try { navigator.clipboard && navigator.clipboard.writeText(config); } catch (e) {}
+        this.setState({ copied: true });
+        clearTimeout(this._t);
+        this._t = setTimeout(() => this.setState({ copied: false }), 1500);
+      },
+      navClass: collapsed ? 'collapsed' : '',
+      expanded: collapsed ? 'false' : 'true',
+      toggleLabel: collapsed ? '展開側欄' : '摺疊側欄',
+      toggle: () => this.setState({ collapsed: !collapsed }),
+      nav, tabs
+    };
+  }
 }
 </script>
 </body>
