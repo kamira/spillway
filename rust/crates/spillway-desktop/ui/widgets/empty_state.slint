@@ -1,0 +1,58 @@
+// CHG-20261204-01 T5:清單或頁面的資料狀態(協調檔,凍結)。mockup:Ledger.dc.html、Logs.dc.html 的空清單與載入中說明。
+// state 為 ready 時不顯示;loading/empty/error 顯示說明,error 另有「重試」按鈕。訊息為空時用預設文字。
+import { Theme } from "../theme.slint";
+
+export enum ViewState { ready, loading, empty, error }
+
+export component EmptyState inherits Rectangle {
+    in property <ViewState> state: ViewState.ready;
+    in property <string> message;
+    callback retry;
+    out property <string> shown-text: root.message != "" ? root.message
+        : root.state == ViewState.loading ? "載入中…"
+        : root.state == ViewState.empty ? "沒有資料"
+        : root.state == ViewState.error ? "讀取失敗" : "";
+    visible: root.state != ViewState.ready;
+    VerticalLayout {
+        alignment: center;
+        spacing: 12px;
+        padding: 24px;
+        Text {
+            text: root.shown-text;
+            color: root.state == ViewState.error ? Theme.danger : Theme.muted;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+            accessible-role: AccessibleRole.text;
+            accessible-label: self.text;
+        }
+
+        if root.state == ViewState.error: HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: retryText.preferred-width + 24px;
+                height: Theme.control-height;
+                border-width: 1px;
+                border-color: Theme.control-line;
+                border-radius: 4px;
+                background: rta.has-hover ? Theme.hover : Theme.surface;
+                accessible-role: button;
+                accessible-label: "重試";
+                accessible-action-default => {
+                    root.retry();
+                }
+                retryText := Text {
+                    text: "重試";
+                    color: Theme.ink;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                rta := TouchArea {
+                    clicked => {
+                        root.retry();
+                    }
+                }
+            }
+        }
+    }
+}

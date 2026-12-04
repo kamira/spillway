@@ -1,0 +1,118 @@
+// CHG-20261204-01 T5:資料表(協調檔,凍結)。mockup:Ledger.dc.html、Logs.dc.html、Main.dc.html 的 <table>
+// (#f7f7f7 表頭、下框線、列分隔 #f0f0f0、數字欄靠右、表頭帶排序箭頭、選取列淺藍底)。
+// columns 定義欄;rows 為字串二維陣列(與 columns 對齊)。點表頭發 sort-requested(欄),由分頁自己排序後換掉 rows
+// 並設 sort-column / sort-ascending;點列發 row-selected(列)並更新 selected。資料多於可視範圍時垂直捲動。
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+
+export struct DataColumn {
+    title: string,
+    width: length,
+    align-right: bool,
+    sortable: bool,
+}
+
+export component DataTable inherits Rectangle {
+    in property <string> name;
+    in property <[DataColumn]> columns;
+    in property <[[string]]> rows;
+    in-out property <int> selected: -1;
+    in property <int> sort-column: -1;
+    in property <bool> sort-ascending: true;
+    callback row-selected(int);
+    callback sort-requested(int);
+    accessible-role: table;
+    accessible-label: root.name;
+    background: Theme.surface;
+    VerticalLayout {
+        Rectangle {
+            height: 32px;
+            background: Theme.chrome;
+            HorizontalLayout {
+                for col[c] in root.columns: Rectangle {
+                    width: col.width;
+                    accessible-role: button;
+                    accessible-enabled: col.sortable;
+                    accessible-label: col.title;
+                    accessible-action-default => {
+                        if col.sortable {
+                            root.sort-requested(c);
+                        }
+                    }
+                    background: hta.has-hover && col.sortable ? Theme.hover : transparent;
+                    Text {
+                        x: 8px;
+                        width: parent.width - 16px;
+                        text: col.title + (root.sort-column == c ? (root.sort-ascending ? " ▲" : " ▼") : "");
+                        font-weight: 600;
+                        color: Theme.ink;
+                        horizontal-alignment: col.align-right ? right : left;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+
+                    hta := TouchArea {
+                        enabled: col.sortable;
+                        clicked => {
+                            root.sort-requested(c);
+                        }
+                    }
+                }
+                Rectangle { }
+            }
+
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: Theme.line;
+            }
+        }
+
+        ScrollView {
+            VerticalLayout {
+                alignment: start;
+                for row[r] in root.rows: Rectangle {
+                    height: 30px;
+                    background: root.selected == r ? Theme.row-selected : (rta.has-hover ? Theme.hover : transparent);
+                    accessible-role: list-item;
+                    accessible-label: row.length > 0 ? row[0] : "";
+                    accessible-item-index: r;
+                    accessible-item-selectable: true;
+                    accessible-item-selected: root.selected == r;
+                    accessible-action-default => {
+                        root.selected = r;
+                        root.row-selected(r);
+                    }
+                    HorizontalLayout {
+                        for cell[c] in row: Rectangle {
+                            width: c < root.columns.length ? root.columns[c].width : 0;
+                            Text {
+                                x: 8px;
+                                width: parent.width - 16px;
+                                text: cell;
+                                color: Theme.ink;
+                                horizontal-alignment: c < root.columns.length && root.columns[c].align-right ? right : left;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                        Rectangle { }
+                    }
+
+                    rta := TouchArea {
+                        clicked => {
+                            root.selected = r;
+                            root.row-selected(r);
+                        }
+                    }
+
+                    Rectangle {
+                        y: parent.height - 1px;
+                        height: 1px;
+                        background: Theme.row-line;
+                    }
+                }
+            }
+        }
+    }
+}
