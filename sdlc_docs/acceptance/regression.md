@@ -30,7 +30,7 @@ R1 與 R2 合起來就是 CHG-20261030-02 的本機閘(`python -m pytest -q && p
 | R6 | AC-18:dry-run 不呼叫上游、P50/P90 與帳本一致、帳本列數不變 | `tests/features/m2_estimate.feature` | ACC-20261031-01 | estimate、routing |
 | R7 | AC-19:只新增模組資料夾即可接入、/api/adapters 列出、可被路由、合約測試通過;cardinality 409、無法 import 的模組不影響啟動 | `tests/features/m2_adapters.feature`、`tests/contract/test_adapter_contract.py`、`tests/contract/test_call_status.py`、`tests/contract/test_layering.py` | ACC-20261031-01 | adapters |
 | R8 | 4.2.5(api 版)預估檢查 `skipped_precheck`;4.2.6(api 版)額度用完冷卻到下一重置點 | `tests/features/m2_quota.feature` | ACC-20261031-01 | quota |
-| R9 | AC-7、NFR-1:100 成員、10,000 列帳本、1,000 次 dry-run P95 < 20 ms | `tests/acceptance/test_ac07_dry_run_p95.py`、`tests/acceptance/test_nfr1_dry_run_p95.py` | ACC-20261031-01 | routing、效能 |
+| R9 | AC-7、NFR-1:100 成員、10,000 列帳本、1,000 次 dry-run P95 < 20 ms | `tests/acceptance/test_ac07_dry_run_p95.py`、`tests/acceptance/test_nfr1_dry_run_p95.py` | ACC-20261031-01;WSL 適用方式見 CHG-20261202-01(本機閘在 WSL 依 `tests/parity/env_limits.toml` 列為環境限制,門檻不變、報告照列 P95;其他平台照常判定) | routing、效能 |
 | R10 | NFR-2:/api/dashboard P95 < 200 ms | `tests/acceptance/test_nfr2_dashboard_p95.py` | ACC-20261031-01 | api、效能 |
 | R11 | NFR-3:serve 只聽 127.0.0.1、非本機位址拒絕啟動 | `tests/acceptance/test_nfr3_bind.py` | ACC-20261031-01 | cli、安全 |
 | R12 | NFR-5:`usage_ledger` 無內容欄位;payload 過期後由背景排程刪除 | `tests/acceptance/test_nfr5_payload_expiry.py`、`tests/integration/test_retention_schedule.py` | ACC-20261031-01 | ledger、安全 |

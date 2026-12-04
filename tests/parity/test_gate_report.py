@@ -415,3 +415,120 @@ def test_rust_behave_part_drops_not_applicable_scenarios(tmp_path):
                                       registered=["tests/features/a.feature::s1"])
     rust = {p["name"]: p for p in report["parts"]}["behave_rust"]
     assert rust["failed"] == [] and rust["total"] == 0
+
+
+# ---------------------------------------------------------------- 環境限制(CHG-20261202-01 決策 3 選項 A)
+
+P95_IDS = ("tests/acceptance/test_nfr1_dry_run_p95.py::test_nfr1_routing_decision_p95_under_20ms",
+           "tests/acceptance/test_nfr1_dry_run_p95.py::test_nfr1_task_route_with_cli_members_p95_under_20ms",
+           "tests/acceptance/test_ac07_dry_run_p95.py::test_ac07_dry_run_p95_under_20ms")
+
+
+def _limit_parts(tmp_path: Path, extra: dict[str, str] | None = None, statuses: str = "failed") -> list[gate_report.Part]:
+    outcomes = {i: statuses for i in P95_IDS} | {"t.py::a": "passed"} | (extra or {})
+    return [_pytest_part(tmp_path, "pytest_full", outcomes, code=1)]
+
+
+def test_env_limited_failures_do_not_fail_python_part(tmp_path):
+    report = gate_report.build_report(_limit_parts(tmp_path), SHA, dirty=False, gap_count=0, env_limited=P95_IDS)
+    assert report["result"] == "pass", report
+    part = report["parts"][0]
+    assert part["passed"] is True and part["failed"] == []
+    assert part["env_limited_failures"] == sorted(P95_IDS)
+
+
+def test_env_limits_not_applied_off_wsl(tmp_path):
+    """未偵測到 WSL 時清單是空的:同樣的失敗照常判失敗。"""
+    report = gate_report.build_report(_limit_parts(tmp_path), SHA, dirty=False, gap_count=0)
+    assert report["result"] == "fail" and report["parts"][0]["failed"] == sorted(P95_IDS)
+
+
+def test_env_limits_do_not_hide_other_failures(tmp_path):
+    parts = _limit_parts(tmp_path, {"t.py::other": "failed"})
+    report = gate_report.build_report(parts, SHA, dirty=False, gap_count=0, env_limited=P95_IDS)
+    assert report["result"] == "fail" and report["parts"][0]["failed"] == ["t.py::other"]
+
+
+def test_env_limits_cover_only_failed_not_error(tmp_path):
+    """setup/teardown 的 error 不是量測未達標(例如 serve 起不來),不算環境限制。"""
+    report = gate_report.build_report(_limit_parts(tmp_path, statuses="error"), SHA, dirty=False, gap_count=0,
+                                      env_limited=P95_IDS)
+    assert report["result"] == "fail" and report["parts"][0]["failed"] == sorted(P95_IDS)
+
+
+@pytest.mark.parametrize("code", [2, 3, 4, 5])
+def test_env_limits_accept_only_pytest_exit_one(tmp_path, code):
+    parts = [_limit_parts(tmp_path)[0]._replace(exit_code=code)]
+    report = gate_report.build_report(parts, SHA, dirty=False, gap_count=0, env_limited=P95_IDS)
+    assert report["result"] == "fail"
+
+
+def test_env_limits_do_not_apply_to_rust_side(tmp_path):
+    rust = {i: "failed" for i in P95_IDS}
+    parts = _all_parts(tmp_path, rust_pytest=rust)
+    report = gate_report.build_report(parts, SHA, dirty=False, gap_count=0, required=gate_report.REQUIRED_PARTS,
+                                      env_limited=P95_IDS, registered=list(P95_IDS) + ["tests/blackbox/test_a.py::t"])
+    entry = {p["name"]: p for p in report["parts"]}["pytest_rust"]
+    assert entry["failed"] == sorted(P95_IDS) and entry["env_limited_failures"] == []
+
+
+def test_env_limit_passing_test_is_just_passed(tmp_path):
+    """門檻不變:在 WSL 上若達標就是一般的 passed,不需要任何處理。"""
+    report = gate_report.build_report(_limit_parts(tmp_path, statuses="passed")[:1], SHA, dirty=False, gap_count=0,
+                                      env_limited=P95_IDS)
+    assert report["parts"][0]["env_limited_failures"] == []
+
+
+def test_env_limits_file_lists_exactly_the_three_p95_tests():
+    limits = gate_report.load_env_limits(gate_report.ENV_LIMITS_FILE)
+    assert sorted(x.id for x in limits) == sorted(P95_IDS)
+    assert {x.platform for x in limits} == {"wsl"}
+    for x in limits:
+        file, name = x.id.split("::")
+        assert f"def {name}(" in (REPO / file).read_text(encoding="utf-8"), x.id
+
+
+@pytest.mark.parametrize("body", [
+    '[[limit]]\nid = "t.py::a"\nplatform = "macos"\nreason = "r"\nsince = "CHG-1"\nresult_key = "k"\n',
+    '[[limit]]\nid = "t.py"\nplatform = "wsl"\nreason = "r"\nsince = "CHG-1"\nresult_key = "k"\n',
+    '[[limit]]\nid = "t.py::a*"\nplatform = "wsl"\nreason = "r"\nsince = "CHG-1"\nresult_key = "k"\n',
+    '[[limit]]\nid = "t.py::a"\nplatform = "wsl"\nreason = ""\nsince = "CHG-1"\nresult_key = "k"\n',
+    '[[limit]]\nid = "t.py::a"\nplatform = "wsl"\nreason = "r"\nsince = "CHG-1"\nresult_key = "k"\nextra = 1\n',
+    '[[limit]]\nid = "t.py::a"\nplatform = "wsl"\nreason = "r"\nsince = "CHG-1"\nresult_key = "k"\n' * 2,
+])
+def test_env_limits_file_rejects_bad_entries(tmp_path, body):
+    path = tmp_path / "env_limits.toml"
+    path.write_text(body, encoding="utf-8")
+    with pytest.raises(ValueError):
+        gate_report.load_env_limits(path)
+
+
+@pytest.mark.parametrize("text,expected", [("6.18.54.1-microsoft-standard-WSL2\n", "wsl"),
+                                           ("6.8.0-49-generic\n", "linux"), (None, "other")])
+def test_detect_platform(tmp_path, text, expected):
+    path = tmp_path / "osrelease"
+    if text is not None:
+        path.write_text(text, encoding="utf-8")
+    assert gate_report.detect_platform(path) == expected
+
+
+def test_cli_applies_env_limits_on_wsl_and_reports_p95(tmp_path, monkeypatch, capsys):
+    results_file = tmp_path / "acceptance-results.json"
+    results_file.write_text(json.dumps({"nfr1_ac07_dry_run": {"http": {"p95_ms": 25.4, "p50_ms": 21.0}, "candidates": 98},
+                                        "nfr1_task_route_dry_run": {"http": {"p95_ms": 28.1}}}), encoding="utf-8")
+    monkeypatch.setattr(gate_report, "ACCEPTANCE_RESULTS", results_file)
+    parts = _all_parts(tmp_path)
+    parts[0] = _limit_parts(tmp_path)[0]
+    monkeypatch.setattr(gate_report, "detect_platform", lambda path=None: "wsl")
+    code, out = _cli(tmp_path, parts)
+    report = json.loads(out.read_text(encoding="utf-8"))
+    assert code == 0, report
+    env = report["environment"]
+    assert env["platform"] == "wsl" and sorted(env["env_limits_applied"]) == sorted(P95_IDS)
+    assert env["measurements"] == {"nfr1_ac07_dry_run": {"p95_ms": 25.4, "p50_ms": 21.0},
+                                   "nfr1_task_route_dry_run": {"p95_ms": 28.1}}
+    printed = capsys.readouterr().out
+    assert f"env_limited:{P95_IDS[0]}" in printed and "p95_ms=25.4" in printed
+    monkeypatch.setattr(gate_report, "detect_platform", lambda path=None: "linux")
+    code, out = _cli(tmp_path, parts)
+    assert code == 1 and json.loads(out.read_text(encoding="utf-8"))["environment"]["env_limits_applied"] == []
