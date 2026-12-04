@@ -165,16 +165,18 @@ def test_member_id_links_to_members_page(new_page: NewPage, gw: Serve) -> None:
 def test_first_run_redirects_to_wizard(new_page: NewPage, gw: Serve) -> None:
     assert api(gw, "GET", "/api/settings").json()["first_run"] is True
     page = new_page()
-    page.goto(gw.url("/ui/"))
+    # 總覽在 /api/settings 回來後自己導向精靈;頁面慢時導向會發生在 load 之前,page.goto 等 load 就會被這次導向打斷
+    # (「interrupted by another navigation」)。只等到 commit,導向結果由 to_have_url 斷言(CHG-20261202-01 T5)。
+    page.goto(gw.url("/ui/"), wait_until="commit")
     expect(page).to_have_url(gw.url("/ui/wizard.html"))
-    page.goto(gw.url("/"))
+    page.goto(gw.url("/"), wait_until="commit")
     expect(page).to_have_url(gw.url("/ui/wizard.html"))
     methods = {m for m, _ in guard_of(page).requests}
     assert methods == {"GET"}
     # 導向以 replace 換掉總覽的歷史項:返回鍵回到前一頁,不是總覽(不會再被導向一次)
     goto(page, gw, "/ui/members.html")
     before = page.evaluate("() => history.length")
-    page.goto(gw.url("/ui/"))
+    page.goto(gw.url("/ui/"), wait_until="commit")
     expect(page).to_have_url(gw.url("/ui/wizard.html"))
     assert page.evaluate("() => history.length") == before + 1
     page.go_back()

@@ -48,7 +48,7 @@ def fill_api_member(page: Page, dep_id: str, upstream: str) -> MemberForm:
 
 def test_empty_db_full_flow_ac8(new_page: NewPage, gw: Serve, fake_api) -> None:  # noqa: ANN001
     page = new_page(permissions=CLIP)
-    page.goto(gw.url("/ui/"))
+    page.goto(gw.url("/ui/"), wait_until="commit")         # 總覽會自己導向,等 load 可能被打斷(CHG-20261202-01 T5)
     expect(page).to_have_url(gw.url("/ui/wizard.html"))      # first_run → 精靈
     page.wait_for_selector('html[data-shell="ready"]', state="attached")
     wait_step(page, 1)
