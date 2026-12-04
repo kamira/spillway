@@ -1,0 +1,16 @@
+// D-9 Context 視窗(CHG-20261204-01 T1 建立的佔位;本筆不開啟)。歸屬:D-5 帳本 + D-9 Context 視窗 的分頁 CHG。
+// 契約(design D48):本檔匯出 `ContextWindow`(獨立視窗,由該分頁的控制器建立與顯示)與 `ContextWindowApi`。
+import { PagePlaceholder } from "../widgets/placeholder.slint";
+
+export global ContextWindowApi {
+}
+
+export component ContextWindow inherits Window {
+    title: "Context — Spillway";
+    preferred-width: 720px;
+    preferred-height: 520px;
+    PagePlaceholder {
+        title: "Context";
+        note: "此畫面將於 GUI CHG 實作(D-9)。設計稿:docs/ui/desktop/";
+    }
+}

@@ -1,0 +1,22 @@
+// CHG-20261204-01 T1:尚未實作的分頁佔位(協調檔,凍結)。頁面標題 + 說明,與 CHG-20261201-02 的佔位頁外觀相同。
+export component PagePlaceholder inherits Rectangle {
+    in property <string> title;
+    in property <string> note;
+    VerticalLayout {
+        padding: 24px;
+        spacing: 12px;
+        alignment: start;
+        Text {
+            text: root.title;
+            font-size: 22px;
+            font-weight: 600;
+            accessible-role: text;
+        }
+
+        Text {
+            text: root.note;
+            color: #5f5f5f;
+            wrap: word-wrap;
+        }
+    }
+}

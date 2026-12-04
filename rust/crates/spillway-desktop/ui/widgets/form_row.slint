@@ -1,0 +1,21 @@
+// CHG-20261204-01 T5:表單列(協調檔,凍結)。mockup:Members.dc.html、Settings.dc.html 的 `.field`
+// (左欄 110px 標籤、右欄控制項)。控制項放在子元素;標籤即該列的無障礙名稱。
+import { Theme } from "../theme.slint";
+
+export component FormRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <length> label-width: Theme.label-width;
+    spacing: 8px;
+    min-height: Theme.control-height;
+    accessible-role: groupbox;
+    accessible-label: root.label;
+    Text {
+        width: root.label-width;
+        text: root.label;
+        color: Theme.ink;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    @children
+}

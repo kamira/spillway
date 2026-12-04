@@ -1,0 +1,47 @@
+// D-7 系統匣選單(CHG-20261204-01 T1 自 main.slint 搬出,內容不變)。歸屬:D-6 設定 + D-7 系統匣 的分頁 CHG。
+
+// 分頁狀態與 callback 放這個 global;協調檔只負責匯出。
+export global TrayApi {
+}
+
+export component DesktopTray inherits SystemTrayIcon {
+    in property <image> tray-image;
+    in property <string> header: "Spillway";
+    in property <bool> open-enabled: true;
+    in property <bool> quit-enabled: true;
+    icon: tray-image;
+    tooltip: root.header;
+    callback open-main();
+    callback quit-app();
+    clicked => {
+        if root.open-enabled {
+            root.open-main();
+        }
+    }
+    Menu {
+        MenuItem {
+            title: root.header;
+            enabled: false;
+        }
+
+        MenuSeparator { }
+
+        MenuItem {
+            title: "開啟主視窗";
+            enabled: root.open-enabled;
+            activated => {
+                root.open-main();
+            }
+        }
+
+        MenuSeparator { }
+
+        MenuItem {
+            title: "結束";
+            enabled: root.quit-enabled;
+            activated => {
+                root.quit-app();
+            }
+        }
+    }
+}

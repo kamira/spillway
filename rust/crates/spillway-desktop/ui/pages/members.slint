@@ -1,0 +1,16 @@
+// D-2 成員(CHG-20261204-01 T1 建立的佔位)。歸屬:D-2 成員 的分頁 CHG——只有該 CHG 修改本檔與 ui/pages/members/**。
+// 契約(design D48):本檔匯出 `MembersPage`(由外殼掛載,外殼只傳 title、note)與 `MembersApi`(本頁的狀態與 callback,
+// Rust 控制器以 `ui.global::<MembersApi>()` 存取)。外殼與 widgets 凍結;需要改共用檔時停下交協調 session。
+import { PagePlaceholder } from "../widgets/placeholder.slint";
+
+export global MembersApi {
+}
+
+export component MembersPage inherits Rectangle {
+    in property <string> title;
+    in property <string> note;
+    PagePlaceholder {
+        title: root.title;
+        note: root.note;
+    }
+}

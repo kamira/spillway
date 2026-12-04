@@ -1,0 +1,16 @@
+// D-6 設定(CHG-20261204-01 T1 建立的佔位)。歸屬:D-6 設定 + D-7 系統匣 的分頁 CHG——只有該 CHG 修改本檔與 ui/pages/settings/**。
+// 契約(design D48):本檔匯出 `SettingsPage`(由外殼掛載,外殼只傳 title、note)與 `SettingsApi`(本頁的狀態與 callback,
+// Rust 控制器以 `ui.global::<SettingsApi>()` 存取)。外殼與 widgets 凍結;需要改共用檔時停下交協調 session。
+import { PagePlaceholder } from "../widgets/placeholder.slint";
+
+export global SettingsApi {
+}
+
+export component SettingsPage inherits Rectangle {
+    in property <string> title;
+    in property <string> note;
+    PagePlaceholder {
+        title: root.title;
+        note: root.note;
+    }
+}

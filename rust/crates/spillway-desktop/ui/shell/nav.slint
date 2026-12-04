@@ -1,0 +1,101 @@
+// CHG-20261204-01 T1:外殼專用的工具鈕與側欄項目(協調檔,凍結;自 main.slint 搬出,內容不變)。
+import { Theme } from "../theme.slint";
+
+export component ToolButton inherits Rectangle {
+    in property <string> glyph;
+    in property <string> name;
+    callback clicked;
+    width: 36px;
+    height: 36px;
+    border-radius: 4px;
+    background: ta.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: root.name;
+    accessible-action-default => {
+        root.clicked();
+    }
+    Text {
+        text: root.glyph;
+        font-family: Theme.icons;
+        font-size: 16px;
+        color: Theme.ink;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    ta := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// 側欄項目:摺疊時只有圖示;滑鼠所指的那一項以動畫向右延伸顯示名稱(蓋在內容上)
+export component NavItem inherits Rectangle {
+    in property <string> glyph;
+    in property <string> text;
+    in property <bool> selected;
+    in property <bool> collapsed;
+    out property <bool> extended: root.collapsed && ta.has-hover;
+    callback clicked;
+    height: 38px;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => {
+        root.clicked();
+    }
+    pill := Rectangle {
+        x: 0;
+        y: 0;
+        height: parent.height;
+        width: root.collapsed ? (root.extended ? 38px + label.preferred-width + 22px : 38px) : parent.width;
+        animate width {
+            duration: 180ms;
+            easing: ease-out;
+        }
+        border-radius: 4px;
+        background: root.selected ? Theme.selected : (ta.has-hover ? Theme.hover : transparent);
+        drop-shadow-blur: root.extended ? 10px : 0;
+        drop-shadow-offset-y: 2px;
+        drop-shadow-color: #00000028;
+        clip: true;
+        Rectangle {
+            x: 0;
+            y: (parent.height - self.height) / 2;
+            width: 3px;
+            height: 16px;
+            border-radius: 2px;
+            background: root.selected ? Theme.accent : transparent;
+        }
+
+        Text {
+            x: 11px;
+            height: parent.height;
+            text: root.glyph;
+            font-family: Theme.icons;
+            font-size: 16px;
+            color: Theme.ink;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+
+        label := Text {
+            x: 38px;
+            height: parent.height;
+            text: root.text;
+            vertical-alignment: center;
+            opacity: (!root.collapsed || root.extended) ? 1 : 0;
+            animate opacity {
+                duration: 150ms;
+            }
+            accessible-role: none;
+        }
+    }
+
+    ta := TouchArea {
+        width: pill.width;
+        clicked => {
+            root.clicked();
+        }
+    }
+}

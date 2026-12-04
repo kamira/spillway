@@ -18,10 +18,11 @@ use std::sync::{Arc, mpsc};
 use slint::ComponentHandle;
 use spillway_core::dirs::{DirInputs, data_dir};
 use spillway_core::{LockError, db, lock_data_dir};
+use spillway_desktop::data::{DataService, event_loop_dispatch};
 use spillway_desktop::gateway::{GRACE, Gateway, GatewayConfig, Notify};
 use spillway_desktop::settings::SettingsFile;
 use spillway_desktop::view::GatewayStatus;
-use spillway_desktop::{DesktopTray, MainWindow, apply_status, apply_tray, tray_image, wire};
+use spillway_desktop::{DesktopTray, MainWindow, apply_status, apply_tray, pages, tray_image, wire_full};
 use spillway_platform::message_box;
 
 const TITLE: &str = "Spillway";
@@ -116,6 +117,14 @@ fn real_main() -> i32 {
 }
 
 fn headless(cfg: GatewayConfig) -> i32 {
+    // 資料服務照常啟動與結束(CHG-20261204-01 T4 L3);無頭模式沒有事件迴圈,回呼直接在資料執行緒執行
+    let data = match DataService::start(&cfg.db_path, Arc::new(|job| job())) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("spillway-desktop: 資料服務未啟動:{e}");
+            return EXIT_STARTUP;
+        }
+    };
     let (tx, rx) = mpsc::channel();
     let gw = Gateway::start(cfg, Arc::new(move |s| {
         let _ = tx.send(s);
@@ -137,6 +146,7 @@ fn headless(cfg: GatewayConfig) -> i32 {
     }
     let mut sink = Vec::new();
     let _ = std::io::stdin().read_to_end(&mut sink);
+    data.shutdown();
     gw.shutdown();
     0
 }
@@ -150,8 +160,10 @@ fn gui(
 ) -> Result<(), slint::PlatformError> {
     let close_to_tray = prefs.values.close_to_tray;
     let ui = MainWindow::new()?;
-    wire(&ui, dir, Rc::new(RefCell::new(prefs)));
     let tray = DesktopTray::new()?;
+    // 資料服務(CHG-20261204-01 T4):開不起來時分頁以空狀態顯示,不阻擋外殼與閘道
+    let data = DataService::start(&cfg.db_path, event_loop_dispatch()).ok();
+    wire_full(&ui, dir, Rc::new(RefCell::new(prefs)), data.clone(), Some(tray.as_weak()), pages::registry());
     tray.set_tray_image(tray_image());
     apply_tray(&tray, &GatewayStatus::Starting);
 
@@ -173,9 +185,14 @@ fn gui(
     // 結束:正常關閉閘道(背景執行緒等待,至多 30 秒),完成後才離開事件迴圈
     let quit: Rc<dyn Fn()> = {
         let gateway = gateway.clone();
+        let data = data.clone();
         Rc::new(move || match gateway.borrow_mut().take() {
             Some(gw) => {
+                let data = data.clone();
                 std::thread::spawn(move || {
+                    if let Some(d) = data {
+                        d.shutdown();
+                    }
                     gw.shutdown();
                     let _ = slint::invoke_from_event_loop(|| {
                         let _ = slint::quit_event_loop();
