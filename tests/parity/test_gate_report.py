@@ -160,14 +160,27 @@ def _cli(tmp_path: Path, parts: list[gate_report.Part]) -> tuple[int, Path]:
 
 
 def test_cli_writes_report_and_exit_code(tmp_path, capsys):
-    code, out = _cli(tmp_path, _green_parts(tmp_path))
+    from tests.parity.gaps import RUST_GAPS_FILE, load_gaps
+
+    parts = _all_parts(tmp_path)
+    parts[0] = _pytest_part(tmp_path, "pytest_full", {"t.py::a": "passed", "t.py::b": "skipped"})
+    code, out = _cli(tmp_path, parts)
     assert code == 0
-    assert json.loads(out.read_text(encoding="utf-8"))["gap_count"] == 0     # rust_gaps.toml 本筆為空
+    report = json.loads(out.read_text(encoding="utf-8"))
+    assert report["gap_count"] == len(load_gaps(RUST_GAPS_FILE))
+    assert report["rust_side"]["exists"] is True
     assert "skipped:t.py::b" in capsys.readouterr().out
 
 
+def test_cli_requires_every_part(tmp_path, capsys):
+    """命令列一律要求 REQUIRED_PARTS(CHG-20261201-02 T10 ⑥):只有 Python 段時判失敗並列出缺段。"""
+    code, out = _cli(tmp_path, _green_parts(tmp_path))
+    assert code == 1 and json.loads(out.read_text(encoding="utf-8"))["result"] == "fail"
+    assert "missing_part:rust_smoke" in capsys.readouterr().out
+
+
 def test_cli_exit_one_when_a_part_failed(tmp_path):
-    parts = _green_parts(tmp_path)
+    parts = _all_parts(tmp_path)
     parts[2] = parts[2]._replace(exit_code=1)
     code, out = _cli(tmp_path, parts)
     assert code == 1 and json.loads(out.read_text(encoding="utf-8"))["result"] == "fail"
@@ -179,9 +192,10 @@ def test_cli_refuses_to_write_sentinels(tmp_path):
     assert code == 2 and not out.exists()
 
 
-@pytest.mark.parametrize("impl,expected", [("python", "acceptance-results.json"), ("rust", "rust/acceptance-results.json")])
+@pytest.mark.parametrize("impl,expected", [("python", "artifacts/m2/acceptance-results.json"),
+                                           ("rust", "artifacts/m2/rust/acceptance-results.json")])
 def test_acceptance_results_use_separate_directory_for_rust(tmp_path, monkeypatch, impl, expected):
-    monkeypatch.setattr(results, "ARTIFACTS", tmp_path)
+    monkeypatch.setattr(results, "REPO_ROOT", tmp_path)
     monkeypatch.setenv("SPILLWAY_IMPL", impl)
     monkeypatch.setenv("SPILLWAY_CMD", "/nonexistent/spillway-impl") if impl == "rust" else monkeypatch.delenv("SPILLWAY_CMD", raising=False)
     results.record_result("k", 1)
@@ -209,7 +223,7 @@ case "$module" in
     ;;
   behave)
     while [ $# -gt 0 ]; do
-      if [ "$1" = "-o" ]; then out=$2; fi
+      if [ "$1" = "-o" ] && [ -z "${out:-}" ]; then out=$2; fi   # 第一個 -o 是 json(第二個是 plain 輸出)
       shift
     done
     printf '[{"location": "tests/features/a.feature:1", "status": "passed", "elements": [{"type": "scenario", "name": "s1", "status": "passed", "steps": []}]}]' >"$out"
@@ -260,7 +274,8 @@ def gate_repo(tmp_path) -> _GateRepo:
 
 def _run_gate(repo: _GateRepo, **extra: str) -> subprocess.CompletedProcess:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("SPILLWAY_", "PYTEST_", "GIT_", "FAKE_"))}
-    env.update(FAKE_LOG=str(repo.log), FAKE_REPO=str(REPO), FAKE_REAL_PYTHON=sys.executable, **extra)
+    env.update(FAKE_LOG=str(repo.log), FAKE_REPO=str(REPO), FAKE_REAL_PYTHON=sys.executable, SPILLWAY_PARITY_CMD_B="/bin/true")
+    env.update(extra)
     return subprocess.run([str(repo.root / "scripts" / "local_gate.sh")], cwd=repo.root, env=env, capture_output=True, text=True, timeout=120)
 
 
@@ -274,7 +289,10 @@ def test_local_gate_green(gate_repo):
     report = _gate_report(gate_repo)
     assert report["result"] == "pass"
     assert report["git_dirty"] is False
-    assert gate_repo.log.read_text(encoding="utf-8") == "\n" * 3     # 三段 pytest 都跑了,且都看不到呼叫端的值
+    # 五段 pytest(full、guard、parity、cross、rust)都跑了,且都看不到呼叫端的值
+    assert gate_repo.log.read_text(encoding="utf-8") == "\n" * 5
+    assert report["rust_side"]["exists"] is True and report["id_differences"]["compared"] is True
+    assert report["missing_parts"] == []
 
 
 def test_local_gate_part_failure(gate_repo):
@@ -295,3 +313,105 @@ def test_local_gate_detects_change_during_run(gate_repo):
     proc = _run_gate(gate_repo, FAKE_CHANGE="1")
     assert _gate_report(gate_repo)["git_dirty"] is True, proc.stdout + proc.stderr
     assert "dirty=true" in proc.stdout
+
+
+@pytest.mark.parametrize("value", ["", "/nonexistent/spillway-rs"])
+def test_local_gate_fails_without_second_implementation(gate_repo, value):
+    """DIR-5 規則 5 (c):未設或找不到第二實作判失敗,不得略過(CHG-20261201-02 T10)。"""
+    proc = _run_gate(gate_repo, SPILLWAY_PARITY_CMD_B=value)
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "SPILLWAY_PARITY_CMD_B" in proc.stderr
+    assert not gate_repo.report.exists()
+
+
+# ---------------------------------------------------------------- CHG-20261201-02 T10:第二側與判定規則(①、⑥)
+
+
+def _all_parts(tmp_path: Path, *, rust_behave: dict[str, str] | None = None,
+               rust_pytest: dict[str, str] | None = None) -> list[gate_report.Part]:
+    py = {"tests/blackbox/test_a.py::t": "passed", "tests/blackbox/test_harness.py::h": "passed",
+          "tests/parity/test_x.py::p": "passed"}
+    parts = []
+    for name in gate_report.REQUIRED_PARTS:
+        if name in ("compare", "rust_smoke"):
+            parts.append(gate_report.Part(name, "plain", 0, 1, None))
+        elif name.startswith("behave"):
+            statuses = rust_behave if (rust_behave is not None and name in gate_report.RUST_PARTS) else {"s1": "passed"}
+            parts.append(_behave_part(tmp_path, name, statuses))
+        elif name == "pytest_rust":
+            parts.append(_pytest_part(tmp_path, name, rust_pytest or {"tests/blackbox/test_a.py::t": "xfailed",
+                                                                        "tests/parity/test_rust_compare.py::c": "xfailed"}))
+        else:
+            parts.append(_pytest_part(tmp_path, name, py))
+    return parts
+
+
+def test_rust_side_pairs_shared_roots_only(tmp_path):
+    report = gate_report.build_report(_all_parts(tmp_path), SHA, dirty=False, gap_count=1,
+                                      required=gate_report.REQUIRED_PARTS)
+    assert report["result"] == "pass", report
+    assert report["rust_side"]["exists"] is True
+    assert report["implementations"]["second"]["label"] == "rust"
+    diff = report["id_differences"]
+    assert diff["compared"] is True and diff["only_first"] == [] and diff["only_second"] == []
+    assert report["test_ids"]["second"]["pytest"] == ["tests/blackbox/test_a.py::t"]   # 共用根目錄外與 test_harness.py 不比
+
+
+def test_unregistered_id_difference_fails(tmp_path):
+    parts = _all_parts(tmp_path, rust_pytest={"tests/blackbox/test_b.py::other": "passed"})
+    report = gate_report.build_report(parts, SHA, dirty=False, gap_count=0, required=gate_report.REQUIRED_PARTS)
+    assert report["result"] == "fail"
+    assert report["id_differences"]["unregistered"] == ["tests/blackbox/test_a.py::t", "tests/blackbox/test_b.py::other"]
+    report = gate_report.build_report(parts, SHA, dirty=False, gap_count=0, required=gate_report.REQUIRED_PARTS,
+                                      registered=["tests/blackbox/test_a.py", "tests/blackbox/test_b.py::other"])
+    assert report["id_differences"]["unregistered"] == []
+
+
+def test_expected_behave_gap_failures_do_not_fail_rust_part(tmp_path):
+    parts = _all_parts(tmp_path, rust_behave={"s1": "failed"})
+    sid = "tests/features/a.feature::s1"
+    report = gate_report.build_report(parts, SHA, dirty=False, gap_count=1, required=gate_report.REQUIRED_PARTS,
+                                      expected_behave=[sid])
+    assert report["result"] == "pass", report
+    rust = {p["name"]: p for p in report["parts"]}["behave_rust"]
+    assert rust["failed"] == [] and rust["expected_failures"] == [sid]
+    report = gate_report.build_report(parts, SHA, dirty=False, gap_count=0, required=gate_report.REQUIRED_PARTS)
+    assert report["result"] == "fail", "不在差距清單的失敗必須判失敗"
+
+
+def test_missing_required_part_fails(tmp_path):
+    parts = [p for p in _all_parts(tmp_path) if p.name != "behave_skeleton_rust"]
+    report = gate_report.build_report(parts, SHA, dirty=False, gap_count=0, required=gate_report.REQUIRED_PARTS)
+    assert report["result"] == "fail" and report["missing_parts"] == ["behave_skeleton_rust"]
+
+
+def test_failed_list_fails_part_even_with_exit_zero(tmp_path):
+    part = _pytest_part(tmp_path, "pytest_full", {"t.py::a": "passed", "t.py::b": "failed"}, code=0)
+    report = gate_report.build_report([part], SHA, dirty=False, gap_count=0)
+    assert report["parts"][0]["passed"] is False and report["result"] == "fail"
+
+
+def test_all_skipped_pytest_part_fails(tmp_path):
+    part = _pytest_part(tmp_path, "pytest_cross", {"t.py::a": "skipped", "t.py::b": "skipped"})
+    report = gate_report.build_report([part], SHA, dirty=False, gap_count=0)
+    entry = report["parts"][0]
+    assert entry["all_skipped"] is True and entry["passed"] is False
+    assert entry["skipped"] == ["t.py::a", "t.py::b"]
+
+
+def test_plugin_records_module_level_skip(tmp_path):
+    outcomes = _inner_outcomes(tmp_path, {
+        "test_mod.py": "import pytest\npytest.skip('m', allow_module_level=True)\ndef test_x(): pass\n",
+        "test_other.py": "def test_y(): assert False\n",
+    })
+    assert outcomes == {"test_mod.py": "skipped", "test_other.py::test_y": "failed"}
+
+
+def test_rust_behave_part_drops_not_applicable_scenarios(tmp_path):
+    """Rust 下不適用的情境已由 behave_gate 移除,報告也不列為失敗(CHG-20261201-02 T10)。"""
+    parts = _all_parts(tmp_path, rust_behave={"s1": "failed"})
+    report = gate_report.build_report(parts, SHA, dirty=False, gap_count=0, required=gate_report.REQUIRED_PARTS,
+                                      deselected_behave=["tests/features/a.feature::s1"],
+                                      registered=["tests/features/a.feature::s1"])
+    rust = {p["name"]: p for p in report["parts"]}["behave_rust"]
+    assert rust["failed"] == [] and rust["total"] == 0

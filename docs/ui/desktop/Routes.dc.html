@@ -10,105 +10,186 @@
 <helmet>
 <style>
 body{margin:0}
-a{color:#2450D8}a:hover{color:#1A3BA6}
+a{color:#005fb8}a:hover{color:#003e78}
+.hov:hover{background:#e8e8e8 !important}
+.tipwrap{position:relative}
+.tip{display:none;position:absolute;left:50%;top:calc(100% + 6px);transform:translateX(-50%);padding:5px 9px;border:1px solid #e1e1e1;border-radius:4px;background:#ffffff;box-shadow:0 4px 12px rgba(0,0,0,.14);white-space:nowrap;font-weight:400;color:#1b1b1b;z-index:20}
+.tipwrap:hover .tip,.tipwrap:focus-visible .tip{display:block}
+.sidewrap{position:relative;flex:0 0 220px;background:#f7f7f7;border-right:1px solid #e1e1e1}
+.sidewrap.collapsed{flex-basis:50px}
+.sidepanel{position:absolute;top:0;bottom:0;left:0;width:100%;box-sizing:border-box;padding:6px;display:flex;flex-direction:column;align-items:flex-start;gap:2px;background:#f7f7f7;z-index:30}
+.sidewrap:not(.collapsed) .navitem{align-self:stretch}
+.navitem{position:relative;white-space:nowrap;box-sizing:border-box}
+.collapsed .navitem{width:max-content;max-width:38px;overflow:hidden;transition:max-width .18s ease,box-shadow .18s ease,padding-right .18s ease}
+.collapsed .navitem:hover,.collapsed .navitem:focus-visible{max-width:240px;padding-right:16px;background:#e8e8e8;box-shadow:0 2px 10px rgba(0,0,0,.16);z-index:40;transition-delay:.12s}
+.navlabel{transition:opacity .15s ease}
+.collapsed .navitem:not(:hover):not(:focus-visible) .navlabel{opacity:0}
+@media (prefers-reduced-motion: reduce){.navitem,.navlabel{transition:none}}
 </style>
 </helmet>
-<div style="width: 1280px; height: 800px; display: flex; flex-direction: column; background: #F5F6F8; border: 1px solid #B8BEC9; box-sizing: border-box; overflow: hidden; font-family: 'Segoe UI Variable', 'Segoe UI', 'Noto Sans TC', 'Microsoft JhengHei', system-ui, sans-serif; font-size: 13px; color: #15171C; line-height: 1.45">
-  <div style="height: 36px; display: flex; align-items: center; justify-content: space-between; background: #FFFFFF; border-bottom: 1px solid #E2E5EA; padding-left: 12px; flex-shrink: 0">
-    <div style="font-size: 12px; color: #3F4550">Spillway 溢流閘 — Route 與群組</div>
-    <div style="display: flex">
-      <button aria-label="最小化" style="width: 46px; height: 36px; border: 0; background: transparent"><svg width="10" height="10" viewBox="0 0 10 10" stroke="#3F4550" aria-hidden="true"><path d="M0 5h10"/></svg></button>
-      <button aria-label="最大化" style="width: 46px; height: 36px; border: 0; background: transparent"><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="#3F4550" aria-hidden="true"><rect x="0.5" y="0.5" width="9" height="9"/></svg></button>
-      <button aria-label="關閉（縮到系統匣）" style="width: 46px; height: 36px; border: 0; background: transparent"><svg width="10" height="10" viewBox="0 0 10 10" stroke="#3F4550" aria-hidden="true"><path d="M0 0l10 10M10 0L0 10"/></svg></button>
-    </div>
-  </div>
-  <div style="flex: 1; display: flex; min-height: 0">
-    <nav aria-label="主選單" style="width: 200px; background: #15171C; padding: 14px 10px; display: flex; flex-direction: column; gap: 2px; box-sizing: border-box; flex-shrink: 0">
-      <a href="Main.dc.html" style="display: flex; align-items: center; min-height: 38px; padding: 0 12px; border-radius: 6px; text-decoration: none; color: #C9CDD6">總覽</a>
-      <a href="Members.dc.html" style="display: flex; align-items: center; min-height: 38px; padding: 0 12px; border-radius: 6px; text-decoration: none; color: #C9CDD6">成員</a>
-      <a href="Routes.dc.html" style="display: flex; align-items: center; min-height: 38px; padding: 0 12px; border-radius: 6px; text-decoration: none; background: #2450D8; color: #FFFFFF">Route 與群組</a>
-      <a href="Mcp.dc.html" style="display: flex; align-items: center; min-height: 38px; padding: 0 12px; border-radius: 6px; text-decoration: none; color: #C9CDD6">MCP 設定</a>
-      <a href="Ledger.dc.html" style="display: flex; align-items: center; min-height: 38px; padding: 0 12px; border-radius: 6px; text-decoration: none; color: #C9CDD6">帳本</a>
-      <a href="Logs.dc.html" style="display: flex; align-items: center; min-height: 38px; padding: 0 12px; border-radius: 6px; text-decoration: none; color: #C9CDD6">日誌</a>
-      <a href="Settings.dc.html" style="display: flex; align-items: center; min-height: 38px; padding: 0 12px; border-radius: 6px; text-decoration: none; color: #C9CDD6">設定</a>
-    </nav>
-    <div style="width: 240px; background: #FFFFFF; border-right: 1px solid #E2E5EA; display: flex; flex-direction: column; flex-shrink: 0">
-      <div style="display: flex; justify-content: space-between; align-items: center; padding: 12px 14px 6px"><span style="font-size: 11px; font-weight: 600; color: #5B616E">ROUTE</span><button aria-label="新增 route" style="width: 26px; height: 26px; border: 1px solid #CDD2DA; border-radius: 6px; background: #FFFFFF; cursor: pointer">+</button></div>
-      <button style="text-align: left; border: 0; background: #E8EEFC; padding: 8px 14px; font: inherit; cursor: pointer"><span style="font-weight: 600">coding</span><span style="font-size: 12px; color: #5B616E"> · task</span></button>
-      <button style="text-align: left; border: 0; background: transparent; padding: 8px 14px; font: inherit; cursor: pointer"><span style="font-weight: 600">chat</span><span style="font-size: 12px; color: #5B616E"> · chat</span></button>
-      <button style="text-align: left; border: 0; background: transparent; padding: 8px 14px; font: inherit; cursor: pointer"><span style="font-weight: 600">cheap</span><span style="font-size: 12px; color: #5B616E"> · chat</span></button>
-      <div style="display: flex; justify-content: space-between; align-items: center; padding: 18px 14px 6px; border-top: 1px solid #E2E5EA; margin-top: 10px"><span style="font-size: 11px; font-weight: 600; color: #5B616E">群組（tag 選擇器）</span><button aria-label="新增群組" style="width: 26px; height: 26px; border: 1px solid #CDD2DA; border-radius: 6px; background: #FFFFFF; cursor: pointer">+</button></div>
-      <div style="padding: 6px 14px; display: flex; flex-direction: column; gap: 2px"><span style="font-weight: 600">coding</span><span class="mono" style="font-family: Consolas, ui-monospace, monospace; font-size: 11px; color: #5B616E">all: coding · none: slow</span></div>
-      <div style="padding: 6px 14px; display: flex; flex-direction: column; gap: 2px"><span style="font-weight: 600">general</span><span style="font-family: Consolas, ui-monospace, monospace; font-size: 11px; color: #5B616E">any: chat, cheap</span></div>
-    </div>
-    <main style="flex: 1; min-width: 0; padding: 20px 24px; display: flex; flex-direction: column; gap: 14px; overflow: hidden">
-      <div style="display: flex; align-items: flex-end; justify-content: space-between">
-        <div>
-          <h1 style="margin: 0; font-size: 20px; font-weight: 600">coding</h1>
-          <p style="margin: 2px 0 0; color: #5B616E">目標：群組 coding · 模式 task · 呼叫前檢查預估額度</p>
-        </div>
-        <div style="display: flex; gap: 8px">
-          <button style="min-height: 34px; padding: 0 14px; border-radius: 6px; border: 1px solid #CDD2DA; background: #FFFFFF; font: inherit; font-weight: 600; cursor: pointer">還原預設順序</button>
-          <button style="min-height: 34px; padding: 0 14px; border-radius: 6px; border: 1px solid #CDD2DA; background: #FFFFFF; font: inherit; font-weight: 600; cursor: pointer">Dry-run</button>
-          <button style="min-height: 34px; padding: 0 14px; border-radius: 6px; border: 0; background: #2450D8; color: #FFFFFF; font: inherit; font-weight: 600; cursor: pointer">儲存</button>
-        </div>
-      </div>
-      <p style="margin: 0; font-size: 12px; color: #5B616E">拖曳成員到其他 slot 調整順位；也可選取後按 Alt+↑／Alt+↓。同一 slot 的雲端成員依權重負載平衡。</p>
-      <section style="background: #FFFFFF; border: 1px solid #E2E5EA; border-radius: 8px; overflow: hidden">
-        <div style="padding: 8px 14px; background: #F5F6F8; border-bottom: 1px solid #E2E5EA; font-weight: 600; display: flex; justify-content: space-between"><span>Slot 1</span><span style="font-weight: 400; color: #5B616E; font-size: 12px">訂閱</span></div>
-        <div style="display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-bottom: 1px solid #EEF0F3">
-          <svg width="12" height="16" viewBox="0 0 12 16" fill="#9AA1AD" aria-hidden="true"><circle cx="3" cy="3" r="1.5"/><circle cx="9" cy="3" r="1.5"/><circle cx="3" cy="8" r="1.5"/><circle cx="9" cy="8" r="1.5"/><circle cx="3" cy="13" r="1.5"/><circle cx="9" cy="13" r="1.5"/></svg>
-          <span style="font-weight: 600; width: 140px">claude-cli</span>
-          <span style="font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: #FDF0E1; color: #9A4508">冷卻至 14:00</span>
-          <span style="flex: 1"></span>
-          <label style="display: flex; align-items: center; gap: 6px; color: #5B616E">effort<select style="min-height: 28px; border: 1px solid #CDD2DA; border-radius: 6px; font: inherit"><option>high</option></select></label>
-          <div role="group" aria-label="權重" style="display: flex; border: 1px solid #CDD2DA; border-radius: 6px; overflow: hidden"><button style="border: 0; padding: 4px 10px; background: #2450D8; color: #FFFFFF; font: inherit">高</button><button style="border: 0; border-left: 1px solid #CDD2DA; padding: 4px 10px; background: #FFFFFF; font: inherit">中</button><button style="border: 0; border-left: 1px solid #CDD2DA; padding: 4px 10px; background: #FFFFFF; font: inherit">低</button></div>
-        </div>
-        <div style="display: flex; align-items: center; gap: 12px; padding: 10px 14px">
-          <svg width="12" height="16" viewBox="0 0 12 16" fill="#9AA1AD" aria-hidden="true"><circle cx="3" cy="3" r="1.5"/><circle cx="9" cy="3" r="1.5"/><circle cx="3" cy="8" r="1.5"/><circle cx="9" cy="8" r="1.5"/><circle cx="3" cy="13" r="1.5"/><circle cx="9" cy="13" r="1.5"/></svg>
-          <span style="font-weight: 600; width: 140px">codex-cli</span>
-          <span style="font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: #E5F3EC; color: #1A6B43">可用</span>
-          <span style="flex: 1"></span>
-          <label style="display: flex; align-items: center; gap: 6px; color: #5B616E">effort<select style="min-height: 28px; border: 1px solid #CDD2DA; border-radius: 6px; font: inherit"><option>medium</option></select></label>
-          <div role="group" aria-label="權重" style="display: flex; border: 1px solid #CDD2DA; border-radius: 6px; overflow: hidden"><button style="border: 0; padding: 4px 10px; background: #FFFFFF; font: inherit">高</button><button style="border: 0; border-left: 1px solid #CDD2DA; padding: 4px 10px; background: #2450D8; color: #FFFFFF; font: inherit">中</button><button style="border: 0; border-left: 1px solid #CDD2DA; padding: 4px 10px; background: #FFFFFF; font: inherit">低</button></div>
-        </div>
-      </section>
-      <section style="background: #FFFFFF; border: 1px solid #E2E5EA; border-radius: 8px; overflow: hidden">
-        <div style="padding: 8px 14px; background: #F5F6F8; border-bottom: 1px solid #E2E5EA; font-weight: 600; display: flex; justify-content: space-between"><span>Slot 2</span><span style="font-weight: 400; color: #5B616E; font-size: 12px">API</span></div>
-        <div style="display: flex; align-items: center; gap: 12px; padding: 10px 14px">
-          <svg width="12" height="16" viewBox="0 0 12 16" fill="#9AA1AD" aria-hidden="true"><circle cx="3" cy="3" r="1.5"/><circle cx="9" cy="3" r="1.5"/><circle cx="3" cy="8" r="1.5"/><circle cx="9" cy="8" r="1.5"/><circle cx="3" cy="13" r="1.5"/><circle cx="9" cy="13" r="1.5"/></svg>
-          <span style="font-weight: 600; width: 140px">anthropic-api</span>
-          <span style="font-size: 12px; color: #5B616E">剩 $36.10</span>
-          <span style="flex: 1"></span>
-          <label style="display: flex; align-items: center; gap: 6px; color: #5B616E">effort<select style="min-height: 28px; border: 1px solid #CDD2DA; border-radius: 6px; font: inherit"><option>medium</option></select></label>
-          <div role="group" aria-label="權重" style="display: flex; border: 1px solid #CDD2DA; border-radius: 6px; overflow: hidden"><button style="border: 0; padding: 4px 10px; background: #FFFFFF; font: inherit">高</button><button style="border: 0; border-left: 1px solid #CDD2DA; padding: 4px 10px; background: #2450D8; color: #FFFFFF; font: inherit">中</button><button style="border: 0; border-left: 1px solid #CDD2DA; padding: 4px 10px; background: #FFFFFF; font: inherit">低</button></div>
-        </div>
-      </section>
-      <section style="background: #FFFFFF; border: 2px dashed #9DB3F0; border-radius: 8px; overflow: hidden">
-        <div style="padding: 8px 14px; background: #F5F8FF; border-bottom: 1px solid #E2E5EA; font-weight: 600; display: flex; justify-content: space-between"><span>Slot 3</span><span style="font-weight: 400; color: #5B616E; font-size: 12px">local · 拖放到此</span></div>
-        <div style="display: flex; align-items: center; gap: 12px; padding: 10px 14px">
-          <svg width="12" height="16" viewBox="0 0 12 16" fill="#9AA1AD" aria-hidden="true"><circle cx="3" cy="3" r="1.5"/><circle cx="9" cy="3" r="1.5"/><circle cx="3" cy="8" r="1.5"/><circle cx="9" cy="8" r="1.5"/><circle cx="3" cy="13" r="1.5"/><circle cx="9" cy="13" r="1.5"/></svg>
-          <span style="font-weight: 600; width: 140px">local/qwen</span>
-          <span style="font-size: 12px; color: #5B616E">無預算</span>
-        </div>
-      </section>
-      <section style="background: #FFFFFF; border: 1px solid #E2E5EA; border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 6px">
-        <h2 style="margin: 0; font-size: 13px; font-weight: 600">Dry-run 結果</h2>
-        <div style="font-family: Consolas, ui-monospace, monospace; font-size: 12px; color: #3F4550">claude-cli 略過（冷卻）→ <b style="color: #15171C">codex-cli</b>（slot 1，effort medium）· 預估 0 美元</div>
-      </section>
-    </main>
-  </div>
-  <div style="height: 26px; background: #FFFFFF; border-top: 1px solid #E2E5EA; display: flex; align-items: center; gap: 20px; padding: 0 12px; font-size: 12px; color: #5B616E; flex-shrink: 0">
-    <span style="display: flex; align-items: center; gap: 6px"><svg width="8" height="8" aria-hidden="true"><circle cx="4" cy="4" r="4" fill="#1A8F55"/></svg>閘道執行中 127.0.0.1:8787</span>
-    <span>MCP 連線 2</span>
-  </div>
+<div style="width: 100%; max-width: 1440px; min-height: 800px; margin: 0 auto; box-sizing: border-box; display: flex; flex-direction: column; font-family: 'Segoe UI', 'Microsoft JhengHei UI', 'Microsoft JhengHei', sans-serif; font-size: 13px; color: #1b1b1b; background: #ffffff; border: 1px solid #d1d1d1">
+
+<div style="height: 32px; display: flex; align-items: center; gap: 8px; padding-left: 12px; background: #f3f3f3">
+<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="1.5" width="13" height="13" rx="3" fill="none" stroke="#005fb8" stroke-width="1.5"></rect><path d="M4 10c2-3 4-3 8-5" fill="none" stroke="#005fb8" stroke-width="1.5"></path></svg>
+<span style="flex: 1 1 auto">Spillway 溢流閘 — review</span>
+<span style="display: flex">
+<button type="button" class="hov" aria-label="最小化" style="width: 46px; height: 32px; border: 0; background: transparent; font: inherit">—</button>
+<button type="button" class="hov" aria-label="最大化" style="width: 46px; height: 32px; border: 0; background: transparent; font: inherit">☐</button>
+<button type="button" class="hov" aria-label="關閉" style="width: 46px; height: 32px; border: 0; background: transparent; font: inherit">✕</button>
+</span>
+</div>
+
+<nav aria-label="功能表" style="display: flex; flex-wrap: wrap; gap: 2px; padding: 2px 6px; background: #f7f7f7; border-top: 1px solid #e1e1e1">
+<button type="button" class="hov" style="border: 0; border-radius: 4px; background: transparent; font: inherit; padding: 4px 9px">檔案(<u>F</u>)</button>
+<button type="button" class="hov" style="border: 0; border-radius: 4px; background: transparent; font: inherit; padding: 4px 9px">編輯(<u>E</u>)</button>
+<button type="button" class="hov" style="border: 0; border-radius: 4px; background: transparent; font: inherit; padding: 4px 9px">檢視(<u>V</u>)</button>
+<button type="button" class="hov" style="border: 0; border-radius: 4px; background: transparent; font: inherit; padding: 4px 9px">閘道(<u>G</u>)</button>
+<button type="button" class="hov" style="border: 0; border-radius: 4px; background: transparent; font: inherit; padding: 4px 9px">工具(<u>T</u>)</button>
+<button type="button" class="hov" style="border: 0; border-radius: 4px; background: transparent; font: inherit; padding: 4px 9px">說明(<u>H</u>)</button>
+</nav>
+
+<!-- 此頁的工具列 -->
+<div role="toolbar" aria-label="Route 工具列" style="display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 4px 6px; background: #f7f7f7; border-bottom: 1px solid #e1e1e1">
+<button type="button" class="hov tipwrap" aria-label="新增 route" style="display: flex; align-items: center; justify-content: center; width: 36px; height: 36px; border: 0; border-radius: 4px; background: transparent; font: inherit">
+<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M9 4v10M4 9h10" fill="none" stroke="#1b1b1b" stroke-width="1.4" stroke-linecap="round"></path></svg>
+<span class="tip" aria-hidden="true">新增 route(Ctrl+N)</span>
+</button>
+<button type="button" class="hov tipwrap" aria-label="復原" style="display: flex; align-items: center; justify-content: center; width: 36px; height: 36px; border: 0; border-radius: 4px; background: transparent; font: inherit">
+<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M6 4 2.5 7.5 6 11M3 7.5h7a4.5 4.5 0 0 1 0 9H8" fill="none" stroke="#1b1b1b" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+<span class="tip" aria-hidden="true">復原(Ctrl+Z)</span>
+</button>
+<span aria-hidden="true" style="width: 1px; height: 22px; margin: 0 6px; background: #d1d1d1"></span>
+<button type="button" class="hov" style="display: flex; align-items: center; gap: 6px; height: 36px; border: 0; border-radius: 4px; background: transparent; font: inherit; padding: 0 10px">
+<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M3 3h10l2 2v10H3zM6 3v4h6V3M6 15v-5h6v5" fill="none" stroke="#005fb8" stroke-width="1.4" stroke-linejoin="round"></path></svg><strong>儲存</strong></button>
+<button type="button" class="hov" style="display: flex; align-items: center; gap: 6px; height: 36px; border: 0; border-radius: 4px; background: transparent; font: inherit; padding: 0 10px">
+<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M14 9a5 5 0 1 1-1.5-3.5M14 3v3h-3" fill="none" stroke="#1b1b1b" stroke-width="1.4" stroke-linecap="round"></path></svg>還原預設順序</button>
+<span aria-hidden="true" style="width: 1px; height: 22px; margin: 0 6px; background: #d1d1d1"></span>
+<button type="button" class="hov" style="display: flex; align-items: center; gap: 6px; height: 36px; border: 0; border-radius: 4px; background: transparent; font: inherit; padding: 0 10px">
+<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M5 3l9 6-9 6z" fill="none" stroke="#1b1b1b" stroke-width="1.4" stroke-linejoin="round"></path></svg>試算(dry-run)</button>
+</div>
+
+<div style="display: flex; flex-wrap: wrap; flex: 1 1 auto; min-height: 0">
+
+<div class="sidewrap {{navClass}}">
+<nav aria-label="主要導覽" class="sidepanel">
+<button type="button" class="hov" aria-label="{{toggleLabel}}" aria-expanded="{{expanded}}" onClick="{{toggle}}" style="display: flex; align-items: center; justify-content: center; flex: 0 0 36px; width: 36px; height: 36px; margin-bottom: 4px; border: 0; border-radius: 4px; background: transparent; font: inherit">
+<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M3 5h12M3 9h12M3 13h12" fill="none" stroke="#1b1b1b" stroke-width="1.4" stroke-linecap="round"></path></svg>
+</button>
+<sc-for list="{{nav}}" as="item" hint-placeholder-count="6">
+<a href="{{item.href}}" aria-current="{{item.current}}" class="hov navitem" style="display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 0 11px; border-radius: 4px; text-decoration: none; color: #1b1b1b; background: {{item.bg}}">
+<span aria-hidden="true" style="position: absolute; left: 0; top: 12px; width: 3px; height: 16px; border-radius: 2px; background: {{item.bar}}"></span>
+<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true" style="flex: 0 0 18px"><path d="{{item.icon}}" fill="none" stroke="#1b1b1b" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+<span class="navlabel">{{item.label}}</span>
+</a>
+</sc-for>
+<span style="flex: 1 1 auto"></span>
+<a href="Settings.dc.html" class="hov navitem" style="display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 0 11px; border-radius: 4px; text-decoration: none; color: #1b1b1b">
+<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true" style="flex: 0 0 18px"><circle cx="9" cy="9" r="2.5" fill="none" stroke="#1b1b1b" stroke-width="1.4"></circle><path d="M9 1.5v2.2M9 14.3v2.2M1.5 9h2.2M14.3 9h2.2M3.7 3.7l1.5 1.5M12.8 12.8l1.5 1.5M14.3 3.7l-1.5 1.5M5.2 12.8l-1.5 1.5" fill="none" stroke="#1b1b1b" stroke-width="1.4" stroke-linecap="round"></path></svg>
+<span class="navlabel">設定</span>
+</a>
+</nav>
+</div>
+
+<div style="flex: 999 1 560px; min-width: 0; display: flex; flex-wrap: wrap">
+
+<!-- route 清單 -->
+<section aria-label="route 清單" style="flex: 1 1 220px; max-width: 260px; box-sizing: border-box; padding: 12px; border-right: 1px solid #e1e1e1; background: #ffffff; display: flex; flex-direction: column; gap: 8px">
+<label for="group" style="color: #5c5c5c">群組</label>
+<select id="group" style="font: inherit; height: 32px; padding: 0 6px; border: 1px solid #d1d1d1; border-radius: 4px; background: #ffffff"><option>全部</option><option>coding</option></select>
+<ul style="list-style: none; margin: 4px 0 0; padding: 4px; border: 1px solid #e1e1e1; border-radius: 4px; background: #ffffff; display: flex; flex-direction: column; gap: 2px">
+<li style="padding: 6px 8px; border-radius: 4px; background: #cce4f7">review</li>
+<li class="hov" style="padding: 6px 8px; border-radius: 4px">quick</li>
+<li class="hov" style="padding: 6px 8px; border-radius: 4px">long-context</li>
+</ul>
+</section>
+
+<main style="flex: 999 1 420px; min-width: 0; box-sizing: border-box; padding: 16px 20px; display: flex; flex-direction: column; gap: 14px; background: #ffffff">
+<h1 style="margin: 0; font-size: 20px; font-weight: 600">review</h1>
+
+<!-- InfoBar:未儲存為警告 -->
+<div role="status" style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 8px 8px 12px; border: 1px solid #e1e1e1; border-radius: 4px; background: #fff4ce">
+<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5 15 14H1z" fill="none" stroke="#9d5d00" stroke-width="1.4" stroke-linejoin="round"></path><path d="M8 6v4M8 11.8v.2" stroke="#9d5d00" stroke-width="1.6" stroke-linecap="round"></path></svg>
+<strong style="color: #5e3b00">有未儲存的變更</strong>
+<span style="flex: 1 1 200px; color: #5e3b00">claude-cli 已移到 slot 2。離開此頁前會提示。</span>
+<button type="button" style="font: inherit; height: 30px; padding: 0 12px; border: 1px solid #d1d1d1; border-radius: 4px; background: #ffffff">儲存</button>
+</div>
+
+<label style="display: flex; align-items: center; gap: 8px"><input type="checkbox" checked>預估額度檢查</label>
+
+<!-- 新 slot 區在最上方 -->
+<div style="padding: 14px; border: 1px dashed #b3b3b3; border-radius: 4px; color: #5c5c5c; text-align: center; background: #fafafa">拖到這裡建立新 slot</div>
+
+<sc-for list="{{slots}}" as="slot" hint-placeholder-count="3">
+<section style="position: relative; padding: 16px 10px 10px; border: 1px solid {{slot.border}}; border-radius: 4px; background: #ffffff">
+<h2 style="position: absolute; top: -9px; left: 10px; margin: 0; padding: 0 6px; font-size: 12px; font-weight: 400; color: #5c5c5c; background: #ffffff">{{slot.title}}</h2>
+<div style="display: flex; flex-direction: column; gap: 6px">
+<sc-for list="{{slot.members}}" as="m" hint-placeholder-count="2">
+<div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 6px 8px; border: 1px solid #e1e1e1; border-radius: 4px; background: {{m.bg}}">
+<svg width="12" height="16" viewBox="0 0 12 16" aria-hidden="true"><path d="M4 3v.01M8 3v.01M4 8v.01M8 8v.01M4 13v.01M8 13v.01" stroke="#8a8a8a" stroke-width="2.4" stroke-linecap="round"></path></svg>
+<strong style="flex: 1 1 140px; font-weight: 600">{{m.name}}</strong>
+<span style="padding: 1px 6px; border: 1px solid #d1d1d1; border-radius: 4px; color: #5c5c5c">{{m.kind}}</span>
+<span style="width: 70px">{{m.remaining}}</span>
+<label style="display: flex; align-items: center; gap: 4px">effort <select style="font: inherit; height: 28px; border: 1px solid #d1d1d1; border-radius: 4px; background: #ffffff"><option>{{m.effort}}</option></select></label>
+<label style="display: flex; align-items: center; gap: 4px">權重 <select style="font: inherit; height: 28px; border: 1px solid #d1d1d1; border-radius: 4px; background: #ffffff"><option>{{m.weight}}</option></select></label>
+</div>
+</sc-for>
+</div>
+</section>
+</sc-for>
+</main>
+</div>
+</div>
+
+<footer style="display: flex; flex-wrap: wrap; align-items: center; min-height: 26px; padding: 0 4px; background: #f7f7f7; border-top: 1px solid #e1e1e1; color: #3b3b3b">
+<span style="display: flex; align-items: center; gap: 6px; flex: 2 1 220px; padding: 3px 10px; border-right: 1px solid #d1d1d1"><span aria-hidden="true" style="color: #107c10">●</span>閘道執行中 127.0.0.1:8787</span>
+<span style="flex: 1 1 110px; padding: 3px 10px; border-right: 1px solid #d1d1d1">MCP 連線 2</span>
+<span style="flex: 1 1 120px; padding: 3px 10px; border-right: 1px solid #d1d1d1">進行中請求 1</span>
+<span style="flex: 3 1 260px; padding: 3px 10px">資料目錄 %LOCALAPPDATA%\spillway\spillway</span>
+</footer>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+<script type="text/x-dc" data-dc-script data-props='{"sidebarCollapsed":{"editor":"boolean","default":true,"section":"側欄"},"$preview":{"width":1280,"height":800}}'>
 class Component extends DCLogic {
-renderVals() {
-return {};
-}
+  renderVals() {
+    const collapsed = this.state?.collapsed ?? (this.props.sidebarCollapsed ?? true);
+    const icons = {
+      home: 'M2.5 8 9 2.5 15.5 8M4 7v8h4v-4h2v4h4V7',
+      members: 'M6.5 8a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM2 15c.6-2.6 2.4-4 4.5-4s3.9 1.4 4.5 4M12 4.5a2 2 0 1 1 0 4M13 11c1.6.3 2.6 1.6 3 3.5',
+      routes: 'M3 4h7M3 9h12M3 14h9M12 2l2 2-2 2M13 12l2 2-2 2',
+      mcp: 'M6 3v4M12 3v4M4 7h10v3a5 5 0 0 1-10 0zM9 15v2',
+      ledger: 'M4 2.5h10v13H4zM6.5 6h5M6.5 9h5M6.5 12h3',
+      logs: 'M3 4h12M3 8h12M3 12h8M3 16h5'
+    };
+    const items = [
+      ['總覽', 'home', 'Main.dc.html'], ['成員', 'members', 'Members.dc.html'], ['Route 與群組', 'routes', 'Routes.dc.html'],
+      ['MCP 設定', 'mcp', 'Mcp.dc.html'], ['帳本', 'ledger', 'Ledger.dc.html'], ['日誌', 'logs', 'Logs.dc.html']
+    ];
+    const nav = items.map(([label, icon, href], i) => ({
+      label, href, icon: icons[icon],
+      current: i === 2 ? 'page' : 'false',
+      bg: i === 2 ? '#e5e5e5' : 'transparent',
+      bar: i === 2 ? '#005fb8' : 'transparent'
+    }));
+    const m = (name, kind, remaining, effort, weight, moved) => ({
+      name, kind, remaining, effort, weight, bg: moved ? '#eff6fc' : '#ffffff'
+    });
+    return {
+      navClass: collapsed ? 'collapsed' : '',
+      expanded: collapsed ? 'false' : 'true',
+      toggleLabel: collapsed ? '展開側欄' : '摺疊側欄',
+      toggle: () => this.setState({ collapsed: !collapsed }),
+      nav,
+      slots: [
+        { title: 'Slot 1 · 訂閱', border: '#e1e1e1', members: [m('codex-cli', '訂閱 CLI', '不回報', 'high', '高', false)] },
+        { title: 'Slot 2 · API', border: '#005fb8', members: [
+          m('anthropic-api', 'API', '$36.10', 'medium', '中', false),
+          m('openai-api', 'API', '$18.20', 'medium', '高', false),
+          m('claude-cli', '訂閱 CLI', '0%', 'high', '高', true)
+        ] },
+        { title: 'Slot 3 · local', border: '#e1e1e1', members: [m('local/qwen', 'local', '無限制', '不指定', '中', false)] }
+      ]
+    };
+  }
 }
 </script>
 </body>

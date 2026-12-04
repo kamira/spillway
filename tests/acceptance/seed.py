@@ -31,6 +31,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from tests.blackbox.control import iso
+from tests.blackbox.harness import require_implemented
 
 ROUTE = "nfr"
 TAG = "nfr"
@@ -109,11 +110,13 @@ def seed_nfr_dataset(serve: Any, now: datetime, fake_base_url: str, *,
     with serve.http() as c:
         for d in deps:
             r = c.post("/api/deployments", json=d)
+            require_implemented(r)   # 端點不存在(Rust 未移植)以 EndpointNotImplemented 回報(CHG-20261201-02 T10)
             if r.status_code != 201:
                 raise RuntimeError(f"建立成員 {d['id']} 失敗:{r.status_code} {r.text}")
         r = c.post("/api/routes", json={"name": ROUTE, "target": {"tags": {"all": [], "any": [TAG], "none": []}},
                                         "mode": "chat", "tags": [], "record_context": None,
                                         "budget_precheck": True})
+        require_implemented(r)
         if r.status_code != 201:
             raise RuntimeError(f"建立 route 失敗:{r.status_code} {r.text}")
     month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)

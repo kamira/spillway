@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>首次設定精靈</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#005fb8}a:hover{color:#003e78}
+.hov:hover{background:#e8e8e8 !important}
+.btn{font:inherit;height:30px;min-width:88px;padding:0 12px;border:1px solid #d1d1d1;border-radius:4px;background:#ffffff;color:#1b1b1b}
+</style>
+</helmet>
+<div style="width: 720px; height: 520px; box-sizing: border-box; display: flex; flex-direction: column; font-family: 'Segoe UI', 'Microsoft JhengHei UI', 'Microsoft JhengHei', sans-serif; font-size: 13px; color: #1b1b1b; background: #ffffff; border: 1px solid #d1d1d1; box-shadow: 0 8px 24px rgba(0,0,0,.18)">
+
+<div style="height: 32px; flex: 0 0 32px; display: flex; align-items: center; padding-left: 12px; background: #f3f3f3">
+<span style="flex: 1 1 auto">Spillway 首次設定精靈</span>
+<button type="button" class="hov" aria-label="關閉" style="width: 46px; height: 32px; border: 0; background: transparent; font: inherit">✕</button>
+</div>
+
+<!-- XP 精靈內頁:頂端標題橫幅 -->
+<div style="display: flex; align-items: center; gap: 12px; padding: 12px 18px; border-top: 1px solid #e1e1e1; border-bottom: 1px solid #e1e1e1; background: #ffffff">
+<div style="flex: 1 1 auto">
+<div style="font-weight: 600">測試呼叫</div>
+<div style="color: #5c5c5c; padding-left: 14px">用剛加入的成員送一次簡短的請求,確認金鑰與連線可用。</div>
+</div>
+<svg width="40" height="40" viewBox="0 0 40 40" aria-hidden="true"><rect x="4" y="6" width="32" height="24" rx="3" fill="none" stroke="#005fb8" stroke-width="2"></rect><path d="M12 34h16M20 30v4M15 18l4 4 7-8" fill="none" stroke="#005fb8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+</div>
+
+<div style="flex: 1 1 auto; min-height: 0; display: flex">
+<!-- 步驟清單 -->
+<ol aria-label="步驟" style="flex: 0 0 180px; margin: 0; padding: 16px 12px 16px 30px; box-sizing: border-box; background: #f7f7f7; border-right: 1px solid #e1e1e1; display: flex; flex-direction: column; gap: 10px">
+<li style="color: #5c5c5c">新增成員 ✓</li>
+<li aria-current="step" style="font-weight: 600; color: #005fb8">測試呼叫</li>
+<li>建立 route</li>
+<li>完成</li>
+</ol>
+
+<div style="flex: 1 1 auto; min-width: 0; box-sizing: border-box; padding: 18px 20px; display: flex; flex-direction: column; gap: 12px">
+<div style="display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 6px 10px">
+<span style="color: #5c5c5c">成員</span><span>anthropic-api(Claude Sonnet)</span>
+<span style="color: #5c5c5c">憑證</span><span>Windows 認證管理員 · keyring:spillway:anthropic</span>
+</div>
+<div>
+<button type="button" class="btn">送出測試呼叫</button>
+</div>
+<div role="status" style="display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid #e1e1e1; border-radius: 4px; background: #dff6dd">
+<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" style="margin-top: 2px"><circle cx="8" cy="8" r="6.5" fill="none" stroke="#0e5a0e" stroke-width="1.4"></circle><path d="m5 8 2 2 4-4" fill="none" stroke="#0e5a0e" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+<div style="color: #0e5a0e">
+<div><strong>呼叫成功</strong>,耗時 1.8 秒,花費 $0.0004。</div>
+<div>回應:「Spillway 連線測試成功。」</div>
+</div>
+</div>
+<p style="margin: 0; color: #5c5c5c">失敗時會在這裡顯示原因(例如金鑰無效、無法連線),可回上一步修改成員。</p>
+</div>
+</div>
+
+<!-- XP 精靈按鈕:上一步、下一步、取消 -->
+<div style="display: flex; justify-content: flex-end; gap: 8px; padding: 10px 12px; border-top: 1px solid #e1e1e1; background: #f7f7f7">
+<button type="button" class="btn">&lt; 上一步(<u>B</u>)</button>
+<button type="button" class="btn" style="background: #005fb8; border-color: #005fb8; color: #ffffff">下一步(<u>N</u>) &gt;</button>
+<button type="button" class="btn" style="margin-left: 8px">取消</button>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":720,"height":520}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import shutil
 import sqlite3
@@ -106,6 +107,23 @@ def _log_lines(stderr: bytes) -> list[str]:
     return [ln for ln in text.split("\n") if ln.startswith((LOG_PREFIX, LOG_CONT_PREFIX)) or ln == LOG_BARE]
 
 
+_PANIC_RE = re.compile(r"^thread '.*' panicked at ")
+
+
+def _panic_lines(stderr: bytes) -> list[str]:
+    """Rust panic 區塊:標頭行起到空行為止(`RUST_BACKTRACE` 開啟時含 backtrace);只供 sentinel 掃描(已知限制 20)。"""
+    out: list[str] = []
+    inside = False
+    for ln in stderr.decode("utf-8", errors="replace").split("\n"):
+        if _PANIC_RE.match(ln):
+            inside = True
+        elif inside and not ln.strip():
+            inside = False
+        if inside:
+            out.append(ln)
+    return out
+
+
 def _model_credentials(scenario: Scenario) -> dict[str, bool]:
     """語料建立成員的請求決定「成員是否有 `credential_ref`」(15.3.3)。"""
     out: dict[str, bool] = {}
@@ -184,6 +202,7 @@ def run_scenario(scenario: Scenario, cmd: Sequence[str] | None = None, *, keep_r
         except AssertionError as exc:
             raise RunnerError(f"{scenario.name}: serve 未正常結束:{type(exc).__name__}") from None
         capture.log_lines = _log_lines(serve.stderr_bytes())
+        capture.panic_lines = _panic_lines(serve.stderr_bytes())
         return capture
     finally:
         fake.stop()

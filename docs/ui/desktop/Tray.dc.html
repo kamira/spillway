@@ -10,49 +10,38 @@
 <helmet>
 <style>
 body{margin:0}
-a{color:#2450D8}a:hover{color:#1A3BA6}
+a{color:#0058b0}a:hover{color:#003d7a}
 </style>
 </helmet>
-<div style="width: 360px; height: 520px; box-sizing: border-box; background: #FFFFFF; border: 1px solid #C9CDD6; border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; font-family: 'Segoe UI Variable', 'Segoe UI', 'Noto Sans TC', 'Microsoft JhengHei', system-ui, sans-serif; font-size: 13px; color: #15171C; line-height: 1.45">
-  <div style="padding: 14px 16px; border-bottom: 1px solid #E2E5EA; display: flex; justify-content: space-between; align-items: center">
-    <div>
-      <div style="font-weight: 600; font-size: 14px">Spillway</div>
-      <div style="font-size: 12px; color: #5B616E; display: flex; align-items: center; gap: 6px"><svg width="8" height="8" aria-hidden="true"><circle cx="4" cy="4" r="4" fill="#1A8F55"/></svg>執行中 · 127.0.0.1:8787</div>
-    </div>
-    <span style="font-size: 12px; color: #5B616E">今日 $1.42</span>
-  </div>
-  <div style="padding: 10px 16px; display: flex; flex-direction: column; gap: 10px; flex: 1">
-    <div style="display: flex; flex-direction: column; gap: 4px">
-      <div style="display: flex; justify-content: space-between"><span style="font-weight: 600">claude-cli</span><span style="font-size: 12px; color: #9A4508">冷卻至 14:00</span></div>
-      <div style="height: 6px; background: #EEF0F3; border-radius: 999px"></div>
-    </div>
-    <div style="display: flex; flex-direction: column; gap: 4px">
-      <div style="display: flex; justify-content: space-between"><span style="font-weight: 600">codex-cli</span><span style="font-size: 12px; color: #1A6B43">可用</span></div>
-      <div style="height: 6px; background: #EEF0F3; border-radius: 999px"></div>
-    </div>
-    <div style="display: flex; flex-direction: column; gap: 4px">
-      <div style="display: flex; justify-content: space-between"><span style="font-weight: 600">anthropic-api</span><span style="font-size: 12px; color: #5B616E">$36.10</span></div>
-      <div style="height: 6px; background: #EEF0F3; border-radius: 999px; overflow: hidden"><div style="width: 72%; height: 100%; background: #2450D8"></div></div>
-    </div>
-    <div style="display: flex; flex-direction: column; gap: 4px">
-      <div style="display: flex; justify-content: space-between"><span style="font-weight: 600">openai-api</span><span style="font-size: 12px; color: #5B616E">$18.20</span></div>
-      <div style="height: 6px; background: #EEF0F3; border-radius: 999px; overflow: hidden"><div style="width: 91%; height: 100%; background: #2450D8"></div></div>
-    </div>
-    <div style="display: flex; justify-content: space-between"><span style="font-weight: 600">local/qwen</span><span style="font-size: 12px; color: #5B616E">無預算</span></div>
-  </div>
-  <div style="border-top: 1px solid #E2E5EA; display: flex; flex-direction: column; padding: 6px">
-    <a href="Main.dc.html" style="display: flex; align-items: center; min-height: 36px; padding: 0 10px; border-radius: 6px; color: #15171C; text-decoration: none; font-weight: 600">開啟主視窗</a>
-    <button style="text-align: left; min-height: 36px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; font: inherit; cursor: pointer">清除所有冷卻</button>
-    <button style="text-align: left; min-height: 36px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; font: inherit; cursor: pointer">暫停閘道</button>
-    <button style="text-align: left; min-height: 36px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; font: inherit; cursor: pointer; color: #A12B2B">結束 Spillway</button>
-  </div>
+<div style="width: 360px; height: 340px; box-sizing: border-box; padding: 16px; display: flex; align-items: flex-end; justify-content: flex-end; background: #dfe6ee; font-family: 'Segoe UI', 'Microsoft JhengHei UI', 'Microsoft JhengHei', sans-serif; font-size: 13px; color: #1b1b1b">
+<div role="menu" aria-label="Spillway 系統匣選單" style="width: 280px; box-sizing: border-box; padding: 4px; border: 1px solid #e1e1e1; border-radius: 4px; background: #ffffff; box-shadow: 0 4px 12px rgba(0,0,0,0.14)">
+<div style="display: flex; gap: 8px; align-items: center; padding: 6px 8px 6px 4px">
+<span style="width: 22px; text-align: center; color: #107c10" aria-hidden="true">●</span>
+<div style="display: flex; flex-direction: column">
+<strong>Spillway · 閘道執行中</strong>
+<span style="color: #5c5c5c">今日 API 花費 $1.42</span>
+</div>
+</div>
+<div aria-hidden="true" style="height: 1px; margin: 3px 2px; background: #c8c8c8"></div>
+<div style="display: flex; flex-direction: column; gap: 5px; padding: 4px 8px 6px 30px">
+<div style="display: flex; justify-content: space-between"><span>claude-cli</span><span style="color: #a4262c">冷卻至 14:00</span></div>
+<div style="display: flex; justify-content: space-between; align-items: center"><span>anthropic-api</span><span aria-hidden="true" style="width: 90px; height: 6px; border-radius: 3px; background: #e8e8e8; overflow: hidden"><span style="display: block; height: 6px; width: 72%; background: #0f7b0f"></span></span></div>
+<div style="display: flex; justify-content: space-between; align-items: center"><span>openai-api</span><span aria-hidden="true" style="width: 90px; height: 6px; border-radius: 3px; background: #e8e8e8; overflow: hidden"><span style="display: block; height: 6px; width: 91%; background: #0f7b0f"></span></span></div>
+</div>
+<div aria-hidden="true" style="height: 1px; margin: 3px 2px; background: #c8c8c8"></div>
+<button type="button" role="menuitem" style="display: block; width: 100%; text-align: left; font: inherit; font-weight: 600; padding: 6px 8px 6px 30px; border: 0; border-radius: 4px; background: #e8e8e8; color: #1b1b1b">開啟主視窗</button>
+<button type="button" role="menuitem" style="display: block; width: 100%; text-align: left; font: inherit; padding: 6px 8px 6px 30px; border: 0; background: transparent">清除所有冷卻</button>
+<button type="button" role="menuitem" style="display: block; width: 100%; text-align: left; font: inherit; padding: 6px 8px 6px 30px; border: 0; background: transparent">暫停閘道</button>
+<div aria-hidden="true" style="height: 1px; margin: 3px 2px; background: #c8c8c8"></div>
+<button type="button" role="menuitem" style="display: block; width: 100%; text-align: left; font: inherit; padding: 6px 8px 6px 30px; border: 0; background: transparent">結束(<u>X</u>)</button>
+</div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":360,"height":520}}'>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":360,"height":340}}'>
 class Component extends DCLogic {
-renderVals() {
-return {};
-}
+  renderVals() {
+    return {};
+  }
 }
 </script>
 </body>
