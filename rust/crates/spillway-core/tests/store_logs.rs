@@ -1,8 +1,12 @@
 //! CHG-20261207-06:`store::logs`(日誌檔格式、遮罩、寫入、輪替、保存、讀取)。一律用暫存目錄,不碰真實資料目錄。
 
 use spillway_core::store::logs::{
-    Component, GatewayFailure, ImportMode, Level, LogEntry, LogEvent, MASK, SkipReason, UpstreamFailure, Weight, encode, parse_line, redact,
+    Component, GatewayFailure, ImportMode, Level, LogEntry, LogEvent, LogPolicy, LogWriter, MASK, SkipReason, UpstreamFailure, Weight, encode, logs_dir,
+    parse_line, redact,
 };
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 /// 2026-12-02T04:41:07.912Z
 const TS: i64 = 1_796_186_467_912;
@@ -195,4 +199,156 @@ fn cross_redact_matches_python() {
         let (text, hit) = redact(c["text"].as_str().unwrap(), &secrets);
         assert_eq!((text.as_str(), hit), (c["want"].as_str().unwrap(), c["hit"].as_bool().unwrap()));
     }
+}
+
+// ── T2:寫入、輪替、保存 ───────────────────────────────────
+
+const DAY: i64 = 86_400_000;
+
+struct Tmp(PathBuf);
+impl Tmp {
+    fn new(tag: &str) -> Tmp {
+        let d = std::env::temp_dir().join(format!("spillway-logs-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        Tmp(d)
+    }
+}
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn names(data_dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> =
+        std::fs::read_dir(logs_dir(data_dir)).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    v.sort();
+    v
+}
+
+/// 可撥動時鐘的寫入端。
+fn writer(data_dir: &Path, policy: LogPolicy) -> (LogWriter, Arc<AtomicI64>) {
+    let now = Arc::new(AtomicI64::new(TS));
+    let n = now.clone();
+    (LogWriter::open_with_clock(data_dir, policy, Box::new(move || n.load(Ordering::SeqCst))).unwrap(), now)
+}
+
+fn closed(i: usize) -> LogEvent {
+    LogEvent::McpSessionClosed { group: format!("g{i}") }
+}
+
+fn read_entries(data_dir: &Path) -> Vec<LogEntry> {
+    names(data_dir)
+        .iter()
+        .flat_map(|n| std::fs::read_to_string(logs_dir(data_dir).join(n)).unwrap().lines().map(str::to_owned).collect::<Vec<_>>())
+        .filter_map(|l| parse_line(&l))
+        .collect()
+}
+
+#[test]
+fn default_policy_is_14_days_10_mb() {
+    assert_eq!(LogPolicy::default(), LogPolicy { retention_days: 14, max_file_bytes: 10 * 1024 * 1024 });
+}
+
+#[test]
+fn files_roll_over_by_utc_day_and_size_without_renaming() {
+    let d = Tmp::new("roll");
+    let size = encode(TS, &closed(0), &[]).len() as u64;
+    let (w, now) = writer(&d.0, LogPolicy { retention_days: 14, max_file_bytes: size * 2 });
+    for i in 0..5 {
+        w.write(&closed(i), &[]).unwrap();
+    }
+    assert_eq!(names(&d.0), ["spillway-20261202-001.jsonl", "spillway-20261202-002.jsonl", "spillway-20261202-003.jsonl"]);
+    for n in names(&d.0) {
+        assert!(std::fs::metadata(logs_dir(&d.0).join(n)).unwrap().len() <= size * 2);
+    }
+    now.fetch_add(DAY, Ordering::SeqCst);
+    w.write(&closed(5), &[]).unwrap();
+    assert_eq!(names(&d.0).last().unwrap(), "spillway-20261203-001.jsonl");
+    let got: Vec<String> = read_entries(&d.0).into_iter().map(|e| e.message).collect();
+    assert_eq!(got, (0..6).map(|i| format!("session 關閉:g{i}")).collect::<Vec<_>>());
+}
+
+#[test]
+fn clock_going_back_keeps_file_order() {
+    let d = Tmp::new("back");
+    let (w, now) = writer(&d.0, LogPolicy::default());
+    w.write(&closed(0), &[]).unwrap();
+    now.fetch_sub(3 * DAY, Ordering::SeqCst);
+    w.write(&closed(1), &[]).unwrap();
+    assert_eq!(names(&d.0), ["spillway-20261202-001.jsonl"]);
+}
+
+#[test]
+fn reopening_continues_the_file_and_repairs_a_half_line() {
+    let d = Tmp::new("repair");
+    writer(&d.0, LogPolicy::default()).0.write(&closed(0), &[]).unwrap();
+    let f = logs_dir(&d.0).join("spillway-20261202-001.jsonl");
+    let mut half = std::fs::read(&f).unwrap();
+    half.extend_from_slice(b"{\"v\":1,\"ts\":\"2026");
+    std::fs::write(&f, half).unwrap();
+    writer(&d.0, LogPolicy::default()).0.write(&closed(1), &[]).unwrap();
+    assert_eq!(names(&d.0).len(), 1);
+    assert_eq!(read_entries(&d.0).len(), 2, "半行之後的事件仍可讀");
+}
+
+#[test]
+fn policy_change_applies_to_next_write() {
+    let d = Tmp::new("policy");
+    let (w, _) = writer(&d.0, LogPolicy::default());
+    w.write(&closed(0), &[]).unwrap();
+    w.set_policy(LogPolicy { retention_days: 14, max_file_bytes: 1 });
+    w.write(&closed(1), &[]).unwrap();
+    assert_eq!(names(&d.0).len(), 2);
+}
+
+#[test]
+fn concurrent_writes_do_not_interleave() {
+    let d = Tmp::new("threads");
+    let (w, _) = writer(&d.0, LogPolicy { retention_days: 14, max_file_bytes: 20_000 });
+    std::thread::scope(|s| {
+        for t in 0..8 {
+            let w = &w;
+            s.spawn(move || (0..1000).for_each(|i| w.write(&closed(t * 1000 + i), &[]).unwrap()));
+        }
+    });
+    let got: std::collections::BTreeSet<String> = read_entries(&d.0).into_iter().map(|e| e.message).collect();
+    assert_eq!(got.len(), 8000);
+    let lines: usize = names(&d.0).iter().map(|n| std::fs::read_to_string(logs_dir(&d.0).join(n)).unwrap().lines().count()).sum();
+    assert_eq!(lines, 8000, "沒有無法解析的行");
+}
+
+#[test]
+fn prune_deletes_only_expired_log_files() {
+    let d = Tmp::new("prune");
+    let (w, _) = writer(&d.0, LogPolicy { retention_days: 14, max_file_bytes: 1 << 20 });
+    w.write(&closed(0), &[]).unwrap();
+    let dir = logs_dir(&d.0);
+    // 今天 12-02:11-18 是第 14 天,保留;11-17 過期
+    for n in [
+        "spillway-20261118-001.jsonl",
+        "spillway-20261117-001.jsonl",
+        "spillway-20261117-1000.jsonl",
+        "spillway-20200101-001.jsonl.bak",
+        "spillway-20200101-1.jsonl",
+        "spillway-20201301-001.jsonl",
+        "spillway-20200101-0001.jsonl",
+        "notes.txt",
+    ] {
+        std::fs::write(dir.join(n), "x").unwrap();
+    }
+    std::fs::create_dir(dir.join("spillway-20200102-001.jsonl")).unwrap();
+    let outside = d.0.join("keep.txt");
+    std::fs::write(&outside, "keep").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, dir.join("spillway-20200103-001.jsonl")).unwrap();
+    assert_eq!(w.prune().unwrap(), 2);
+    let left = names(&d.0);
+    assert!(!left.iter().any(|n| n.starts_with("spillway-20261117")), "{left:?}");
+    assert_eq!(left.len(), 8 + 2 - 2 + usize::from(cfg!(unix)), "{left:?}");
+    assert_eq!(std::fs::read_to_string(outside).unwrap(), "keep");
+    w.set_policy(LogPolicy { retention_days: 0, max_file_bytes: 1 << 20 });
+    w.prune().unwrap();
+    assert!(names(&d.0).contains(&"spillway-20261202-001.jsonl".to_owned()), "0 天視為 1 天:當日的檔案不刪");
 }

@@ -9,7 +9,11 @@
 //!
 //! 正式程式尚未呼叫 [`LogWriter`]:把閘道事件接上由協調 CHG 施作(介面見 CHG-20261207-06)。
 
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -464,4 +468,178 @@ fn bearer_match(text: &str, i: usize) -> Option<(usize, usize)> {
         }
     }
     None
+}
+
+// ── 檔案 ────────────────────────────────────────────────
+
+pub fn logs_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("logs")
+}
+
+/// 日誌檔的身分;順序即時間順序。日期為 `YYYYMMDD` 的整數(UTC)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct FileId {
+    date: u32,
+    seq: u32,
+}
+
+impl FileId {
+    fn name(self) -> String {
+        format!("spillway-{:08}-{:03}.jsonl", self.date, self.seq)
+    }
+
+    /// 檔名必須與 [`name`](Self::name) 產生的完全相同,日期必須存在(刪除過期檔以此為準)。
+    fn parse(name: &str) -> Option<FileId> {
+        let (date, seq) = name.strip_prefix("spillway-")?.strip_suffix(".jsonl")?.split_once('-')?;
+        let id = FileId { date: date.parse().ok()?, seq: seq.parse().ok()? };
+        time::Date::parse(date, format_description!("[year][month][day]")).ok()?;
+        (id.name() == name).then_some(id)
+    }
+}
+
+fn date_of(ms: i64) -> u32 {
+    let d = utc(ms).date();
+    d.year().unsigned_abs() * 10_000 + u32::from(u8::from(d.month())) * 100 + u32::from(d.day())
+}
+
+/// `logs/` 內的日誌檔(一般檔案、檔名符合),舊到新。目錄不存在時為空。
+fn list_files(data_dir: &Path) -> io::Result<Vec<FileId>> {
+    let rd = match fs::read_dir(logs_dir(data_dir)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        r => r?,
+    };
+    let mut v = Vec::new();
+    for e in rd {
+        let e = e?;
+        // DirEntry::file_type 不跟隨連結
+        if let Some(id) = e.file_name().to_str().and_then(FileId::parse).filter(|_| e.file_type().is_ok_and(|t| t.is_file())) {
+            v.push(id);
+        }
+    }
+    v.sort_unstable();
+    Ok(v)
+}
+
+/// 輪替與保存(spec 10.5.3;D-6 可調)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LogPolicy {
+    /// 保存天數;0 視為 1。
+    pub retention_days: u32,
+    pub max_file_bytes: u64,
+}
+
+impl Default for LogPolicy {
+    fn default() -> Self {
+        LogPolicy { retention_days: 14, max_file_bytes: 10 * 1024 * 1024 }
+    }
+}
+
+type Clock = Box<dyn Fn() -> i64 + Send + Sync>;
+
+struct Current {
+    id: FileId,
+    file: File,
+    len: u64,
+}
+
+struct WriterState {
+    policy: LogPolicy,
+    current: Option<Current>,
+}
+
+/// 日誌寫入端。同一資料目錄只能有一個(由 `spillway.lock` 保證);可跨執行緒共用。
+/// `write` 是同步的檔案 I/O:不要在非同步工作或 GUI 執行緒直接呼叫。
+pub struct LogWriter {
+    data_dir: PathBuf,
+    clock: Clock,
+    state: Mutex<WriterState>,
+}
+
+impl LogWriter {
+    pub fn open(data_dir: &Path, policy: LogPolicy) -> io::Result<LogWriter> {
+        Self::open_with_clock(data_dir, policy, Box::new(now_ms))
+    }
+
+    /// 同 [`open`](Self::open),可注入時鐘(Unix 毫秒;測試用)。
+    pub fn open_with_clock(data_dir: &Path, policy: LogPolicy, clock: Clock) -> io::Result<LogWriter> {
+        fs::create_dir_all(logs_dir(data_dir))?;
+        Ok(LogWriter { data_dir: data_dir.to_path_buf(), clock, state: Mutex::new(WriterState { policy, current: None }) })
+    }
+
+    /// 寫一筆事件;`secrets` 為當下已知、不得出現在日誌的值。失敗時下次寫入會重新開檔。
+    pub fn write(&self, event: &LogEvent, secrets: &[&str]) -> io::Result<()> {
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        // 在鎖內取時間:檔案內的順序與時間一致
+        let now = (self.clock)();
+        let line = encode(now, event, secrets);
+        let mut cur = match st.current.take() {
+            Some(c) => c,
+            None => self.open_latest(now)?,
+        };
+        let full = cur.len > 0 && cur.len + line.len() as u64 > st.policy.max_file_bytes;
+        // 時鐘倒退時留在原檔,檔名順序才等於寫入順序
+        if date_of(now) > cur.id.date {
+            cur = self.create(FileId { date: date_of(now), seq: 1 })?;
+        } else if full {
+            cur = self.create(FileId { seq: cur.id.seq + 1, ..cur.id })?;
+        }
+        cur.file.write_all(line.as_bytes())?;
+        cur.len += line.len() as u64;
+        st.current = Some(cur);
+        Ok(())
+    }
+
+    pub fn set_policy(&self, policy: LogPolicy) {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).policy = policy;
+    }
+
+    /// 刪除過期的日誌檔,回傳刪除的檔數。只刪 `logs/` 內檔名完全符合格式的一般檔案;個別檔案刪不掉時繼續,最後回報第一個錯誤。
+    pub fn prune(&self) -> io::Result<usize> {
+        let days = self.state.lock().unwrap_or_else(PoisonError::into_inner).policy.retention_days.max(1);
+        let oldest = date_of((self.clock)() - i64::from(days) * 86_400_000);
+        let (mut n, mut failed) = (0, None);
+        for id in list_files(&self.data_dir)?.into_iter().filter(|id| id.date < oldest) {
+            match fs::remove_file(logs_dir(&self.data_dir).join(id.name())) {
+                Ok(()) => n += 1,
+                Err(e) => failed = failed.or(Some(e)),
+            }
+        }
+        failed.map_or(Ok(n), Err)
+    }
+
+    /// 接續最新的檔案;最後一行沒有換行(當機留下的半行)時先補上。沒有檔案時建立當日的第一個。
+    fn open_latest(&self, now: i64) -> io::Result<Current> {
+        let Some(id) = list_files(&self.data_dir)?.pop() else {
+            return self.create(FileId { date: date_of(now), seq: 1 });
+        };
+        let mut file = OpenOptions::new().read(true).append(true).open(logs_dir(&self.data_dir).join(id.name()))?;
+        let mut len = file.metadata()?.len();
+        if len > 0 {
+            let mut last = [0];
+            file.seek(SeekFrom::End(-1))?;
+            file.read_exact(&mut last)?;
+            if last != *b"\n" {
+                file.write_all(b"\n")?;
+                len += 1;
+            }
+        }
+        Ok(Current { id, file, len })
+    }
+
+    fn create(&self, mut id: FileId) -> io::Result<Current> {
+        let mut opts = OpenOptions::new();
+        opts.append(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+        loop {
+            match opts.open(logs_dir(&self.data_dir).join(id.name())) {
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => id.seq += 1,
+                r => return Ok(Current { id, file: r?, len: 0 }),
+            }
+        }
+    }
+}
+
+fn now_ms() -> i64 {
+    i64::try_from(OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).unwrap_or(0)
 }
