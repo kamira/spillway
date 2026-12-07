@@ -1,0 +1,171 @@
+// D-5 帳本的表格(CHG-20261207-04 決策 10)。樣式同共用的 DataTable,另外:結果欄有顏色、只有時間欄可排序、
+// 視窗太窄時水平捲動(表頭跟著移動)、可捲到指定列。
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../../theme.slint";
+
+export struct LedgerRowView {
+    time: string,
+    route: string,
+    member: string,
+    slot: string,
+    status: string,
+    // 0 成功(綠)、1 略過(灰)、2 失敗(紅)
+    kind: int,
+    tokens: string,
+    cost: string,
+    latency: string,
+}
+
+component LedgerCell inherits Rectangle {
+    in property <string> text;
+    in property <bool> numeric;
+    in property <int> weight: 400;
+    in property <color> ink: Theme.ink;
+    Text {
+        x: 8px;
+        width: parent.width - 16px;
+        text: root.text;
+        color: root.ink;
+        font-weight: root.weight;
+        horizontal-alignment: root.numeric ? right : left;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+export component LedgerTable inherits Rectangle {
+    in property <[LedgerRowView]> rows;
+    in property <int> selected: -1;
+    in property <bool> oldest-first;
+    // reveal-seq 改變時捲到 reveal-row
+    in property <int> reveal-row;
+    in property <int> reveal-seq;
+    callback row-clicked(int);
+    callback sort-clicked();
+
+    property <length> row-height: 30px;
+    property <length> flex: max(100px, (root.width - 650px) / 2);
+    property <length> w-time: 150px;
+    property <length> w-slot: 50px;
+    property <length> w-status: 140px;
+    property <length> w-tokens: 140px;
+    property <length> w-cost: 90px;
+    property <length> w-latency: 80px;
+
+    function reveal(row: int) {
+        sv.content-y = -max(0px, min(root.rows.length * root.row-height - sv.visible-height, row * root.row-height - sv.visible-height / 2));
+    }
+
+    changed reveal-seq => {
+        root.reveal(root.reveal-row);
+    }
+    init => {
+        if root.selected > 0 {
+            root.reveal(root.selected);
+        }
+    }
+
+    accessible-role: table;
+    accessible-label: "帳本紀錄";
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: Theme.line;
+    border-radius: 4px;
+    clip: true;
+    VerticalLayout {
+        padding: 1px;
+        Rectangle {
+            height: 32px;
+            background: Theme.chrome;
+            clip: true;
+            HorizontalLayout {
+                x: sv.content-x;
+                width: sv.content-width;
+                alignment: start;
+                sort := Rectangle {
+                    width: root.w-time;
+                    accessible-role: button;
+                    accessible-label: root.oldest-first ? "時間,舊到新" : "時間,新到舊";
+                    accessible-action-default => {
+                        root.sort-clicked();
+                    }
+                    background: ta.has-hover ? Theme.hover : transparent;
+                    LedgerCell {
+                        text: root.oldest-first ? "時間 ▲" : "時間 ▼";
+                        weight: 600;
+                        width: 100%;
+                        height: 100%;
+                    }
+
+                    ta := TouchArea {
+                        clicked => {
+                            root.sort-clicked();
+                        }
+                    }
+                }
+
+                LedgerCell { width: root.flex; text: "Route"; weight: 600; }
+                LedgerCell { width: root.flex; text: "成員"; weight: 600; }
+                LedgerCell { width: root.w-slot; text: "slot"; weight: 600; }
+                LedgerCell { width: root.w-status; text: "結果"; weight: 600; }
+                LedgerCell { width: root.w-tokens; text: "token 入/出"; weight: 600; numeric: true; }
+                LedgerCell { width: root.w-cost; text: "花費"; weight: 600; numeric: true; }
+                LedgerCell { width: root.w-latency; text: "耗時"; weight: 600; numeric: true; }
+            }
+
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: Theme.line;
+            }
+        }
+
+        sv := ScrollView {
+            min-height: 60px;
+            content-width: max(self.visible-width, root.w-time + 2 * root.flex + root.w-slot + root.w-status + root.w-tokens + root.w-cost + root.w-latency);
+            content-height: max(self.visible-height, root.rows.length * root.row-height);
+            for r[i] in root.rows: Rectangle {
+                y: i * root.row-height;
+                height: root.row-height;
+                width: sv.content-width;
+                background: root.selected == i ? Theme.row-selected : (rta.has-hover ? Theme.hover : transparent);
+                accessible-role: list-item;
+                accessible-label: r.time + " " + r.route + " " + r.member + " " + r.status;
+                accessible-item-index: i;
+                accessible-item-selectable: true;
+                accessible-item-selected: root.selected == i;
+                accessible-action-default => {
+                    root.row-clicked(i);
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    LedgerCell { width: root.w-time; text: r.time; }
+                    LedgerCell { width: root.flex; text: r.route; }
+                    LedgerCell { width: root.flex; text: r.member; }
+                    LedgerCell { width: root.w-slot; text: r.slot; }
+                    LedgerCell {
+                        width: root.w-status;
+                        text: r.status;
+                        ink: r.kind == 0 ? Theme.success : r.kind == 1 ? Theme.muted : Theme.danger;
+                    }
+
+                    LedgerCell { width: root.w-tokens; text: r.tokens; numeric: true; }
+                    LedgerCell { width: root.w-cost; text: r.cost; numeric: true; }
+                    LedgerCell { width: root.w-latency; text: r.latency; numeric: true; }
+                }
+
+                rta := TouchArea {
+                    clicked => {
+                        root.row-clicked(i);
+                    }
+                }
+
+                Rectangle {
+                    y: parent.height - 1px;
+                    height: 1px;
+                    background: Theme.row-line;
+                }
+            }
+        }
+    }
+}
