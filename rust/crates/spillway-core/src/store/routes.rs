@@ -11,6 +11,8 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 use serde_json::Value;
 
+use super::catalog::{self, MemberEntry};
+
 /// tag 條件(spec 1.2)。空清單不限制;`none` 排除。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Selector {
@@ -282,7 +284,7 @@ pub fn group_name_problem(name: &str) -> Option<&'static str> {
 pub fn route_name_problem(name: &str) -> Option<&'static str> {
     if bad_length(name) {
         Some("route 名稱須為 1–200 字")
-    } else if name.chars().any(|c| c.is_whitespace() || matches!(c, '/' | ':' | '\u{1c}'..='\u{1f}')) {
+    } else if name.chars().any(|c| c.is_whitespace() || matches!(c, '/' | ':')) {
         Some("route 名稱不可含空白、/ 或 :")
     } else {
         None
@@ -309,22 +311,28 @@ fn matches_selector(s: &Selector, tags: &BTreeSet<String>) -> bool {
         && !s.none.iter().any(|t| tags.contains(t))
 }
 
-fn member_ids(conn: &Connection, selector: &Selector) -> RoutesResult<BTreeSet<String>> {
+/// 符合選擇器的成員(含停用),依 id 排序。
+pub fn preview_members(conn: &Connection, selector: &Selector) -> RoutesResult<Vec<MemberEntry>> {
     let mut tags: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut st = conn.prepare("SELECT d.id, t.tag FROM deployments d LEFT JOIN deployment_tags t ON t.deployment_id = d.id")?;
+    let mut st = conn.prepare("SELECT deployment_id, tag FROM deployment_tags")?;
     let mut rows = st.query([])?;
     while let Some(r) = rows.next()? {
-        let have = tags.entry(r.get(0)?).or_default();
-        have.extend(r.get::<_, Option<String>>(1)?);
+        tags.entry(r.get(0)?).or_default().insert(r.get(1)?);
     }
-    Ok(tags.into_iter().filter(|(_, have)| matches_selector(selector, have)).map(|(id, _)| id).collect())
+    let untagged = BTreeSet::new();
+    let mut members = catalog::members(conn)?;
+    members.retain(|m| matches_selector(selector, tags.get(&m.id).unwrap_or(&untagged)));
+    Ok(members)
 }
 
-/// 目標的選擇器;參照的群組不存在時回 `None`(沒有任何成員)。
-fn selector_of(conn: &Connection, target: &Target) -> RoutesResult<Option<Selector>> {
+/// 目標的全部成員;參照的群組不存在時為空。
+fn members_of(conn: &Connection, target: &Target) -> RoutesResult<Vec<MemberEntry>> {
     match target {
-        Target::Tags(s) => Ok(Some(s.clone())),
-        Target::Group(name) => Ok(find_group(conn, name)?.map(|g| g.selector)),
+        Target::Tags(s) => preview_members(conn, s),
+        Target::Group(name) => match find_group(conn, name)? {
+            Some(g) => preview_members(conn, &g.selector),
+            None => Ok(vec![]),
+        },
     }
 }
 
@@ -530,10 +538,7 @@ fn check_order(conn: &Connection, target: &Target, slots: &[Vec<OrderEntry>]) ->
     if let Some(dup) = slots.iter().flatten().find(|e| !seen.insert(e.deployment.as_str())) {
         return Err(RoutesError::Invalid(format!("成員 {} 重複出現", dup.deployment)));
     }
-    let members = match selector_of(conn, target)? {
-        Some(s) => member_ids(conn, &s)?,
-        None => BTreeSet::new(),
-    };
+    let members: BTreeSet<String> = members_of(conn, target)?.into_iter().map(|m| m.id).collect();
     let outside: Vec<String> =
         slots.iter().flatten().filter(|e| !members.contains(&e.deployment)).map(|e| e.deployment.clone()).collect();
     if outside.is_empty() { Ok(()) } else { Err(RoutesError::NotInTarget(outside)) }
@@ -545,4 +550,61 @@ pub fn delete_route(conn: &Connection, name: &str) -> RoutesResult<()> {
         0 => Err(RoutesError::NotFound(format!("route {name} "))),
         _ => Ok(()),
     }
+}
+
+// ---------------------------------------------------------------- 靜態順序(4.3、9.2.8)
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedEntry {
+    pub member: MemberEntry,
+    pub effort: Option<Effort>,
+    pub weight: Weight,
+    /// 有手動順序但這個成員不在其中(4.3.3)。
+    pub unsorted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedSlot {
+    /// 可能不連號。
+    pub number: i64,
+    pub entries: Vec<PlannedEntry>,
+}
+
+/// 目前生效的靜態順序(Python `static_plan`):含停用與冷卻中的成員,只有 chat 排除 cli。
+/// 手動 slot 保留編號;其餘成員依 4.3.2 的層級接在最大 slot 之後。
+pub fn effective_order(conn: &Connection, route: &Route) -> RoutesResult<Vec<PlannedSlot>> {
+    let mut rest: BTreeMap<String, MemberEntry> =
+        members_of(conn, &route.target)?.into_iter().map(|m| (m.id.clone(), m)).collect();
+    let mut slots: BTreeMap<i64, Vec<PlannedEntry>> = BTreeMap::new();
+    for t in &route.targets {
+        if let Some(member) = rest.remove(&t.deployment) {
+            let e = PlannedEntry { member, effort: t.effort, weight: t.weight, unsorted: false };
+            slots.entry(t.slot).or_default().push(e);
+        }
+    }
+    let unsorted = !route.targets.is_empty();
+    let start = route.targets.iter().map(|t| t.slot).max().unwrap_or(0) + 1;
+    let mut next_local = start + 2;
+    for member in rest.into_values() {
+        // 層級編號固定:沒有 cli 時 api 仍為第二層
+        let number = match member.kind.as_str() {
+            "cli" => start,
+            "api" => start + 1,
+            _ => {
+                next_local += 1;
+                next_local - 1
+            }
+        };
+        let e = PlannedEntry { member, effort: None, weight: Weight::Medium, unsorted };
+        slots.entry(number).or_default().push(e);
+    }
+    let chat = route.settings.mode == Mode::Chat;
+    Ok(slots
+        .into_iter()
+        .map(|(number, mut entries)| {
+            entries.retain(|e| !(chat && e.member.kind == "cli"));
+            PlannedSlot { number, entries }
+        })
+        .filter(|s| !s.entries.is_empty())
+        .collect())
 }
