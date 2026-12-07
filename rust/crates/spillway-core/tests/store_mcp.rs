@@ -194,3 +194,264 @@ fn cross_matches_python_output() {
         assert_eq!(&mcp::catalog(&conn, group, port, "spillway").unwrap(), w, "{group}");
     }
 }
+
+// ---------------------------------------------------------------- T4 合併計畫與寫入
+
+use spillway_core::store::mcp::{DiffKind, Variant, WriteError, WritePlan};
+use std::path::{Path, PathBuf};
+
+const SECRET: &str = "sk-test-other-server-0000";
+
+/// 暫存的專案資料夾;`body` 為既有的 `.mcp.json`。
+fn project(tag: &str, body: Option<&str>) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("spillway-mcp-prj-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    if let Some(b) = body {
+        std::fs::write(d.join(".mcp.json"), b).unwrap();
+    }
+    d
+}
+
+fn claude() -> Variant {
+    mcp::config(Tool::ClaudeCode, "coding", 8787, &cmd()).variants.remove(0)
+}
+
+fn plan(d: &Path) -> Result<WritePlan, WriteError> {
+    mcp::plan_write(d, "coding", &claude())
+}
+
+fn read(d: &Path) -> String {
+    std::fs::read_to_string(d.join(".mcp.json")).unwrap()
+}
+
+fn names(d: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    v.sort();
+    v
+}
+
+/// 合併 `before` 後的全文。
+fn merged(tag: &str, before: &str) -> String {
+    let d = project(tag, Some(before));
+    mcp::apply(&plan(&d).unwrap(), false).unwrap();
+    let out = read(&d);
+    std::fs::remove_dir_all(&d).ok();
+    out
+}
+
+#[test]
+fn new_file_gets_the_whole_content() {
+    let d = project("new", None);
+    let p = plan(&d).unwrap();
+    assert!(names(&d).is_empty(), "只產生計畫時不寫任何檔案");
+    assert!(p.diff.iter().all(|l| l.kind == DiffKind::Added));
+    assert_eq!((p.added, p.removed, p.backup_name.as_deref()), (11, 0, None));
+    let done = mcp::apply(&p, true).unwrap();
+    assert_eq!((done.path, done.backup), (d.join(".mcp.json"), None));
+    assert_eq!(read(&d), claude().content + "\n");
+    assert_eq!(names(&d), [".mcp.json"]);
+    std::fs::remove_dir_all(&d).ok();
+}
+
+#[test]
+fn other_servers_and_formatting_stay_byte_identical() {
+    let before = "{\n    \"zeta\": 1,\n    \"mcpServers\": {\n        \"github\": {\"url\":   \"https://x\"}\n    },\n    \"alpha\": [1,2]\n}\n";
+    let want = "{\n    \"zeta\": 1,\n    \"mcpServers\": {\n        \"github\": {\"url\":   \"https://x\"},\n        \"spillway-coding\": {\n            \"type\": \"http\",\n            \"url\": \"http://127.0.0.1:8787/mcp/coding\",\n            \"headers\": {\n                \"Authorization\": \"Bearer ${SPILLWAY_TOKEN}\"\n            }\n        }\n    },\n    \"alpha\": [1,2]\n}\n";
+    assert_eq!(merged("indent4", before), want);
+    // 換行與 BOM 照原檔
+    let crlf = |s: &str| format!("\u{feff}{}", s.replace('\n', "\r\n"));
+    assert_eq!(merged("crlf", &crlf(before)), crlf(want));
+    let tab = |s: &str| s.replace("    ", "\t");
+    assert_eq!(merged("tab", &tab(before)), tab(want));
+}
+
+#[test]
+fn every_layout_merges_to_the_same_value() {
+    let server = serde_json::from_str::<Value>(&claude().content).unwrap()["mcpServers"]["spillway-coding"].clone();
+    for (i, before) in [
+        "{}",
+        "{ \n }\n",
+        "{\"a\":{\"}\":\"\\\"}{\"}}",
+        "{\"mcpServers\":{}}",
+        "{\n  \"mcpServers\": {\n  }\n}",
+        "{\"mcpServers\":{\"x\":{\"args\":[\"]\",\"\\\\\"]}},\"z\":null}",
+        "{\n  \"a\": true\n}",
+        "{\n  \"\\u006dcpServers\": {\"x\": {}}\n}",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut want: Value = serde_json::from_str(before).unwrap();
+        want["mcpServers"]["spillway-coding"] = server.clone();
+        let got = merged(&format!("layout{i}"), before);
+        assert_eq!(serde_json::from_str::<Value>(&got).unwrap(), want, "{before} → {got}");
+    }
+    // 單行檔案維持單行
+    assert!(!merged("oneline", "{\"mcpServers\":{\"x\":{}}}").contains('\n'));
+}
+
+#[test]
+fn same_name_entry_is_replaced_and_second_write_is_a_no_op() {
+    let d = project("replace", Some("{\n  \"mcpServers\": {\n    \"spillway-coding\": {\"url\": \"old\"},\n    \"x\": {}\n  }\n}"));
+    let p = plan(&d).unwrap();
+    assert!(!p.unchanged() && p.removed == 1);
+    assert!(p.diff.iter().any(|l| l.kind == DiffKind::Removed && l.text.contains("old")));
+    mcp::apply(&p, false).unwrap();
+    assert!(read(&d).contains("\n    \"x\": {}\n") && !read(&d).contains("old"));
+    let again = plan(&d).unwrap();
+    assert!(again.unchanged() && again.added == 0 && again.removed == 0);
+    std::fs::remove_dir_all(&d).ok();
+}
+
+#[test]
+fn diff_shows_only_lines_near_the_change() {
+    let far = (0..20).map(|i| format!("  \"k{i}\": {i},\n")).collect::<String>();
+    let d = project("near", Some(&format!("{{\n{far}  \"mcpServers\": {{\n    \"x\": {{}}\n  }}\n}}\n")));
+    let p = plan(&d).unwrap();
+    assert_eq!(p.diff[0].kind, DiffKind::Omitted);
+    assert!(p.diff.iter().all(|l| !l.text.contains("\"k5\"")));
+    assert!(p.diff.iter().any(|l| l.kind == DiffKind::Context && l.text.contains("\"mcpServers\"")));
+    std::fs::remove_dir_all(&d).ok();
+}
+
+#[test]
+fn unsafe_files_are_refused_and_left_alone() {
+    type Check = fn(&WriteError) -> bool;
+    let bad: [(&str, Vec<u8>, Check); 8] = [
+        ("comment", b"{\n  // note\n}".to_vec(), |e| matches!(e, WriteError::Json { line: 2, .. })),
+        ("trailing", b"{\"a\":1,}".to_vec(), |e| matches!(e, WriteError::Json { .. })),
+        ("array", b"[]".to_vec(), |e| matches!(e, WriteError::RootNotObject)),
+        ("servers", b"{\"mcpServers\": []}".to_vec(), |e| matches!(e, WriteError::ServersNotObject)),
+        ("dup-root", b"{\"mcpServers\":{},\"mcpServers\":{}}".to_vec(), |e| matches!(e, WriteError::DuplicateKey)),
+        (
+            "dup-name",
+            b"{\"mcpServers\":{\"spillway-coding\":1,\"spillway-coding\":2}}".to_vec(),
+            |e| matches!(e, WriteError::DuplicateKey),
+        ),
+        ("utf8", vec![b'{', 0xff, b'}'], |e| matches!(e, WriteError::NotUtf8)),
+        ("large", vec![b' '; 1024 * 1024 + 1], |e| matches!(e, WriteError::TooLarge)),
+    ];
+    for (tag, body, expected) in bad {
+        let d = project(tag, None);
+        std::fs::write(d.join(".mcp.json"), &body).unwrap();
+        let e = plan(&d).unwrap_err();
+        assert!(expected(&e), "{tag}: {e:?}");
+        assert_eq!(std::fs::read(d.join(".mcp.json")).unwrap(), body);
+        assert_eq!(names(&d), [".mcp.json"]);
+        std::fs::remove_dir_all(&d).ok();
+    }
+    let d = project("dir", None);
+    std::fs::create_dir(d.join(".mcp.json")).unwrap();
+    assert!(matches!(plan(&d), Err(WriteError::NotRegularFile)));
+    assert!(matches!(plan(&d.join("missing")), Err(WriteError::NoFolder)));
+    assert!(!d.join("missing").exists());
+    assert!(matches!(plan(Path::new(".")), Err(WriteError::NoFolder)), "相對路徑不接受");
+    let user = mcp::config(Tool::Codex, "coding", 8787, &cmd()).variants.remove(0);
+    assert!(matches!(mcp::plan_write(&d, "coding", &user), Err(WriteError::NotWritable)));
+    std::fs::remove_dir_all(&d).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_is_refused_and_permissions_are_kept() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let d = project("link", None);
+    std::fs::write(d.join("real.json"), "{}").unwrap();
+    symlink(d.join("real.json"), d.join(".mcp.json")).unwrap();
+    assert!(matches!(plan(&d), Err(WriteError::NotRegularFile)));
+    std::fs::remove_file(d.join(".mcp.json")).unwrap();
+    std::fs::write(d.join(".mcp.json"), "{}").unwrap();
+    let mode = |n: &str| std::fs::metadata(d.join(n)).unwrap().permissions().mode() & 0o777;
+    std::fs::set_permissions(d.join(".mcp.json"), PermissionsExt::from_mode(0o600)).unwrap();
+    mcp::apply(&plan(&d).unwrap(), true).unwrap();
+    assert_eq!((mode(".mcp.json"), mode(".mcp.json.bak")), (0o600, 0o600), "含金鑰的檔案不可變成他人可讀");
+    std::fs::remove_dir_all(&d).ok();
+}
+
+#[test]
+fn file_changed_after_preview_is_not_overwritten() {
+    let d = project("changed", Some("{}"));
+    let p = plan(&d).unwrap();
+    std::fs::write(d.join(".mcp.json"), "{\"new\": 1}").unwrap();
+    assert!(matches!(mcp::apply(&p, true), Err(WriteError::Changed)));
+    assert_eq!((read(&d).as_str(), names(&d)), ("{\"new\": 1}", vec![".mcp.json".to_owned()]));
+    // 預覽時不存在、之後才出現的檔案也一樣
+    std::fs::remove_file(d.join(".mcp.json")).unwrap();
+    let p = plan(&d).unwrap();
+    std::fs::write(d.join(".mcp.json"), "{}").unwrap();
+    assert!(matches!(mcp::apply(&p, true), Err(WriteError::Changed)));
+    assert_eq!(read(&d), "{}");
+    std::fs::remove_dir_all(&d).ok();
+}
+
+#[test]
+fn backups_are_numbered_and_never_overwritten() {
+    let d = project("backup", Some("{\"first\": 1}"));
+    std::fs::write(d.join(".mcp.json.bak"), "mine").unwrap();
+    let p = plan(&d).unwrap();
+    assert_eq!(p.backup_name.as_deref(), Some(".mcp.json.bak.1"));
+    let done = mcp::apply(&p, true).unwrap();
+    assert_eq!(done.backup, Some(d.join(".mcp.json.bak.1")));
+    assert_eq!(std::fs::read_to_string(d.join(".mcp.json.bak")).unwrap(), "mine");
+    assert_eq!(std::fs::read_to_string(d.join(".mcp.json.bak.1")).unwrap(), "{\"first\": 1}");
+    std::fs::remove_dir_all(&d).ok();
+}
+
+#[test]
+fn cursor_folder_is_created_only_when_writing() {
+    let d = project("cursor", None);
+    let v = mcp::config(Tool::Cursor, "coding", 8787, &cmd()).variants.remove(1);
+    let p = mcp::plan_write(&d, "coding", &v).unwrap();
+    assert!(!d.join(".cursor").exists());
+    mcp::apply(&p, true).unwrap();
+    assert_eq!(std::fs::read_to_string(d.join(".cursor/mcp.json")).unwrap(), v.content + "\n");
+    std::fs::remove_dir_all(&d).ok();
+}
+
+/// 無法取代目標時:原檔不變,不留暫存檔與備份。
+#[test]
+fn failed_write_leaves_nothing_behind() {
+    let d = project("fail", Some("{}"));
+    let p = plan(&d).unwrap();
+    #[cfg(windows)]
+    let _hold = {
+        use std::os::windows::fs::OpenOptionsExt;
+        // 只允許他人讀取:重讀會成功,取代會失敗
+        std::fs::OpenOptions::new().read(true).share_mode(1).open(d.join(".mcp.json")).unwrap()
+    };
+    #[cfg(unix)]
+    std::fs::set_permissions(&d, std::os::unix::fs::PermissionsExt::from_mode(0o555)).unwrap();
+    let r = mcp::apply(&p, true);
+    #[cfg(unix)]
+    std::fs::set_permissions(&d, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    assert!(matches!(r, Err(WriteError::Io { .. })), "{r:?}");
+    assert_eq!((read(&d).as_str(), names(&d)), ("{}", vec![".mcp.json".to_owned()]));
+    #[cfg(windows)]
+    drop(_hold);
+    std::fs::remove_dir_all(&d).ok();
+}
+
+#[test]
+fn errors_and_debug_output_do_not_contain_file_contents() {
+    for body in [format!("{{\"k\": \"{SECRET}\" oops}}"), format!("{{\"mcpServers\": \"{SECRET}\"}}"), format!("{{{SECRET}")] {
+        let d = project("secret", Some(&body));
+        let e = plan(&d).unwrap_err();
+        assert!(!format!("{e} {e:?}").contains("sk-test"), "錯誤訊息含檔案內容");
+        std::fs::remove_dir_all(&d).ok();
+    }
+    let d = project("secret-ok", Some(&format!("{{\"mcpServers\": {{\"x\": {{\"key\": \"{SECRET}\"}}}}}}")));
+    assert!(!format!("{:?}", plan(&d).unwrap()).contains("sk-test"), "Debug 含檔案內容");
+    std::fs::remove_dir_all(&d).ok();
+}
+
+#[test]
+fn save_copy_writes_the_content_only() {
+    let d = project("save", None);
+    let v = mcp::config(Tool::Codex, "coding", 8787, &cmd()).variants.remove(0);
+    mcp::save_copy(&d.join("config.toml"), &v.content).unwrap();
+    mcp::save_copy(&d.join("config.toml"), &v.content).unwrap();
+    assert_eq!(std::fs::read_to_string(d.join("config.toml")).unwrap(), v.content + "\n");
+    assert_eq!(names(&d), ["config.toml"]);
+    std::fs::remove_dir_all(&d).ok();
+}
