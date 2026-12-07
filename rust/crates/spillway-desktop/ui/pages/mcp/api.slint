@@ -1,0 +1,59 @@
+// D-4 的狀態與 callback(CHG-20261207-03 T5)。由 src/pages/mcp.rs 填入;畫面只讀取並送出 callback。
+import { ViewState } from "../../widgets/empty_state.slint";
+
+export struct McpNote {
+    warn: bool,
+    text: string,
+}
+
+// kind:0 不變、1 新增、2 刪除、3 省略
+export struct McpDiffLine {
+    kind: int,
+    text: string,
+}
+
+export global McpApi {
+    in property <ViewState> state: ViewState.loading;
+    in property <string> state-message;
+    in property <[string]> groups;
+    in-out property <int> group-index: 0;
+    in property <[string]> tools;
+    in property <int> tool-index: 0;
+    in property <[string]> variants;
+    in property <int> variant-index: 0;
+    in property <string> content;
+    // 設定檔名稱;命令類為空
+    in property <string> filename;
+    in property <[McpNote]> notes;
+    in property <string> connection-text;
+    in property <bool> can-save;
+    in property <bool> can-write;
+    // 系統對話框開啟中
+    in property <bool> busy;
+    // 上一次另存或寫入的結果
+    in property <string> message;
+    in property <bool> message-error;
+
+    callback retry();
+    callback group-selected(int);
+    callback tool-selected(int);
+    callback variant-selected(int);
+    callback save-as();
+    callback write();
+
+    // 寫入對話框
+    in property <bool> dialog-open;
+    in property <string> dialog-intro;
+    in property <string> folder;
+    in property <string> diff-title;
+    in property <[McpDiffLine]> diff;
+    in property <string> dialog-notice;
+    in property <string> dialog-error;
+    in property <string> backup-name;
+    in-out property <bool> backup: true;
+    in property <bool> can-confirm;
+    in property <bool> writing;
+    callback browse();
+    callback confirm();
+    callback cancel();
+}

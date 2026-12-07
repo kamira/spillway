@@ -1,0 +1,100 @@
+// D-4 設定內容(CHG-20261207-03 T5):唯讀的等寬文字與右上角的複製按鈕。mockup:Mcp.dc.html。
+// 內容是純文字;可用滑鼠或鍵盤選取部分文字後以 Ctrl+C 複製。
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../../theme.slint";
+
+export component McpCodeView inherits Rectangle {
+    in property <string> text;
+    in property <string> name;
+    in property <string> copy-name;
+    property <bool> copied;
+    background: #fafafa;
+    border-width: 1px;
+    border-color: Theme.line;
+    border-radius: 4px;
+    changed text => {
+        root.copied = false;
+    }
+
+    function copy() {
+        ti.select-all();
+        ti.copy();
+        ti.clear-selection();
+        root.copied = true;
+    }
+
+    sv := ScrollView {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
+        content-width: max(self.visible-width, ti.preferred-width + 62px);
+        content-height: max(self.visible-height, ti.preferred-height + 24px);
+        ti := TextInput {
+            x: 14px;
+            y: 12px;
+            width: sv.content-width - 62px;
+            height: self.preferred-height;
+            text: root.text;
+            read-only: true;
+            single-line: false;
+            wrap: no-wrap;
+            font-family: "Cascadia Mono";
+            font-size: 12.5px;
+            color: Theme.ink;
+            accessible-role: text-input;
+            accessible-label: root.name;
+            accessible-value: self.text;
+            accessible-read-only: true;
+        }
+    }
+
+    Rectangle {
+        x: parent.width - self.width - 6px;
+        y: 6px;
+        width: 32px;
+        height: 32px;
+        border-width: 1px;
+        border-color: cfs.has-focus ? Theme.accent : Theme.line;
+        border-radius: 4px;
+        background: cta.has-hover ? Theme.hover : Theme.surface;
+        accessible-role: button;
+        accessible-label: root.copied ? "已複製" : root.copy-name;
+        accessible-action-default => {
+            root.copy();
+        }
+        cfs := FocusScope {
+            key-pressed(e) => {
+                if e.text == " " || e.text == Key.Return {
+                    root.copy();
+                    return accept;
+                }
+                return reject;
+            }
+        }
+
+        Text {
+            text: root.copied ? "\u{E73E}" : "\u{E8C8}";
+            font-family: Theme.icons;
+            font-size: 14px;
+            color: root.copied ? Theme.success : Theme.ink;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+
+        cta := TouchArea {
+            clicked => {
+                root.copy();
+            }
+        }
+    }
+
+    Timer {
+        interval: 1.5s;
+        running: root.copied;
+        triggered => {
+            root.copied = false;
+        }
+    }
+}
