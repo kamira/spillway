@@ -4,16 +4,19 @@
 //! 格式見 [`LedgerNav`] 與 spec 10.5。
 
 use std::cell::RefCell;
+use std::ffi::OsString;
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 
 use serde_json::{Map, Value};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use spillway_core::rusqlite::{self, Connection};
 use spillway_core::store::catalog;
-use spillway_core::store::ledger::{self, LedgerFilter, LedgerOrder, LedgerRow, PayloadView, Period};
+use spillway_core::store::ledger::{self, CsvError, LedgerFilter, LedgerOrder, LedgerRow, PayloadView, Period};
 
 use super::{PageContext, PageController, PageId, context_window};
-use crate::data::{DataResult, DataService, Domain};
+use crate::data::{DataError, DataResult, DataService, Domain};
 use crate::view::Page;
 use crate::{LedgerApi, LedgerRowView, MainWindow, ViewState};
 
@@ -161,6 +164,35 @@ pub fn range_text(total: i64, page: i64) -> String {
 /// 現在時間(Unix 秒);測試注入固定時間(決策 3)。
 pub type Clock = fn() -> i64;
 
+/// 存檔對話框的回覆:選了路徑、取消(`None`)或失敗原因。
+pub type SaveDone = Box<dyn FnOnce(Result<Option<PathBuf>, String>) + Send>;
+/// 開啟存檔對話框(參數為預設檔名);結果回到 GUI 執行緒。測試注入假的對話框。
+pub type SaveDialog = Rc<dyn Fn(&str, SaveDone)>;
+
+/// 系統的「另存新檔」由協調 CHG-20261207-07 提供,合併後改接 `crate::dialogs::save_file`。
+fn system_save_dialog(_name: &str, done: SaveDone) {
+    done(Err("存檔對話框尚未提供".to_owned()));
+}
+
+/// 匯出到 `path`:先寫同目錄的暫存檔,成功才改名;失敗時刪除暫存檔,不動既有檔案(決策 19)。
+fn export_csv(conn: &Connection, filter: &LedgerFilter, path: &Path) -> Result<i64, CsvError> {
+    let mut tmp = OsString::from(path.file_name().unwrap_or_default());
+    tmp.push(format!(".{}.tmp", std::process::id()));
+    let tmp = path.with_file_name(tmp);
+    let write = || {
+        let mut f = File::create(&tmp)?;
+        let n = ledger::write_csv(conn, filter, &mut f)?;
+        drop(f);
+        fs::rename(&tmp, path)?;
+        Ok(n)
+    };
+    let r = write();
+    if r.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    r
+}
+
 pub(super) fn system_clock() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
@@ -294,10 +326,13 @@ struct State {
     /// 有整頁載入在進行中。
     list_busy: bool,
     entry_seq: u64,
+    /// 存檔對話框開著,或正在寫檔。
+    exporting: bool,
 }
 
 struct Inner {
     clock: Clock,
+    save: SaveDialog,
     st: RefCell<State>,
 }
 
@@ -318,12 +353,13 @@ pub struct LedgerController {
 
 impl Default for LedgerController {
     fn default() -> Self {
-        Self::with_clock(system_clock)
+        Self::with(system_clock, Rc::new(system_save_dialog))
     }
 }
 
 impl LedgerController {
-    pub fn with_clock(clock: Clock) -> Self {
+    /// 指定時鐘與存檔對話框(測試用)。
+    pub fn with(clock: Clock, save: SaveDialog) -> Self {
         let query = LedgerQuery { nav: LedgerNav { period: Some(Period::Last24Hours), ..LedgerNav::default() }, ..LedgerQuery::default() };
         let st = State {
             ui: slint::Weak::default(),
@@ -340,8 +376,9 @@ impl LedgerController {
             list_seq: 0,
             list_busy: false,
             entry_seq: 0,
+            exporting: false,
         };
-        LedgerController { inner: Rc::new(Inner { clock, st: RefCell::new(st) }) }
+        LedgerController { inner: Rc::new(Inner { clock, save, st: RefCell::new(st) }) }
     }
 }
 
@@ -384,6 +421,7 @@ impl PageController for LedgerController {
             })
         });
         api.on_row_clicked(|n| with_current(|i| i.select(n)));
+        api.on_export_csv(|| with_current(|i| i.export()));
         api.on_open_window(|| with_current(|i| i.open_window()));
         api.on_related_logs(|| {
             with_current(|i| {
@@ -563,6 +601,49 @@ impl Inner {
         context_window::set_query(&q);
     }
 
+    fn export(&self) {
+        if std::mem::replace(&mut self.st.borrow_mut().exporting, true) {
+            return;
+        }
+        self.notice("", false);
+        self.render_export();
+        // 匯出的是按下當時的篩選;對話框開著時帳本仍可操作
+        let (now, q) = ((self.clock)(), self.st.borrow().query.clone());
+        (self.save)(&ledger::csv_filename(now), Box::new(move |choice| with_current(|i| i.export_to(choice, q, now))));
+    }
+
+    fn export_to(&self, choice: Result<Option<PathBuf>, String>, q: LedgerQuery, now: i64) {
+        let data = self.st.borrow().data.clone();
+        let (path, data) = match (choice, data) {
+            (Ok(Some(p)), Some(d)) => (p, d),
+            (Ok(_), _) => return self.exported(Ok(String::new())),
+            (Err(e), _) => return self.exported(Err(e)),
+        };
+        data.query(
+            move |c| {
+                let filter = q.nav.filter(c, now)?;
+                let n = export_csv(c, &filter, &path).map_err(|e| DataError::Invalid(e.to_string()))?;
+                Ok(format!("已匯出 {} 筆:{}", int(Some(n)), path.display()))
+            },
+            |r| with_current(|i| i.exported(r.map_err(|e| e.to_string()))),
+        );
+    }
+
+    fn exported(&self, r: Result<String, String>) {
+        self.st.borrow_mut().exporting = false;
+        match r {
+            Ok(text) => self.notice(&text, false),
+            Err(e) => self.notice(&format!("匯出失敗:{e}"), true),
+        }
+        self.render_export();
+    }
+
+    fn render_export(&self) {
+        let Some(ui) = self.ui() else { return };
+        let st = self.st.borrow();
+        ui.global::<LedgerApi>().set_can_export(st.data.is_some() && !st.exporting && st.total <= ledger::CSV_MAX_ROWS);
+    }
+
     fn open_window(&self) {
         let (ui, data, id, q) = {
             let st = self.st.borrow();
@@ -737,7 +818,8 @@ impl Inner {
             };
             api.set_rows(ModelRc::new(VecModel::from(st.rows.iter().map(view).collect::<Vec<_>>())));
             api.set_selected(st.selected.and_then(|id| st.rows.iter().position(|r| r.id == id)).map_or(-1, |p| p as i32));
-            api.set_range_text(range_text(st.total, st.page).into());
+            let limit = if st.total > ledger::CSV_MAX_ROWS { "(超過 100,000 筆無法匯出,請縮小範圍)" } else { "" };
+            api.set_range_text((range_text(st.total, st.page) + limit).into());
             api.set_has_prev(st.page > 1);
             api.set_has_next(st.page < clamp_page(st.total, i64::MAX));
             if st.data.is_some() && !st.list_busy {
@@ -745,6 +827,7 @@ impl Inner {
                 api.set_list_message("沒有符合條件的紀錄".into());
             }
         }
+        self.render_export();
         if let Some(r) = reveal {
             self.reveal(r);
         }

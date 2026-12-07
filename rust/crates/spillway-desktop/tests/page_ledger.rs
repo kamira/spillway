@@ -4,6 +4,7 @@
 mod harness;
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -11,10 +12,10 @@ use harness::*;
 use i_slint_backend_testing::{AccessibleRole, ElementHandle};
 use slint::platform::{Key, PointerEventButton};
 use slint::{ComponentHandle, LogicalSize};
-use spillway_core::store::ledger::Period;
+use spillway_core::store::ledger::{self, LedgerFilter, Period};
 use spillway_desktop::MainWindow;
 use spillway_desktop::data::Domain;
-use spillway_desktop::pages::ledger::{self as page, LedgerNav};
+use spillway_desktop::pages::ledger::{self as page, LedgerNav, SaveDialog};
 use spillway_desktop::settings::SettingsFile;
 
 // ---------------------------------------------------------------- T4:跨頁篩選格式
@@ -107,8 +108,12 @@ fn page_number_is_clamped() {
 
 /// Scenario: 篩選條件同時套用到清單、筆數與匯出
 #[test]
-fn filters_apply_to_list_and_count() {
-    let a = App::start("filters", |c| {
+fn filters_apply_to_list_count_and_export() {
+    let d = out_dir("filters");
+    let target = d.join("帳本.csv");
+    std::fs::write(&target, "會被覆寫").unwrap(); // 覆寫由對話框確認過
+    let (f, _) = dialog(Ok(Some(target.clone())));
+    let a = App::start_with("filters", f, |c| {
         member(c, "alpha");
         member(c, "beta");
         for (i, st) in ["ok", "error", "quota_exhausted", "rate_limited", "skipped_precheck"].into_iter().enumerate() {
@@ -143,6 +148,16 @@ fn filters_apply_to_list_and_count() {
     a.by(AccessibleRole::Checkbox, "只看 fallback").mock_single_click(PointerEventButton::Left);
     a.settle();
     assert!(a.has("共 3 筆,第 1–3 筆"));
+    a.click("匯出 CSV");
+    assert_eq!(a.api().get_notice(), format!("已匯出 3 筆:{}", target.display()).as_str());
+    let csv = std::fs::read_to_string(&target).unwrap();
+    let ids: Vec<&str> = csv.lines().skip(1).map(|l| l.split(',').next().unwrap()).collect();
+    assert_eq!(ids, ["11", "40", "41"], "與清單相同");
+    let filter = LedgerFilter { deployment: s("alpha"), route: s("r1"), status: s("error"), ..LedgerFilter::default() };
+    let mut want = Vec::new();
+    ledger::write_csv(&a.conn, &filter, &mut want).unwrap();
+    assert_eq!((csv.into_bytes(), files(&d)), (want, vec!["帳本.csv".to_owned()]));
+    std::fs::remove_dir_all(&d).ok();
     a.pick("結果", "skipped_precheck");
     a.pick("期間", "近 24 小時");
     a.pick("成員", "beta");
@@ -393,4 +408,111 @@ fn without_a_data_service_the_page_explains_itself() {
     ui.invoke_navigate(LEDGER, r#"{"ledger_id":1}"#.into());
     assert!(ElementHandle::find_by_accessible_label(&ui, "資料服務未啟動,無法讀取帳本").next().is_some());
     std::fs::remove_dir_all(&dir).ok();
+}
+
+// ---------------------------------------------------------------- T7:匯出 CSV
+
+/// 假的存檔對話框:記下預設檔名,立即回覆固定的結果。
+fn dialog(reply: Result<Option<PathBuf>, String>) -> (SaveDialog, Rc<RefCell<Vec<String>>>) {
+    let asked: Rc<RefCell<Vec<String>>> = Rc::default();
+    let a = asked.clone();
+    let f: SaveDialog = Rc::new(move |name, done| {
+        a.borrow_mut().push(name.to_owned());
+        done(reply.clone());
+    });
+    (f, asked)
+}
+
+fn out_dir(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("spillway-page-ledger-out-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn files(d: &std::path::Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn cancelling_the_dialog_writes_nothing() {
+    let (f, asked) = dialog(Ok(None));
+    let a = App::start_with("cancel", f, |c| many(c, 2));
+    a.click("匯出 CSV");
+    assert_eq!(*asked.borrow(), ["spillway-ledger-20261207T120000Z.csv"]);
+    assert_eq!(a.api().get_notice(), "");
+    assert_eq!(a.by(AccessibleRole::Button, "匯出 CSV").accessible_enabled(), Some(true), "可以再按一次");
+}
+
+#[test]
+fn export_to_a_missing_folder_reports_the_error() {
+    let d = out_dir("nodir");
+    let (f, _) = dialog(Ok(Some(d.join("missing/x.csv"))));
+    let a = App::start_with("nodir", f, |c| many(c, 2));
+    a.click("匯出 CSV");
+    assert!(a.api().get_notice().starts_with("匯出失敗:無法寫入檔案:") && a.api().get_notice_error());
+    assert!(files(&d).is_empty());
+    std::fs::remove_dir_all(&d).ok();
+}
+
+#[test]
+fn failed_export_keeps_the_existing_file() {
+    let d = out_dir("sql");
+    let target = d.join("x.csv");
+    std::fs::write(&target, "原本的內容").unwrap();
+    let (f, _) = dialog(Ok(Some(target.clone())));
+    let a = App::start_with("sql", f, |c| many(c, 2));
+    a.conn.execute_batch("ALTER TABLE usage_ledger RENAME TO hidden").unwrap();
+    a.api().invoke_export_csv();
+    a.until("失敗訊息", |a| a.api().get_notice().starts_with("匯出失敗:資料庫錯誤:"));
+    assert_eq!((files(&d), std::fs::read_to_string(&target).unwrap()), (vec!["x.csv".to_owned()], "原本的內容".to_owned()));
+    std::fs::remove_dir_all(&d).ok();
+}
+
+#[test]
+fn dialog_errors_are_shown() {
+    let (f, _) = dialog(Err("已有對話框開啟".into()));
+    let a = App::start_with("dialog", f, |c| many(c, 2));
+    a.click("匯出 CSV");
+    assert_eq!(a.api().get_notice(), "匯出失敗:已有對話框開啟");
+}
+
+#[test]
+fn export_is_disabled_above_the_row_limit() {
+    let (f, asked) = dialog(Ok(None));
+    let a = App::start_with("limit", f, |c| {
+        c.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100001)
+             INSERT INTO usage_ledger (id, ts, status, fallback_depth) SELECT i, ?1, CASE i WHEN 1 THEN 'error' ELSE 'ok' END, 0 FROM n",
+            [utc(NOW - 60)],
+        )
+        .unwrap();
+    });
+    let button = || a.by(AccessibleRole::Button, "匯出 CSV").accessible_enabled();
+    assert_eq!(button(), Some(false));
+    assert!(a.has("共 100,001 筆,第 1–50 筆(超過 100,000 筆無法匯出,請縮小範圍)"));
+    a.click("匯出 CSV");
+    assert!(asked.borrow().is_empty());
+    a.pick("結果", "ok");
+    assert_eq!(button(), Some(true), "剛好 100,000 筆可以匯出");
+}
+
+// ---------------------------------------------------------------- 行為規格與測試一一對應
+
+/// `page_ledger.feature` 的每個 Scenario 恰有一個測試,以緊接在 `#[test]` 前的 `/// Scenario: 名稱` 標示。
+#[test]
+fn every_scenario_has_exactly_one_test() {
+    let mut want: Vec<&str> =
+        include_str!("page_ledger.feature").lines().filter_map(|l| l.trim().strip_prefix("Scenario: ")).collect();
+    let mut got = Vec::new();
+    for src in [include_str!("page_ledger.rs"), include_str!("page_context_window.rs")] {
+        let lines: Vec<&str> = src.lines().collect();
+        got.extend(lines.windows(2).filter(|w| w[1] == "#[test]").filter_map(|w| w[0].strip_prefix("/// Scenario: ")));
+    }
+    want.sort_unstable();
+    got.sort_unstable();
+    assert!(!want.is_empty());
+    assert_eq!(got, want);
 }
