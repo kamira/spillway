@@ -316,3 +316,24 @@ fn shutdown_drops_queued_queries_but_keeps_queued_writes() {
     assert_eq!(n, 1);
     std::fs::remove_dir_all(&d).ok();
 }
+
+/// 驗收 N2:查詢閉包自行 BEGIN 後提早返回,不得把交易留給下一個工作。
+#[test]
+fn transaction_left_open_by_a_query_is_rolled_back() {
+    let d = home("leftover");
+    let svc = DataService::start(&d.join(db::DB_FILENAME), inline()).unwrap();
+    svc.query(
+        |c| {
+            c.execute_batch("BEGIN")?;
+            Err::<(), _>(DataError::Invalid("提早返回".into()))
+        },
+        |_| {},
+    );
+    let (tx, rx) = mpsc::channel();
+    svc.write(Domain::Routes, |t| Ok(t.execute("INSERT INTO groups (name, selector) VALUES ('g', '{}')", [])?), move |r| {
+        tx.send(r).unwrap();
+    });
+    assert_eq!(rx.recv_timeout(WAIT).unwrap(), Ok(1));
+    svc.shutdown();
+    std::fs::remove_dir_all(&d).ok();
+}

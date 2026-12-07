@@ -1,7 +1,7 @@
 # CHG-20261201-02 T13:GUI 測試第 4 層的 UI Automation 驅動(.NET UIAutomationClient,Windows 內建)。
 # 由 spillway-desktop-e2e 寫到暫存檔後以 powershell -File 執行;輸出一律 UTF-8 JSON(一行),失敗時結束碼非 0。
 #   walk <視窗標題>                → {"role","name","children":[...]}(控制檢視樹,深度 ≤ 14)
-#   invoke <視窗標題> <名稱>       → {"ok":true,"via":"invoke|click"}(依 Name 找第一個元件;有 InvokePattern 用它,否則點中心)
+#   invoke <視窗標題> <名稱>       → {"ok":true,"via":"invoke|click"}(依 Name 找按鈕,同名取最左邊的;有 InvokePattern 用它,否則點中心)
 #   shot <視窗標題> <png 路徑>     → {"ok":true,"w":..,"h":..}(視窗範圍截圖)
 #   close <視窗標題>               → {"ok":true}(WindowPattern.Close)
 #   press <視窗標題> <按鈕名稱>    → {"ok":true}(訊息框的按鈕)
@@ -47,13 +47,13 @@ $win = Find-Window $Title
 switch ($Action) {
   "walk" { Out-Json (Node $win 0) }
   "invoke" {
-    # 同名的元件可能不只一個(例如頁面標題與導覽按鈕):先找按鈕,沒有才退回任何類型
+    # 同名的元件可能不只一個(頁面標題、表頭與導覽按鈕):先找按鈕並取最左邊的(側欄在內容左邊),沒有才退回任何類型
     $byName = New-Object System.Windows.Automation.PropertyCondition($AE::NameProperty, $Arg)
     $isButton = New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
     $buttonCond = New-Object System.Windows.Automation.AndCondition($byName, $isButton)
     $el = $null
     for ($i = 0; $i -lt 20 -and -not $el; $i++) {
-      $el = $win.FindFirst($Scope::Descendants, $buttonCond)
+      $el = $win.FindAll($Scope::Descendants, $buttonCond) | Sort-Object { $_.Current.BoundingRectangle.X } | Select-Object -First 1
       if (-not $el) { $el = $win.FindFirst($Scope::Descendants, $byName) }
       if (-not $el) { Start-Sleep -Milliseconds 250 }
     }

@@ -3,6 +3,12 @@
 //! 每個分頁一個控制器(`src/pages/<頁>.rs`,歸屬見各檔檔頭),實作 [`PageController`];[`registry`] 固定列出九項,
 //! 分頁 CHG 不需要改本檔。控制器在 GUI 執行緒執行:UI 狀態放在該頁的 `<頁>Api` global(`ui.global::<XxxApi>()`),
 //! 資料一律經 [`PageContext::data`](資料服務執行緒)存取,不在 GUI 執行緒碰 SQLite。
+//!
+//! 命名:`ui/pages/` 下的 `struct`、`enum`、`global` 一律以頁名開頭(`LedgerRow`、`RoutesMode`)。Slint 把全部型別產生在
+//! 同一個 Rust 模組,不同頁同名時會默默改名(`Row2`),合併後才出錯;`tests/pages_contract.rs` 檢查。
+//!
+//! `ui.invoke_navigate` 在 `attach`、`on_navigate` 與由 navigate 觸發的 `on_shown` 裡呼叫會被忽略(外殼尚未接上,或 callback
+//! 正在執行);需要時以 `slint::Timer::single_shot(Duration::ZERO, …)` 延後到下一輪事件迴圈。
 
 pub mod context_window;
 pub mod ledger;

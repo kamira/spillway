@@ -267,6 +267,10 @@ fn worker(
             Ok(Msg::Job { write, job }) => {
                 let run = write || !closing.load(Ordering::SeqCst);
                 job(run.then_some(&mut conn));
+                // 閉包自行下 BEGIN 又提早返回時,交易會留在共用連線上,擋住其他頁與閘道的寫入
+                if !conn.is_autocommit() {
+                    let _ = conn.execute_batch("ROLLBACK");
+                }
             }
             Ok(Msg::Stop) | Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {}
