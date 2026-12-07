@@ -32,8 +32,11 @@ fn setup(tag: &str) -> (MainWindow, Rc<RefCell<SettingsFile>>, PathBuf) {
     (ui, prefs, d)
 }
 
-fn find(ui: &MainWindow, label: &str) -> ElementHandle {
-    ElementHandle::find_by_accessible_label(ui, label).next().unwrap_or_else(|| panic!("找不到無障礙名稱「{label}」"))
+/// 外殼元件(`NavItem`、`ToolButton`)依型別加名稱找:頁面內容可以有同名元件(例如表頭「成員」),而且在元件樹中排在側欄之前。
+fn shell(ui: &MainWindow, ty: &str, label: &str) -> ElementHandle {
+    ElementHandle::find_by_element_type_name(ui, ty)
+        .find(|e| e.accessible_label().as_deref() == Some(label))
+        .unwrap_or_else(|| panic!("找不到 {ty}「{label}」"))
 }
 
 #[test]
@@ -41,7 +44,7 @@ fn every_nav_item_selects_its_page_and_persists() {
     let (ui, prefs, d) = setup("nav");
     assert_eq!(ui.get_page(), 0, "缺 desktop.json:預設總覽");
     for (i, title) in ["總覽", "成員", "Route 與群組", "MCP 設定", "帳本", "日誌", "設定"].iter().enumerate() {
-        find(&ui, title).mock_single_click(PointerEventButton::Left);
+        shell(&ui, "NavItem", title).mock_single_click(PointerEventButton::Left);
         assert_eq!(ui.get_page(), i as i32, "{title}");
         // 只驗外殼給的標題;頁面內容屬於各分頁 CHG,不在這裡驗(哪一頁被掛上見 pages_contract.rs)
         assert_eq!(ui.get_pages().row_data(i).unwrap().title.as_str(), *title);
@@ -68,10 +71,10 @@ fn page_and_sidebar_restored_from_desktop_json() {
 fn sidebar_toggle_persists() {
     let (ui, prefs, d) = setup("toggle");
     assert!(ui.get_collapsed());
-    find(&ui, "展開側欄").mock_single_click(PointerEventButton::Left);
+    shell(&ui, "ToolButton", "展開側欄").mock_single_click(PointerEventButton::Left);
     assert!(!ui.get_collapsed());
     assert!(!prefs.borrow().values.sidebar_collapsed);
-    find(&ui, "摺疊側欄").mock_single_click(PointerEventButton::Left);
+    shell(&ui, "ToolButton", "摺疊側欄").mock_single_click(PointerEventButton::Left);
     assert!(ui.get_collapsed() && prefs.borrow().values.sidebar_collapsed);
     std::fs::remove_dir_all(&d).ok();
 }

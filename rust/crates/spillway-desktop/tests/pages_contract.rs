@@ -63,8 +63,11 @@ fn recorders(log: &Rc<RefCell<Vec<String>>>) -> Vec<Rc<dyn PageController>> {
     PageId::ALL.iter().map(|&id| Rc::new(Recorder { id, log: log.clone() }) as Rc<dyn PageController>).collect()
 }
 
-fn find(ui: &MainWindow, label: &str) -> ElementHandle {
-    ElementHandle::find_by_accessible_label(ui, label).next().unwrap_or_else(|| panic!("找不到無障礙名稱「{label}」"))
+/// 外殼元件(`NavItem`、`ToolButton`)依型別加名稱找:頁面內容可以有同名元件(例如表頭「成員」),而且在元件樹中排在側欄之前。
+fn shell(ui: &MainWindow, ty: &str, label: &str) -> ElementHandle {
+    ElementHandle::find_by_element_type_name(ui, ty)
+        .find(|e| e.accessible_label().as_deref() == Some(label))
+        .unwrap_or_else(|| panic!("找不到 {ty}「{label}」"))
 }
 
 #[test]
@@ -85,7 +88,7 @@ fn each_nav_item_shows_only_its_own_page() {
     wire(&ui, &d, Rc::new(RefCell::new(SettingsFile::load(&d))));
     ui.show().unwrap();
     for (i, title) in NAV.iter().enumerate() {
-        find(&ui, title).mock_single_click(PointerEventButton::Left);
+        shell(&ui, "NavItem", title).mock_single_click(PointerEventButton::Left);
         assert_eq!(ui.get_page(), i as i32);
         for (j, ty) in PAGE_TYPES.iter().enumerate() {
             let n = ElementHandle::find_by_element_type_name(&ui, ty).count();
@@ -111,7 +114,7 @@ fn shown_navigate_and_data_changed_reach_the_right_controllers() {
 
     // 點導覽項:只有目標頁 on_shown
     ui.show().unwrap();
-    find(&ui, "帳本").mock_single_click(PointerEventButton::Left);
+    shell(&ui, "NavItem", "帳本").mock_single_click(PointerEventButton::Left);
     assert_eq!(log.borrow_mut().drain(..).collect::<Vec<_>>(), ["shown Ledger"]);
 
     // navigate(page, filter):目標頁先收到 filter,再 on_shown;目前頁跟著切換並寫回 desktop.json
@@ -203,9 +206,115 @@ fn settings_saved_through_context_survive_shell_saves() {
         p.values.port = 9999;
         p.save().unwrap();
     }
-    find(&ui, "帳本").mock_single_click(PointerEventButton::Left);
-    find(&ui, "展開側欄").mock_single_click(PointerEventButton::Left);
+    shell(&ui, "NavItem", "帳本").mock_single_click(PointerEventButton::Left);
+    shell(&ui, "ToolButton", "展開側欄").mock_single_click(PointerEventButton::Left);
     let v = SettingsFile::load(&d).values;
     assert_eq!((v.close_to_tray, v.port, v.last_page.as_str(), v.sidebar_collapsed), (false, 9999, "ledger", false));
     std::fs::remove_dir_all(&d).ok();
+}
+
+/// 驗收 N1:頁面內容與導覽項同名時,仍點得到導覽項(以佔位說明當作同名內容)。
+#[test]
+fn nav_lookup_ignores_same_named_page_content() {
+    use slint::Model;
+    i_slint_backend_testing::init_no_event_loop();
+    let d = home("collide");
+    let ui = MainWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(1040.0, 680.0));
+    wire(&ui, &d, Rc::new(RefCell::new(SettingsFile::load(&d))));
+    let pages = ui.get_pages();
+    let mut first = pages.row_data(0).unwrap();
+    first.note = "成員".into();
+    pages.set_row_data(0, first);
+    ui.show().unwrap();
+    shell(&ui, "NavItem", "成員").mock_single_click(PointerEventButton::Left);
+    assert_eq!(ui.get_page(), 1);
+    std::fs::remove_dir_all(&d).ok();
+}
+
+/// 驗收 N5:控制器在 `attach` 內送出的寫入也會收到事件(外殼先訂閱再 attach)。
+#[test]
+fn write_during_attach_is_notified() {
+    use spillway_desktop::data::DataService;
+    use std::sync::{Arc, Mutex, mpsc};
+
+    struct Writer(Rc<RefCell<Vec<Domain>>>);
+    impl PageController for Writer {
+        fn id(&self) -> PageId {
+            PageId::Routes
+        }
+        fn attach(&self, _ui: &MainWindow, ctx: &PageContext) {
+            let data = ctx.data.as_ref().unwrap();
+            data.write(Domain::Routes, |t| Ok(t.execute("INSERT INTO groups (name, selector) VALUES ('g', '{}')", [])?), |r| {
+                r.unwrap();
+            });
+            // 等後一個查詢在資料執行緒開始:前一個寫入(含取訂閱者名單)必定已處理完
+            let (tx, rx) = mpsc::channel();
+            data.query(move |_| Ok(tx.send(()).unwrap()), |_| {});
+            rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        }
+        fn on_data_changed(&self, _ui: &MainWindow, domain: Domain) {
+            self.0.borrow_mut().push(domain);
+        }
+    }
+
+    i_slint_backend_testing::init_no_event_loop();
+    let d = home("attach-write");
+    type Jobs = Arc<Mutex<Vec<Box<dyn FnOnce() + Send>>>>;
+    let queue: Jobs = Arc::default();
+    let q = queue.clone();
+    let data = DataService::start(&d.join("spillway.db"), Arc::new(move |job| q.lock().unwrap().push(job))).unwrap();
+    let ui = MainWindow::new().unwrap();
+    let got = Rc::new(RefCell::new(Vec::new()));
+    wire_full(&ui, PageContext { data: Some(data.clone()), ..ctx(&d) }, vec![Rc::new(Writer(got.clone()))]);
+    data.shutdown();
+    let jobs: Vec<_> = queue.lock().unwrap().drain(..).collect();
+    for j in jobs {
+        j();
+    }
+    assert_eq!(*got.borrow(), [Domain::Routes]);
+    std::fs::remove_dir_all(&d).ok();
+}
+
+/// `ui/pages/` 下的檔案屬於哪一頁:第一層的檔名或目錄名轉成 PascalCase(`context_window` → `ContextWindow`)。
+fn page_prefix(rel: &std::path::Path) -> String {
+    let first = rel.iter().next().unwrap().to_str().unwrap().trim_end_matches(".slint");
+    first.split('_').map(|w| w[..1].to_uppercase() + &w[1..]).collect()
+}
+
+/// `struct`、`enum`、`global` 宣告中,名稱沒有該頁前綴的。
+fn unprefixed(prefix: &str, text: &str) -> Vec<String> {
+    let decl = |l: &str| {
+        let l = l.trim_start();
+        let l = l.strip_prefix("export ").unwrap_or(l).trim_start();
+        let rest = ["struct ", "enum ", "global "].iter().find_map(|k| l.strip_prefix(k))?;
+        Some(rest.trim_start().split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-').next()?.to_owned())
+    };
+    text.lines().filter_map(decl).filter(|n| !n.starts_with(prefix)).collect()
+}
+
+/// 驗收 N4:Slint 產生的 Rust 型別都在同一個模組,不同頁的同名 struct/enum 會被默默改名(`Row`、`Row2`)。
+/// 各分支單獨編譯都過,合併後才出錯,所以名稱一律以頁名開頭。
+#[test]
+fn page_types_are_prefixed_with_the_page_name() {
+    assert_eq!(unprefixed("Ledger", "export struct Row {\nenum Mode { a }\nexport struct LedgerRow {\n// struct X\n"), ["Row", "Mode"]);
+    assert_eq!(page_prefix(std::path::Path::new("context_window.slint")), "ContextWindow");
+
+    let root = std::path::Path::new("ui/pages");
+    let (mut dirs, mut seen, mut bad) = (vec![root.to_path_buf()], 0, Vec::new());
+    while let Some(dir) = dirs.pop() {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                dirs.push(p);
+            } else if p.extension().is_some_and(|x| x == "slint") {
+                seen += 1;
+                let prefix = page_prefix(p.strip_prefix(root).unwrap());
+                let names = unprefixed(&prefix, &std::fs::read_to_string(&p).unwrap());
+                bad.extend(names.into_iter().map(|n| format!("{}:{n}(應以 {prefix} 開頭)", p.display())));
+            }
+        }
+    }
+    assert!(seen >= 9, "只找到 {seen} 個分頁檔");
+    assert!(bad.is_empty(), "{bad:#?}");
 }
