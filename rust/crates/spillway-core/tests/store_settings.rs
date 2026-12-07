@@ -2,7 +2,7 @@
 //! `cross_*` 由 `tests/parity/test_cross_settings.py` 以環境變數驅動。
 
 use spillway_core::rusqlite::{Connection, OptionalExtension, params};
-use spillway_core::store::settings::{self, ContextSettings, SettingsError};
+use spillway_core::store::settings::{self, ConfigError, ContextSettings, ExportError, Node, SettingsError};
 use spillway_core::{db, token};
 use time::OffsetDateTime;
 use time::macros::format_description;
@@ -163,6 +163,357 @@ fn clearing_cooldowns_leaves_budgets_alone() {
     assert_eq!(settings::clear_all_cooldowns(&conn).unwrap(), 0);
 }
 
+// ---------------------------------------------------------------- 匯出
+
+const EMPTY: &str = "version: 1\nsettings: {}\ndeployments: []\ngroups: {}\nroutes: {}\n";
+
+#[test]
+fn empty_database_exports_every_top_level_key() {
+    let (conn, _d) = fresh("export-empty");
+    assert_eq!(settings::export(&conn).unwrap(), EMPTY);
+    assert!(conn.is_autocommit());
+}
+
+/// 與 Python 版共用同一份黃金檔(欄位順序、省略規則、slot 重新編號)。
+#[test]
+fn export_matches_the_python_golden_file() {
+    let (conn, _d) = fresh("export-golden");
+    conn.execute_batch(
+        r#"INSERT INTO settings VALUES ('record_context_default','0'),('context_retention_days','30'),('context_max_bytes','1048576'),
+             ('access_token_sha256','deadbeef');
+           INSERT INTO deployments (id, model_name, kind, provider, model, params, credential_ref, capabilities, enabled) VALUES
+             ('qwen-local','qwen-coder','local','ollama','qwen3-coder:30b','{"api_base": "http://127.0.0.1:11434"}',NULL,'{"ctx": 32768, "efforts": []}',1),
+             ('claude-sub','sonnet','cli','claude-cli','claude-sonnet-4-5','{"cwd": "/tmp/work", "extra_args": ["--verbose"], "nested": {"empty": {}}}',NULL,'{}',1),
+             ('bare','bare','local','hosted_vllm','local-model','{}',NULL,'{}',1),
+             ('api-b','gpt-4.1-mini','api','openai','gpt-4.1-mini','{}','keyring:spillway:api-b','{}',1),
+             ('api-a','gpt-4o-mini','api','openai','gpt-4o-mini','{"api_base": "http://127.0.0.1:9/v1", "timeout": 30}','env:SPILLWAY_TEST_KEY',
+              '{"ctx": 128000, "efforts": ["low", "medium", "high"], "tools": true, "vision": false}',0);
+           INSERT INTO deployment_tags VALUES ('api-a','review'),('api-a','coding'),('api-b','coding'),('api-b','cheap'),
+             ('claude-sub','coding'),('qwen-local','private-ok'),('qwen-local','coding');
+           INSERT INTO budgets (deployment_id, type, limit_amount, window, reset_anchor) VALUES
+             ('api-a','usd',30,'monthly',1),('api-b','credit_pool',100,'weekly',NULL),('claude-sub','none',NULL,'none',NULL);
+           INSERT INTO cooldowns VALUES ('api-a','2026-12-08T00:00:00Z','rate_limited');
+           INSERT INTO groups VALUES ('中文群組','{"all": [], "any": [], "none": []}'),('coding','{"all": ["coding"], "any": [], "none": []}'),
+             ('mixed','{"all": ["coding"], "any": ["review", "cheap"], "none": ["private-ok"]}');
+           INSERT INTO routes (name, target, mode, tags, record_context, budget_precheck) VALUES
+             ('silent','{"tags": {"all": [], "any": [], "none": []}}','chat','[]',0,0),
+             ('review','{"group": "coding"}','task','["daily", "alpha", "daily"]',1,1),
+             ('quick','{"tags": {"all": ["coding"], "any": [], "none": ["review"]}}','chat','[]',NULL,0);
+           INSERT INTO route_targets (route_name, deployment_id, slot, position, effort, weight) VALUES
+             ('review','qwen-local',7,0,NULL,'low'),('review','api-b',3,1,'none','high'),('review','api-a',3,0,'medium','low'),
+             ('review','claude-sub',1,0,'high','medium');"#,
+    )
+    .unwrap();
+    let want = include_str!("../../../../tests/unit/data/config_golden.yaml").replace("\r\n", "\n");
+    assert_eq!(settings::export(&conn).unwrap(), want);
+}
+
+/// 以 `params = {"v": <json>}` 匯出後取出 `v:` 起的文字。
+fn exported_param(conn: &Connection, json: &str) -> String {
+    conn.execute("DELETE FROM deployments", []).unwrap();
+    conn.execute(
+        "INSERT INTO deployments (id, model_name, kind, provider, model, params) VALUES ('a','m','api','p','x',?1)",
+        [format!("{{\"v\": {json}}}")],
+    )
+    .unwrap();
+    let text = settings::export(conn).unwrap();
+    let from = text.find("      v:").unwrap() + 6;
+    text[from..text.find("\ngroups:").unwrap()].to_owned()
+}
+
+#[test]
+fn strings_are_quoted_exactly_when_python_does() {
+    let (conn, _d) = fresh("export-quote");
+    for (json, want) in [
+        (r#""plain text""#, "v: plain text"),
+        (r#""中文 é 😀""#, "v: 中文 é 😀"),
+        (r#""true""#, "v: 'true'"),
+        (r#""on""#, "v: 'on'"),
+        (r#""null""#, "v: 'null'"),
+        (r#""~""#, "v: '~'"),
+        (r#""12""#, "v: '12'"),
+        (r#""1:30""#, "v: '1:30'"),
+        (r#""0x1F""#, "v: '0x1F'"),
+        (r#""1.5""#, "v: '1.5'"),
+        (r#""1e5""#, "v: 1e5"),
+        (r#""2026-12-07""#, "v: '2026-12-07'"),
+        (r#""2026-12-07T01:02:03Z""#, "v: '2026-12-07T01:02:03Z'"),
+        (r#""<<""#, "v: '<<'"),
+        (r#""=""#, "v: '='"),
+        (r#""""#, "v: ''"),
+        (r#"" a""#, "v: ' a'"),
+        (r#""a ""#, "v: 'a '"),
+        (r#""a: b""#, "v: 'a: b'"),
+        (r#""a:b""#, "v: a:b"),
+        (r#""a #b""#, "v: 'a #b'"),
+        (r#""it's""#, "v: it's"),
+        (r#""'q'""#, "v: '''q'''"),
+        (r#""- a""#, "v: '- a'"),
+        (r#""-a""#, "v: -a"),
+        (r#""---""#, "v: '---'"),
+        (r#""[x]""#, "v: '[x]'"),
+        (r#""a\nb""#, "v: 'a\n\n        b'"),
+        (r#""a\n b""#, "v: \"a\\n b\""),
+        (r#""a\tb""#, "v: \"a\\tb\""),
+        (r#""a\u0085b""#, "v: \"a\\Nb\""),
+        (r#""a\u2028b""#, "v: \"a\\Lb\""),
+        (r#""\ufeff""#, "v: \"\\uFEFF\""),
+        (r#""\u0000\u0001\\\"""#, "v: \"\\0\\x01\\\\\\\"\""),
+    ] {
+        assert_eq!(exported_param(&conn, json), want, "{json}");
+    }
+}
+
+#[test]
+fn numbers_and_nested_values_follow_python_formatting() {
+    let (conn, _d) = fresh("export-num");
+    for (json, want) in [
+        ("null", "v: null"),
+        ("true", "v: true"),
+        ("-7", "v: -7"),
+        ("123456789012345678901234567890", "v: 123456789012345678901234567890"),
+        ("1.0", "v: 1.0"),
+        ("0.1", "v: 0.1"),
+        ("-0.0", "v: -0.0"),
+        ("0.0001", "v: 0.0001"),
+        ("0.00001", "v: 1.0e-05"),
+        ("1.5e-7", "v: 1.5e-07"),
+        ("1e15", "v: 1000000000000000.0"),
+        ("1e16", "v: 1.0e+16"),
+        ("1.25e300", "v: 1.25e+300"),
+        ("[]", "v: []"),
+        ("{}", "v: {}"),
+        ("[[1, 2], [], {\"k\": [3]}]", "v:\n        - - 1\n          - 2\n        - []\n        - k:\n            - 3"),
+        ("{\"true\": 1, \"a b\": {\"\": 2}}", "v:\n        'true': 1\n        a b:\n          ? ''\n          : 2"),
+    ] {
+        assert_eq!(exported_param(&conn, json), want, "{json}");
+    }
+}
+
+#[test]
+fn suspected_secrets_block_the_export_and_only_locations_are_reported() {
+    let (conn, _d) = fresh("export-secret");
+    conn.execute_batch(
+        r#"INSERT INTO deployments (id, model_name, kind, provider, model, params, capabilities) VALUES
+             ('a','m','api','p','x','{"list": ["ok", "sk-abcd1234"], "nested": {"API-Key": "hunter2"}, "max_tokens": 5}', '{}'),
+             ('b','m','api','p','x','{"h": "Bearer zzz-value"}', '{"sk-keyname99": 1}');"#,
+    )
+    .unwrap();
+    let err = settings::export(&conn).unwrap_err();
+    let ExportError::Secrets(hits) = &err else { panic!("應為 Secrets:{err:?}") };
+    assert_eq!(
+        hits,
+        &[
+            "deployments[a].params.list.1",
+            "deployments[a].params.nested.API-Key",
+            "deployments[b].params.h",
+            "deployments[b].capabilities.<key>",
+        ]
+    );
+    for leaked in ["abcd1234", "hunter2", "zzz-value", "keyname99"] {
+        assert!(!format!("{err} {err:?}").contains(leaked));
+    }
+    assert!(conn.is_autocommit());
+}
+
+#[test]
+fn unreadable_json_is_reported_by_location() {
+    let (conn, _d) = fresh("export-corrupt");
+    conn.execute("INSERT INTO groups VALUES ('g', 'not json')", []).unwrap();
+    let err = settings::export(&conn).unwrap_err();
+    assert!(matches!(&err, ExportError::Corrupt(at) if at == "groups[g].selector"), "{err:?}");
+}
+
+#[test]
+fn export_filename_uses_utc() {
+    let t = time::macros::datetime!(2026-12-07 01:02:03 +8);
+    assert_eq!(settings::export_filename(t), "spillway-config-20261206T170203Z.yaml");
+}
+
+// ---------------------------------------------------------------- 嚴格 YAML 讀取
+
+/// 型別明確的單行表示,供比對(浮點數以位元表示,字串以 UTF-8 十六進位表示)。Python 側有同樣的函式。
+fn canon(n: &Node) -> String {
+    let hex = |s: &str| s.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+    match n {
+        Node::Null => "~".into(),
+        Node::Bool(b) => format!("b{}", u8::from(*b)),
+        Node::Int(i) => format!("i{i}"),
+        Node::Float(f) if f.is_nan() => "fnan".into(),
+        Node::Float(f) => format!("f{:016x}", f.to_bits()),
+        Node::Str(s) => format!("s{}", hex(s)),
+        Node::Seq(v) => format!("[{}]", v.iter().map(canon).collect::<Vec<_>>().join(",")),
+        Node::Map(m) => format!("{{{}}}", m.iter().map(|(k, v)| format!("{}={}", hex(k), canon(v))).collect::<Vec<_>>().join(",")),
+    }
+}
+
+/// 在 `version: 1` 之後接上 `body`,取出 `v` 的值。
+fn parsed(body: &str) -> Node {
+    let text = format!("version: 1\n{body}");
+    settings::parse(text.as_bytes()).unwrap_or_else(|e| panic!("{body:?}: {e}")).get("v").unwrap().clone()
+}
+
+fn rejected(text: &str) -> ConfigError {
+    match settings::parse(text.as_bytes()) {
+        Err(e) => e,
+        Ok(n) => panic!("應拒絕:{text:?} → {n:?}"),
+    }
+}
+
+#[test]
+fn spec_example_is_accepted() {
+    let spec = include_str!("../../../../docs/spec.md").replace("\r\n", "\n");
+    let body = &spec[spec.find("### 3.2 範例").unwrap()..];
+    let yaml = &body[body.find("```yaml\n").unwrap() + 8..];
+    let doc = settings::parse(&yaml.as_bytes()[..yaml.find("\n```").unwrap() + 1]).unwrap();
+    let Some(Node::Seq(deps)) = doc.get("deployments") else { panic!() };
+    assert_eq!(deps.len(), 4);
+    assert_eq!(deps[3].get("model"), Some(&Node::from("qwen3-coder:30b")));
+    assert_eq!(deps[3].get("params").unwrap().get("api_base"), Some(&Node::from("http://127.0.0.1:11434")));
+    let Some(Node::Seq(slots)) = doc.get("routes").unwrap().get("review").unwrap().get("targets") else { panic!() };
+    let Node::Seq(second) = &slots[1] else { panic!() };
+    assert_eq!(second[1].get("weight"), Some(&Node::from("high")));
+}
+
+#[test]
+fn scalars_have_the_strict_types() {
+    for (text, want) in [
+        ("v: on", Node::from("on")),
+        ("v: yes", Node::from("yes")),
+        ("v: TRUE", Node::Bool(true)),
+        ("v: fAlse", Node::Bool(false)),
+        ("v: 2026-12-07", Node::from("2026-12-07")),
+        ("v: <<", Node::from("<<")),
+        ("v:", Node::Null),
+        ("v: ~", Node::Null),
+        ("v: 0x1F", Node::Int(31)),
+        ("v: 010", Node::Int(8)),
+        ("v: 09", Node::from("09")),
+        ("v: 1:30", Node::Int(90)),
+        ("v: 1_000", Node::Int(1000)),
+        ("v: 1e5", Node::from("1e5")),
+        ("v: 1.0e+5", Node::Float(100_000.0)),
+        ("v: .5", Node::Float(0.5)),
+        ("v: -.inf", Node::Float(f64::NEG_INFINITY)),
+        ("v: 'it''s'", Node::from("it's")),
+        ("v: \"a\\n\\u4e2d\\x41\\\n  b\"", Node::from("a\n中Ab")),
+        ("v: 'a\n\n  b\n  c'", Node::from("a\nb c")),
+        ("v: plain\n  next # 註解", Node::from("plain next")),
+        ("v: |\n  a\n   b\n\n", Node::from("a\n b\n")),
+        ("v: |-\n  a\n\n", Node::from("a")),
+        ("v: >+\n  a\n  b\n\n", Node::from("a b\n\n")),
+        ("v: |2\n   a\n", Node::from(" a\n")),
+    ] {
+        assert_eq!(parsed(text), want, "{text:?}");
+    }
+}
+
+#[test]
+fn collections_in_block_and_flow_style() {
+    let a = parsed("v:\n  x:\n  - 1\n  - - 2\n    - {a: b, c}\n  ? long key\n  : [p, q: r,]\n");
+    assert_eq!(canon(&a), canon(&parsed("v: {x: [1, [2, {a: b, c: }]], \"long key\": [p, {q: r}]}")));
+}
+
+#[test]
+fn syntax_outside_the_strict_subset_is_rejected() {
+    for text in [
+        "version: 1\nv: &a 1\n",
+        "version: 1\nv: *a\n",
+        "version: 1\nv: !!str 1\n",
+        "version: 1\nv: ! x\n",
+        "version: 1\na: 1\na: 2\n",
+        "version: 1\n1: x\n",
+        "version: 1\n~: x\n",
+        "version: 1\ntrue: x\n",
+        "version: 1\n? [a]\n: x\n",
+        "version: 1\nv: \"\\ud800\"\n",
+        "version: 1\nv: =\n",
+        "version: 1\nv: a: b\n",
+        "version: 1\nv: [a\n",
+        "version: 1\nv: ]\n",
+        "version: 1\nv: \"a\n",
+        "version: 1\n\tv: 1\n",
+        "version: 1\n - a\n",
+        "version: 1\n---\nversion: 1\n",
+        "version: 1\nv: \u{7}\n",
+        "version: 1\nv: 0b_\n",
+        "%YAML 1.1\n---\nversion: 1\n",
+        "",
+        "- 1\n",
+        "a: 1\n",
+        "version: 2\n",
+        "version: true\n",
+        "version: '1'\n",
+        "version: 1.0\n",
+    ] {
+        rejected(text);
+    }
+}
+
+#[test]
+fn limits_on_depth_size_and_encoding() {
+    let nest = |n: usize| format!("version: 1\nv: {}{}\n", "[".repeat(n), "]".repeat(n));
+    settings::parse(nest(31).as_bytes()).unwrap();
+    rejected(&nest(32));
+    rejected(&format!("version: 1\nv: {}", "[".repeat(900_000)));
+    let blocks: String = (0..40).map(|i| format!("{}k:\n", " ".repeat(i))).collect();
+    rejected(&format!("version: 1\n{blocks}"));
+
+    let exact = format!("version: 1\n#{}", "x".repeat(1_048_576 - 12));
+    assert_eq!(exact.len(), 1_048_576);
+    settings::parse(exact.as_bytes()).unwrap();
+    rejected(&format!("{exact}x"));
+    settings::parse("\u{feff}version: 1\r\nv: 1\r\n".as_bytes()).unwrap();
+    assert!(settings::parse(b"version: 1\nv: \xff\n").is_err());
+}
+
+#[test]
+fn errors_carry_position_and_path_but_no_input() {
+    let e = rejected("version: 1\nv:\n  - ok\n  - hunter2: [secret-value\n");
+    assert!(e.line.is_some());
+    assert!(!format!("{e} {e:?}").contains("secret-value"));
+
+    let e = rejected("version: 1\nroutes:\n  a.b:\n    targets:\n      - {x: 1, x: 2}\n");
+    assert_eq!(e.path, "routes[\"a.b\"].targets[0].x");
+    assert_eq!((e.line, e.column), (Some(5), Some(16)));
+
+    let e = rejected("version: 1\nsk-abcdef123: 1\nsk-abcdef123: 2\n");
+    assert!(!format!("{e} {e:?}").contains("abcdef123"));
+
+    let e = rejected("version: 1\n\"a\\u200bb\": {c: &x 1}\n");
+    assert_eq!(e.path, "[\"a\\u200bb\"].c");
+    assert_eq!(rejected("version: 3\n").path, "version");
+}
+
+/// 大量重複結構也要在合理時間內結束(重複鍵檢查不可為平方時間)。
+#[test]
+fn a_megabyte_of_keys_parses_quickly() {
+    let body: String = (0..100_000).map(|i| format!("k{i}: \n")).collect();
+    let t = std::time::Instant::now();
+    settings::parse(format!("version: 1\n{body}").as_bytes()).unwrap();
+    assert!(t.elapsed() < std::time::Duration::from_secs(20), "{:?}", t.elapsed());
+}
+
+#[test]
+fn arbitrary_input_never_panics() {
+    let mut x = 0x2545_f491_4f6c_dd1d_u64;
+    let mut next = move |n: usize| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x % n as u64) as usize
+    };
+    let golden = include_bytes!("../../../../tests/unit/data/config_golden.yaml");
+    for cut in 0..golden.len() {
+        let _ = settings::parse(&golden[..cut]);
+    }
+    let alphabet = b" \n\r\t-:?,[]{}#&*!|>'\"%@`\\0123459abefnotruxU~=<_.+\xc2\x85\xe2\x80\xa8\xff";
+    for _ in 0..20_000 {
+        let doc: Vec<u8> = (0..next(60)).map(|_| alphabet[next(alphabet.len())]).collect();
+        let _ = settings::parse(&doc);
+    }
+}
+
 // ---------------------------------------------------------------- 交叉測試(由 pytest 驅動)
 
 fn env(name: &str) -> String {
@@ -214,4 +565,35 @@ fn cross_rotated_token_is_accepted_by_python() {
     };
     assert_eq!(status(token.expose()), 200);
     assert_eq!(status("not-the-token"), 401);
+}
+
+/// 逐一匯出 `SPILLWAY_CROSS_DB` 到 `SPILLWAY_CROSS_OUT`(兩者各為以換行分隔的路徑);拒絕匯出時寫入一行 `REFUSED`。
+#[test]
+#[ignore = "由 tests/parity/test_cross_settings.py 以環境變數驅動"]
+fn cross_export() {
+    for (db_path, out) in env("SPILLWAY_CROSS_DB").lines().zip(env("SPILLWAY_CROSS_OUT").lines()) {
+        let conn = db::open(std::path::Path::new(db_path)).unwrap();
+        let text = match settings::export(&conn) {
+            Ok(text) => text,
+            Err(ExportError::Secrets(_)) => "REFUSED\n".to_owned(),
+            Err(e) => panic!("{e}"),
+        };
+        std::fs::write(out, text).unwrap();
+    }
+}
+
+/// `SPILLWAY_CROSS_DOCS`:JSON `{名稱: 文字}`;輸出 `{名稱: {"ok": 表示} 或 {"error": 原因}}` 到 `SPILLWAY_CROSS_OUT`。
+#[test]
+#[ignore = "由 tests/parity/test_cross_settings.py 以環境變數驅動"]
+fn cross_parse() {
+    let docs: std::collections::BTreeMap<String, String> =
+        serde_json::from_str(&std::fs::read_to_string(env("SPILLWAY_CROSS_DOCS")).unwrap()).unwrap();
+    let out: std::collections::BTreeMap<&String, serde_json::Value> = docs
+        .iter()
+        .map(|(name, text)| match settings::parse(text.as_bytes()) {
+            Ok(n) => (name, serde_json::json!({"ok": canon(&n)})),
+            Err(e) => (name, serde_json::json!({"error": e.reason})),
+        })
+        .collect();
+    std::fs::write(env("SPILLWAY_CROSS_OUT"), serde_json::to_string(&out).unwrap()).unwrap();
 }

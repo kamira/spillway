@@ -1,0 +1,492 @@
+//! CHG-20261207-05 T5、T6 L2:設定頁。Slint 測試後端無頭執行,真實的資料服務與閘道,暫存資料目錄。
+//! 登入啟動只用 `MemoryAutostart` 或 `HKCU\Software\spillway-test\<隨機>`,不碰真實的 Run 機碼。
+
+use std::cell::RefCell;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+use slint::platform::PointerEventButton;
+use slint::{ComponentHandle, LogicalSize, Model};
+use spillway_core::db;
+use spillway_core::rusqlite::Connection;
+use spillway_core::store::settings::{self, ContextSettings};
+use spillway_desktop::data::DataService;
+use spillway_desktop::gateway::{GatewayConfig, GatewayHost};
+use spillway_desktop::pages::settings::{Deps, SettingsController};
+use spillway_desktop::pages::{PageContext, PageController, Pages};
+use spillway_desktop::settings::SettingsFile;
+use spillway_desktop::view::GatewayStatus;
+use spillway_desktop::{MainWindow, SettingsApi, SettingsForm, wire, wire_full};
+use spillway_platform::autostart::{Autostart, AutostartError, MemoryAutostart, run_command};
+
+type Job = Box<dyn FnOnce() + Send>;
+
+const WAIT: Duration = Duration::from_secs(20);
+const EXE: &str = r"C:\Program Files\Spillway\spillway-desktop.exe";
+
+struct Page {
+    ui: MainWindow,
+    pages: Rc<Pages>,
+    prefs: Rc<RefCell<SettingsFile>>,
+    data: Option<DataService>,
+    gateway: Option<GatewayHost>,
+    status: Receiver<GatewayStatus>,
+    jobs: Receiver<Job>,
+    opened: Rc<RefCell<Vec<PathBuf>>>,
+    dir: PathBuf,
+}
+
+struct Setup {
+    dir: PathBuf,
+    data: bool,
+    gateway_port: Option<u16>,
+    autostart: Arc<dyn Autostart>,
+}
+
+fn setup(tag: &str) -> Setup {
+    let dir = std::env::temp_dir().join(format!("spillway-desktop-settings-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    Setup { dir, data: true, gateway_port: None, autostart: Arc::new(MemoryAutostart::default()) }
+}
+
+impl Setup {
+    fn desktop_json(self, text: &str) -> Setup {
+        std::fs::write(self.dir.join("desktop.json"), text).unwrap();
+        self
+    }
+
+    /// 建立主視窗並停在設定頁,等到資料載入完成。
+    fn open(self) -> Page {
+        i_slint_backend_testing::init_no_event_loop();
+        let (tx, jobs) = mpsc::channel::<Job>();
+        let tx = Mutex::new(tx);
+        let db_path = self.dir.join(db::DB_FILENAME);
+        let data = self.data.then(|| {
+            DataService::start(
+                &db_path,
+                Arc::new(move |job| {
+                    let _ = tx.lock().unwrap().send(job);
+                }),
+            )
+            .unwrap()
+        });
+        let (st, status) = mpsc::channel();
+        let gateway = self.gateway_port.map(|port| {
+            drop(db::open(&db_path).unwrap());
+            GatewayHost::start(
+                GatewayConfig { db_path: db_path.clone(), data_dir: self.dir.clone(), port, grace: Duration::from_secs(2) },
+                Arc::new(move |s| {
+                    let _ = st.send(s);
+                }),
+            )
+        });
+        let prefs = Rc::new(RefCell::new(SettingsFile::load(&self.dir)));
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let log = opened.clone();
+        let controller = SettingsController::new(Deps {
+            autostart: Some(self.autostart),
+            exe: Some(EXE.into()),
+            open_dir: Some(Box::new(move |p: &Path| {
+                log.borrow_mut().push(p.to_path_buf());
+                Ok(())
+            })),
+        });
+        let ui = MainWindow::new().unwrap();
+        ui.window().set_size(LogicalSize::new(1040.0, 900.0));
+        let ctx = PageContext {
+            data: data.clone(),
+            data_dir: self.dir.clone(),
+            prefs: prefs.clone(),
+            gateway: gateway.clone(),
+            tray: None,
+        };
+        let pages = wire_full(&ui, ctx, vec![Rc::new(controller) as Rc<dyn PageController>]);
+        ui.invoke_navigate(6, "".into());
+        ui.show().unwrap();
+        let page = Page { ui, pages, prefs, data, gateway, status, jobs, opened, dir: self.dir };
+        if page.gateway.is_some() {
+            page.wait_running();
+        }
+        if page.data.is_some() {
+            page.pump_until("載入", |p| p.api().get_context_ok());
+        }
+        page
+    }
+}
+
+impl Page {
+    fn api(&self) -> SettingsApi<'_> {
+        self.ui.global::<SettingsApi>()
+    }
+
+    fn pump_until(&self, what: &str, done: impl Fn(&Page) -> bool) {
+        let end = Instant::now() + WAIT;
+        while !done(self) {
+            assert!(Instant::now() < end, "逾時:{what};訊息「{}」", self.api().get_message());
+            if let Ok(job) = self.jobs.recv_timeout(Duration::from_millis(50)) {
+                job();
+            }
+        }
+    }
+
+    fn wait_running(&self) -> u16 {
+        let end = Instant::now() + WAIT;
+        loop {
+            let s = self.status.recv_timeout(end.saturating_duration_since(Instant::now())).expect("閘道沒有回到執行中");
+            self.pages.gateway_status(&self.ui, &s);
+            if let GatewayStatus::Running { addr } = s {
+                return addr.port();
+            }
+        }
+    }
+
+    fn edit(&self, f: impl FnOnce(&mut SettingsForm)) {
+        let mut form = self.api().get_form();
+        f(&mut form);
+        self.api().set_form(form);
+    }
+
+    fn apply(&self) {
+        self.click("套用");
+        self.pump_until("套用", |p| !p.api().get_busy());
+    }
+
+    fn click(&self, label: &str) {
+        self.find(label).mock_single_click(PointerEventButton::Left);
+    }
+
+    fn find(&self, label: &str) -> ElementHandle {
+        // `FormRow` 的無障礙名稱與其中的控制項相同,要的是控制項
+        ElementHandle::find_by_accessible_label(&self.ui, label)
+            .find(|e| e.accessible_role() != Some(AccessibleRole::Groupbox))
+            .unwrap_or_else(|| panic!("找不到「{label}」"))
+    }
+
+    fn conn(&self) -> Connection {
+        db::open(&self.dir.join(db::DB_FILENAME)).unwrap()
+    }
+
+    fn json(&self) -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(self.dir.join("desktop.json")).unwrap()).unwrap()
+    }
+}
+
+impl Drop for Page {
+    fn drop(&mut self) {
+        if let Some(g) = &self.gateway {
+            g.shutdown();
+        }
+        if let Some(d) = &self.data {
+            d.shutdown();
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+fn http_ok(port: u16) -> bool {
+    let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)) else { return false };
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    write!(s, "GET /api/settings/context HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n").unwrap();
+    let mut text = String::new();
+    s.read_to_string(&mut text).is_ok() && text.starts_with("HTTP/1.1 200")
+}
+
+// ---------------------------------------------------------------- 表單
+
+#[test]
+fn the_form_shows_the_stored_values() {
+    let s = setup("show").desktop_json(r#"{"port": 9100, "close_to_tray": false, "log_retention_days": 30, "log_max_file_mb": 25}"#);
+    let conn = db::open(&s.dir.join(db::DB_FILENAME)).unwrap();
+    settings::save_context(&conn, &ContextSettings { record_default: false, retention_days: 3, max_bytes: 5000 }).unwrap();
+    drop(conn);
+    let p = s.open();
+    let f = p.api().get_form();
+    assert_eq!((f.port.as_str(), f.close_to_tray, f.autostart), ("9100", false, false));
+    assert_eq!((f.log_days.as_str(), f.log_mb.as_str()), ("30", "25"));
+    assert_eq!((f.record_context, f.retention_days.as_str()), (false, "3"));
+    let options: Vec<String> = p.api().get_max_bytes_options().iter().map(Into::into).collect();
+    assert_eq!(options, ["64 KB", "256 KB", "5000 位元組"], "選單外的目前值另列,不可默默改掉");
+    assert_eq!(f.max_bytes, 2);
+    assert!(!p.api().get_dirty());
+    assert_eq!(p.api().get_token_text(), "尚未產生");
+    assert_eq!(p.api().get_data_dir(), p.dir.display().to_string());
+    assert!(!p.find("套用").accessible_enabled().unwrap_or(true), "沒有變更時不能套用");
+}
+
+#[test]
+fn apply_writes_both_stores_and_the_shell_does_not_overwrite_them() {
+    let p = setup("apply").desktop_json(r#"{"future_key": [1]}"#).open();
+    p.edit(|f| {
+        f.close_to_tray = false;
+        f.log_days = "90".into();
+        f.log_mb = "50".into();
+        f.record_context = false;
+        f.retention_days = "0".into();
+        f.max_bytes = 0;
+    });
+    assert!(p.api().get_dirty());
+    p.apply();
+    assert_eq!(p.api().get_message(), "已套用。");
+    assert!(!p.api().get_dirty());
+    let want = ContextSettings { record_default: false, retention_days: 0, max_bytes: 65_536 };
+    assert_eq!(settings::context(&p.conn()).unwrap(), want);
+    // 外殼之後存檔(切頁)用的是同一份記憶體副本
+    p.ui.invoke_navigate(0, "".into());
+    let v = p.json();
+    assert_eq!(v["close_to_tray"], false);
+    assert_eq!((v["log_retention_days"].as_u64(), v["log_max_file_mb"].as_u64()), (Some(90), Some(50)));
+    assert_eq!(v["future_key"], serde_json::json!([1]));
+    assert_eq!(v["last_page"], "overview");
+}
+
+#[test]
+fn cancel_restores_the_stored_values() {
+    let p = setup("cancel").open();
+    let before = p.api().get_form();
+    p.edit(|f| {
+        f.port = "1".into();
+        f.record_context = false;
+    });
+    p.click("取消");
+    assert_eq!(p.api().get_form(), before);
+    assert!(!p.api().get_dirty());
+}
+
+#[test]
+fn typing_in_the_widgets_changes_the_form() {
+    let p = setup("typing").open();
+    p.find("埠號").set_accessible_value("9001");
+    p.find("記錄請求與回應(預設)").invoke_accessible_default_action();
+    let f = p.api().get_form();
+    assert_eq!((f.port.as_str(), f.record_context), ("9001", false));
+    assert!(p.api().get_dirty());
+    assert!(p.api().get_port_changed(), "改埠號時要提示閘道會重新啟動");
+}
+
+#[test]
+fn invalid_fields_are_listed_and_nothing_is_saved() {
+    let p = setup("invalid").open();
+    p.edit(|f| {
+        f.port = "70000".into();
+        f.retention_days = "36501".into();
+        f.log_days = "0".into();
+        f.log_mb = "x".into();
+        f.close_to_tray = false;
+    });
+    p.apply();
+    let m = p.api().get_message();
+    for part in ["埠號", "1–65535", "保存天數", "0–36500", "日誌保存天數", "1–365", "日誌單檔大小", "1–100"] {
+        assert!(m.contains(part), "{part}:{m}");
+    }
+    assert!(p.prefs.borrow().values.close_to_tray);
+    assert_eq!(settings::context(&p.conn()).unwrap(), ContextSettings::default());
+}
+
+#[test]
+fn external_changes_update_only_untouched_fields() {
+    let p = setup("external").open();
+    p.edit(|f| f.record_context = false);
+    let other = ContextSettings { record_default: true, retention_days: 99, max_bytes: 65_536 };
+    settings::save_context(&p.conn(), &other).unwrap();
+    p.pump_until("外部寫入", |p| p.api().get_form().retention_days == "99");
+    let f = p.api().get_form();
+    assert_eq!((f.record_context, f.max_bytes), (false, 0), "使用者改過的欄位保留");
+    p.apply();
+    assert_eq!(settings::context(&p.conn()).unwrap(), ContextSettings { record_default: false, ..other });
+}
+
+// ---------------------------------------------------------------- 埠號
+
+#[test]
+fn an_occupied_port_blocks_the_whole_apply() {
+    let port = free_port();
+    let mut s = setup("busy-port").desktop_json(&format!(r#"{{"port": {port}}}"#));
+    s.gateway_port = Some(port);
+    let p = s.open();
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    let taken_port = taken.local_addr().unwrap().port();
+    p.edit(|f| {
+        f.port = taken_port.to_string().into();
+        f.record_context = false;
+    });
+    p.apply();
+    let m = p.api().get_message();
+    assert!(m.contains(&taken_port.to_string()) && m.contains("占用"), "{m}");
+    assert_eq!(p.prefs.borrow().values.port, port);
+    assert!(settings::context(&p.conn()).unwrap().record_default);
+    assert!(p.status.recv_timeout(Duration::from_millis(500)).is_err(), "閘道不應重啟");
+    assert!(http_ok(port));
+}
+
+#[test]
+fn changing_the_port_restarts_the_gateway_there() {
+    let (old, new) = (free_port(), free_port());
+    let mut s = setup("new-port").desktop_json(&format!(r#"{{"port": {old}}}"#));
+    s.gateway_port = Some(old);
+    let p = s.open();
+    assert!(http_ok(old));
+    p.edit(|f| f.port = new.to_string().into());
+    p.apply();
+    assert_eq!(p.wait_running(), new);
+    assert!(http_ok(new) && TcpStream::connect(("127.0.0.1", old)).is_err());
+    assert_eq!(p.json()["port"], new);
+    assert_eq!(p.api().get_gateway_text(), format!("執行中 127.0.0.1:{new}"));
+}
+
+#[test]
+fn saving_the_port_already_in_use_by_this_gateway_does_not_restart() {
+    // `--port` 覆寫:閘道實際在 running,desktop.json 是另一個值;把它改成 running 不必重啟
+    let running = free_port();
+    let mut s = setup("override").desktop_json(r#"{"port": 8787}"#);
+    s.gateway_port = Some(running);
+    let p = s.open();
+    assert_eq!(p.api().get_form().port, "8787");
+    p.edit(|f| f.port = running.to_string().into());
+    p.apply();
+    assert_eq!(p.api().get_message(), "已套用。");
+    assert_eq!(p.json()["port"], running);
+    assert!(p.status.recv_timeout(Duration::from_millis(500)).is_err());
+}
+
+// ---------------------------------------------------------------- 登入啟動
+
+fn autostart_round_trip(tag: &str, auto: Arc<dyn Autostart>) {
+    let mut s = setup(tag);
+    s.autostart = auto.clone();
+    let p = s.open();
+    assert!(p.api().get_autostart_ok() && !p.api().get_form().autostart);
+    p.edit(|f| f.autostart = true);
+    assert_eq!(auto.command().unwrap(), None, "套用前不寫入");
+    p.apply();
+    assert_eq!(auto.command().unwrap(), Some(run_command(Path::new(EXE))));
+    p.edit(|f| f.autostart = false);
+    p.apply();
+    assert_eq!(auto.command().unwrap(), None);
+
+    // 執行檔搬移過:提示,套用開啟時改寫成目前路徑
+    auto.enable(Path::new(r"D:\old\spillway-desktop.exe")).unwrap();
+    p.ui.invoke_navigate(6, "".into());
+    assert!(!p.api().get_form().autostart);
+    assert!(p.api().get_autostart_note().contains("另一個位置"), "{}", p.api().get_autostart_note());
+    p.edit(|f| f.autostart = true);
+    p.apply();
+    assert_eq!(auto.command().unwrap(), Some(run_command(Path::new(EXE))));
+    assert_eq!(p.api().get_autostart_note(), "");
+    auto.disable().unwrap();
+}
+
+#[test]
+fn autostart_follows_the_system_state() {
+    autostart_round_trip("autostart", Arc::new(MemoryAutostart::default()));
+}
+
+#[cfg(windows)]
+#[test]
+fn autostart_works_with_a_test_registry_key() {
+    use spillway_platform::autostart::{RUN_VALUE, RegistryAutostart, delete_test_tree};
+    struct Clean(String);
+    impl Drop for Clean {
+        fn drop(&mut self) {
+            let _ = delete_test_tree(&self.0);
+        }
+    }
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let root = Clean(format!(r"Software\spillway-test\page-settings-{}-{nanos}", std::process::id()));
+    autostart_round_trip("autostart-reg", Arc::new(RegistryAutostart::at(&format!(r"{}\Run", root.0), RUN_VALUE)));
+}
+
+struct BrokenAutostart;
+
+impl Autostart for BrokenAutostart {
+    fn command(&self) -> Result<Option<String>, AutostartError> {
+        Ok(None)
+    }
+    fn enable(&self, _exe: &Path) -> Result<(), AutostartError> {
+        Err(AutostartError(5))
+    }
+    fn disable(&self) -> Result<(), AutostartError> {
+        Err(AutostartError(5))
+    }
+}
+
+#[test]
+fn a_partial_failure_lists_what_took_effect_and_what_did_not() {
+    let port = free_port();
+    let mut s = setup("partial").desktop_json(&format!(r#"{{"port": {port}}}"#));
+    s.gateway_port = Some(port);
+    s.autostart = Arc::new(BrokenAutostart);
+    let p = s.open();
+    let new = free_port();
+    p.edit(|f| {
+        f.retention_days = "5".into();
+        f.port = new.to_string().into();
+        f.autostart = true;
+    });
+    p.apply();
+    let m = p.api().get_message().to_string();
+    let (done, rest) = m.split_once("未生效").unwrap_or_else(|| panic!("{m}"));
+    assert!(done.contains("系統錯誤碼 5") && done.contains("Context 記錄"), "{m}");
+    assert!(rest.contains("登入啟動") && rest.contains("閘道重新啟動"), "{m}");
+    assert_eq!(settings::context(&p.conn()).unwrap().retention_days, 5);
+    assert!(p.api().get_dirty(), "未生效的項目仍可再套用");
+    assert!(http_ok(port), "停在失敗的步驟,閘道不重啟");
+}
+
+// ---------------------------------------------------------------- 缺少資源
+
+#[test]
+fn a_corrupt_desktop_json_is_never_overwritten() {
+    let p = setup("corrupt").desktop_json("{broken").open();
+    assert!(!p.api().get_prefs_ok());
+    assert!(!p.find("埠號").accessible_enabled().unwrap_or(true));
+    p.edit(|f| f.retention_days = "8".into());
+    p.apply();
+    assert_eq!(p.api().get_message(), "已套用。");
+    assert_eq!(settings::context(&p.conn()).unwrap().retention_days, 8);
+    p.edit(|f| f.port = "9999".into());
+    p.apply();
+    assert!(p.api().get_message().contains("未生效"), "{}", p.api().get_message());
+    assert_eq!(std::fs::read(p.dir.join("desktop.json")).unwrap(), b"{broken");
+}
+
+#[test]
+fn without_a_data_service_the_page_still_works() {
+    let mut s = setup("no-data");
+    s.data = false;
+    let p = s.open();
+    assert!(!p.api().get_context_ok());
+    p.edit(|f| f.log_days = "20".into());
+    p.apply();
+    assert_eq!(p.api().get_message(), "已套用。");
+    assert_eq!(p.json()["log_retention_days"], 20);
+}
+
+/// 既有測試以 `registry()` 建立全部控制器;沒有注入也沒有閘道時不得碰真實的登錄。
+#[test]
+fn the_default_controller_leaves_the_real_registry_alone() {
+    i_slint_backend_testing::init_no_event_loop();
+    let s = setup("default");
+    let ui = MainWindow::new().unwrap();
+    wire(&ui, &s.dir, Rc::new(RefCell::new(SettingsFile::load(&s.dir))));
+    ui.invoke_navigate(6, "".into());
+    assert!(!ui.global::<SettingsApi>().get_autostart_ok());
+    std::fs::remove_dir_all(&s.dir).ok();
+}
+
+#[test]
+fn the_data_directory_button_opens_exactly_that_path() {
+    let p = setup("open dir & x").open();
+    p.click("開啟資料目錄");
+    assert_eq!(*p.opened.borrow(), [p.dir.clone()]);
+}

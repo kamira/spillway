@@ -11,6 +11,25 @@ use serde::{Deserialize, Serialize};
 
 pub const FILE_NAME: &str = "desktop.json";
 
+/// 整數設定的範圍與預設值。
+pub struct Range {
+    pub min: u32,
+    pub max: u32,
+    pub default: u32,
+}
+
+/// `log_retention_days`、`log_max_file_mb`(CHG-20261207-05 決策 7;D-8 讀取)。
+pub const LOG_DAYS: Range = Range { min: 1, max: 365, default: 14 };
+pub const LOG_FILE_MB: Range = Range { min: 1, max: 100, default: 10 };
+
+impl Range {
+    /// 型別不符或超出範圍時取預設值:單一日誌設定寫錯,不該讓整個檔案被當成毀損。
+    fn read<'de, D: serde::Deserializer<'de>>(&self, d: D) -> Result<u32, D::Error> {
+        let v = serde_json::Value::deserialize(d)?.as_u64();
+        Ok(v.and_then(|v| u32::try_from(v).ok()).filter(|v| (self.min..=self.max).contains(v)).unwrap_or(self.default))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DesktopSettings {
@@ -22,9 +41,25 @@ pub struct DesktopSettings {
     pub close_to_tray: bool,
     /// 閘道埠號。
     pub port: u16,
+    /// 日誌保存天數。
+    #[serde(deserialize_with = "log_days")]
+    pub log_retention_days: u32,
+    /// 日誌單檔大小上限(MB)。
+    #[serde(deserialize_with = "log_file_mb")]
+    pub log_max_file_mb: u32,
+    /// 成員額度偏低時通知(尚無通知功能,只保存值)。
+    pub low_quota_notify: bool,
     /// 不認得的欄位,原樣保留。
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+fn log_days<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    LOG_DAYS.read(d)
+}
+
+fn log_file_mb<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    LOG_FILE_MB.read(d)
 }
 
 impl Default for DesktopSettings {
@@ -34,6 +69,9 @@ impl Default for DesktopSettings {
             last_page: "overview".to_owned(),
             close_to_tray: true,
             port: 8787,
+            log_retention_days: LOG_DAYS.default,
+            log_max_file_mb: LOG_FILE_MB.default,
+            low_quota_notify: true,
             extra: serde_json::Map::new(),
         }
     }
@@ -123,6 +161,26 @@ mod tests {
         assert_eq!(v["future_flag"], serde_json::json!({"a": [1, 2]}));
         assert_eq!(v["theme"], "dark");
         assert_eq!(v["sidebar_collapsed"], false);
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// 舊檔沒有日誌設定時取預設;寫錯的日誌設定不影響其他欄位。
+    #[test]
+    fn log_settings_fall_back_one_by_one() {
+        let d = tmp("log-keys");
+        for (text, days, mb) in [
+            (r#"{"port": 9000}"#, 14, 10),
+            (r#"{"port": 9000, "log_retention_days": 365, "log_max_file_mb": 1}"#, 365, 1),
+            (r#"{"port": 9000, "log_retention_days": 366, "log_max_file_mb": 100}"#, 14, 100),
+            (r#"{"port": 9000, "log_retention_days": -1, "log_max_file_mb": "5"}"#, 14, 10),
+            (r#"{"port": 9000, "log_retention_days": 1, "log_max_file_mb": null}"#, 1, 10),
+        ] {
+            std::fs::write(d.join(FILE_NAME), text).unwrap();
+            let f = SettingsFile::load(&d);
+            assert_eq!(f.origin, Origin::Loaded, "{text}");
+            let v = &f.values;
+            assert_eq!((v.port, v.log_retention_days, v.log_max_file_mb), (9000, days, mb), "{text}");
+        }
         std::fs::remove_dir_all(&d).ok();
     }
 

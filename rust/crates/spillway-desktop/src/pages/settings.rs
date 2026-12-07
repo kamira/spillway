@@ -1,13 +1,536 @@
-//! 分頁控制器佔位(CHG-20261204-01 T2)。歸屬:D-6 設定 + D-7 系統匣 的分頁 CHG——只有該 CHG 修改本檔。
-//! 契約見 `super::PageController`;UI 狀態放 `SettingsApi` global,資料經 `PageContext::data`。
+//! D-6 設定頁的控制器(CHG-20261207-05 T5)。歸屬:D-6 設定 + D-7 系統匣 的分頁 CHG——只有該 CHG 修改本檔。
+//!
+//! 畫面狀態在 `SettingsApi`:`form` 是草稿,`base` 是目前生效的值。外部變更只更新使用者沒動過的欄位(決策 1)。
+//! 套用依決策 2:驗證與試綁 → 資料庫 → `desktop.json` → 登入啟動 → 重新啟動閘道;某一步失敗就停下並列出未生效的項目。
 
-use super::{PageController, PageId};
+use std::cell::{Cell, RefCell};
+use std::net::{Ipv4Addr, SocketAddrV4};
+use std::path::{Path, PathBuf};
+use std::rc::{Rc, Weak};
+use std::sync::Arc;
+
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use spillway_core::store::settings::{self as store, ContextSettings, Overview};
+use spillway_platform::autostart::{Autostart, AutostartState};
+
+use super::{PageContext, PageController, PageId};
+use crate::data::{DataError, DataResult, Domain};
+use crate::settings::{LOG_DAYS, LOG_FILE_MB, Origin};
+use crate::view::{self, GatewayStatus, Page};
+use crate::{MainWindow, SettingsApi, SettingsForm};
+
+type OpenDir = Box<dyn Fn(&Path) -> std::io::Result<()>>;
+
+/// 可注入的外部動作;`None` 用正式實作。
+#[derive(Default)]
+pub struct Deps {
+    /// 未注入時:有閘道(正式程式)才使用真實的 Run 機碼,否則停用登入啟動(決策 5)。
+    pub autostart: Option<Arc<dyn Autostart>>,
+    /// 登入啟動要指向的執行檔;預設為目前的執行檔。
+    pub exe: Option<PathBuf>,
+    pub open_dir: Option<OpenDir>,
+}
 
 #[derive(Default)]
-pub struct SettingsController {}
+pub struct SettingsController {
+    deps: RefCell<Deps>,
+    state: RefCell<Option<Rc<State>>>,
+}
+
+impl SettingsController {
+    pub fn new(deps: Deps) -> Self {
+        Self { deps: RefCell::new(deps), state: RefCell::default() }
+    }
+
+    fn state(&self) -> Option<Rc<State>> {
+        self.state.borrow().clone()
+    }
+}
 
 impl PageController for SettingsController {
     fn id(&self) -> PageId {
         PageId::Settings
     }
+
+    fn attach(&self, ui: &MainWindow, ctx: &PageContext) {
+        let deps = self.deps.take();
+        let state = Rc::new(State {
+            ui: ui.as_weak(),
+            autostart: deps.autostart.or_else(|| system_autostart(ctx)),
+            exe: deps.exe.or_else(|| std::env::current_exe().ok()),
+            open_dir: deps.open_dir.unwrap_or_else(|| Box::new(open_in_explorer)),
+            ctx: ctx.clone(),
+            max_bytes: RefCell::new(MENU_BYTES.to_vec()),
+            running: Cell::new(None),
+        });
+        CURRENT.with(|c| *c.borrow_mut() = Rc::downgrade(&state));
+
+        let api = ui.global::<SettingsApi>();
+        api.set_data_dir(ctx.data_dir.display().to_string().into());
+        api.set_prefs_ok(ctx.prefs.borrow().origin != Origin::Corrupt);
+        api.set_token_text("—".into());
+        api.set_max_bytes_options(labels(&MENU_BYTES));
+        if ctx.data.is_none() {
+            api.set_context_note("沒有資料庫連線,無法讀取。".into());
+        }
+        let first = state.with_prefs(with_context(SettingsForm::default(), &ContextSettings::default(), &MENU_BYTES));
+        api.set_base(first.clone());
+        api.set_form(first);
+        show_status(&api, &GatewayStatus::Starting);
+
+        let s = Rc::downgrade(&state);
+        api.on_apply(move || {
+            if let Some(s) = s.upgrade() {
+                s.apply();
+            }
+        });
+        let s = Rc::downgrade(&state);
+        api.on_cancel(move || {
+            if let Some(ui) = s.upgrade().and_then(|s| s.ui.upgrade()) {
+                let api = ui.global::<SettingsApi>();
+                api.set_form(api.get_base());
+                say(&api, "", false);
+            }
+        });
+        let s = Rc::downgrade(&state);
+        api.on_open_data_dir(move || {
+            if let Some(s) = s.upgrade() {
+                s.open_data_dir();
+            }
+        });
+        *self.state.borrow_mut() = Some(state);
+    }
+
+    fn on_shown(&self, _ui: &MainWindow) {
+        if let Some(s) = self.state() {
+            s.refresh_local();
+            s.reload();
+        }
+    }
+
+    fn on_data_changed(&self, ui: &MainWindow, domain: Domain) {
+        // 外部寫入(例如管理 API)只以 Ledger、Members 通知,所以 Members 也要重讀
+        let mine = matches!(domain, Domain::Settings | Domain::Members);
+        if mine && Page::from_index(ui.get_page()) == Page::Settings
+            && let Some(s) = self.state()
+        {
+            s.reload();
+        }
+    }
+
+    fn on_gateway_status(&self, ui: &MainWindow, status: &GatewayStatus) {
+        show_status(&ui.global::<SettingsApi>(), status);
+        if let Some(s) = self.state() {
+            s.running.set(match status {
+                GatewayStatus::Running { addr } => Some(addr.port()),
+                _ => None,
+            });
+        }
+    }
+}
+
+thread_local! {
+    /// 資料服務的 `done` 必須是 `Send`,不能帶 `Rc`;回到 GUI 執行緒後由此找到狀態。
+    static CURRENT: RefCell<Weak<State>> = const { RefCell::new(Weak::new()) };
+}
+
+fn current() -> Option<Rc<State>> {
+    CURRENT.with(|c| c.borrow().upgrade())
+}
+
+struct State {
+    ui: slint::Weak<MainWindow>,
+    ctx: PageContext,
+    autostart: Option<Arc<dyn Autostart>>,
+    exe: Option<PathBuf>,
+    open_dir: OpenDir,
+    /// 「單筆上限」選單各項的位元組數,與 `max-bytes-options` 對齊。
+    max_bytes: RefCell<Vec<i64>>,
+    /// 閘道目前監聽的埠;不在執行中或正要重新啟動時為 `None`。
+    running: Cell<Option<u16>>,
+}
+
+/// 一次套用的內容:驗證過的值與要做的步驟。
+#[derive(Clone)]
+struct Plan {
+    context: Option<ContextEdit>,
+    prefs: Option<Prefs>,
+    autostart: Option<bool>,
+    restart: Option<u16>,
+}
+
+/// 只帶使用者改過的欄位;其餘沿用寫入當下資料庫的值。
+#[derive(Clone, Copy, Default, PartialEq)]
+struct ContextEdit {
+    record_default: Option<bool>,
+    retention_days: Option<i64>,
+    max_bytes: Option<i64>,
+}
+
+#[derive(Clone, Copy)]
+struct Prefs {
+    port: u16,
+    close_to_tray: bool,
+    log_days: u32,
+    log_mb: u32,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Step {
+    Context,
+    Prefs,
+    Autostart,
+    Restart,
+}
+
+impl Step {
+    fn name(self) -> &'static str {
+        match self {
+            Step::Context => "Context 記錄",
+            Step::Prefs => "桌面設定(埠號、系統匣、日誌)",
+            Step::Autostart => "登入啟動",
+            Step::Restart => "閘道重新啟動",
+        }
+    }
+}
+
+impl Plan {
+    fn steps(&self) -> Vec<Step> {
+        let all = [
+            (self.context.is_some(), Step::Context),
+            (self.prefs.is_some(), Step::Prefs),
+            (self.autostart.is_some(), Step::Autostart),
+            (self.restart.is_some(), Step::Restart),
+        ];
+        all.into_iter().filter_map(|(on, s)| on.then_some(s)).collect()
+    }
+}
+
+impl State {
+    /// 重讀不在資料庫的值:`desktop.json` 的記憶體副本與登入啟動的系統狀態。
+    fn refresh_local(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let api = ui.global::<SettingsApi>();
+        let mut base = self.with_prefs(api.get_base());
+        let state = match (&self.autostart, &self.exe) {
+            (Some(a), Some(exe)) => Some(a.state(exe)),
+            _ => None,
+        };
+        let (ok, on, note) = match state {
+            None => (false, false, String::new()),
+            Some(Ok(AutostartState::Disabled)) => (true, false, String::new()),
+            Some(Ok(AutostartState::Enabled)) => (true, true, String::new()),
+            Some(Ok(AutostartState::Mismatch(_))) => {
+                (true, false, "已有登入啟動項目,但指向另一個位置的執行檔。勾選並套用後會改成目前的執行檔。".to_owned())
+            }
+            Some(Err(e)) => (false, false, e.to_string()),
+        };
+        base.autostart = on;
+        api.set_autostart_ok(ok);
+        api.set_autostart_note(note.into());
+        rebase(&api, base);
+    }
+
+    fn with_prefs(&self, mut f: SettingsForm) -> SettingsForm {
+        let p = self.ctx.prefs.borrow();
+        f.port = p.values.port.to_string().into();
+        f.close_to_tray = p.values.close_to_tray;
+        f.log_days = p.values.log_retention_days.to_string().into();
+        f.log_mb = p.values.log_max_file_mb.to_string().into();
+        f
+    }
+
+    fn reload(&self) {
+        let Some(data) = &self.ctx.data else { return };
+        data.query(|c| Ok(store::overview(c)?), |r| {
+            if let Some(s) = current() {
+                s.loaded(r);
+            }
+        });
+    }
+
+    fn loaded(&self, r: DataResult<Overview>) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let api = ui.global::<SettingsApi>();
+        match r {
+            Ok(o) => {
+                api.set_token_text(if o.token_issued { "已設定(資料庫只存雜湊)" } else { "尚未產生" }.into());
+                self.set_context(&api, &o.context);
+            }
+            Err(DataError::Closed) => {}
+            Err(e) => {
+                api.set_context_ok(false);
+                api.set_context_note(format!("無法讀取:{e}").into());
+            }
+        }
+    }
+
+    /// 以資料庫的值更新 `base`;選單以外的值另列一項(決策 6)。
+    fn set_context(&self, api: &SettingsApi, c: &ContextSettings) {
+        let old = self.max_bytes.borrow().clone();
+        let (base, form) = (api.get_base(), api.get_form());
+        let picked = (form.max_bytes != base.max_bytes).then(|| pick(&old, form.max_bytes)).flatten();
+        let mut options = MENU_BYTES.to_vec();
+        for v in [Some(c.max_bytes), picked].into_iter().flatten() {
+            if !options.contains(&v) {
+                options.push(v);
+            }
+        }
+        let next = with_context(base.clone(), c, &options);
+        let mut merged = merge(form, &base, &next);
+        merged.max_bytes = picked.map_or(next.max_bytes, |v| index_of(&options, v));
+        if options != old {
+            api.set_max_bytes_options(labels(&options));
+            *self.max_bytes.borrow_mut() = options;
+        }
+        api.set_base(next);
+        api.set_form(merged);
+        api.set_context_ok(true);
+        api.set_context_note(SharedString::new());
+    }
+
+    fn open_data_dir(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let api = ui.global::<SettingsApi>();
+        match (self.open_dir)(&self.ctx.data_dir) {
+            Ok(()) => say(&api, "", false),
+            Err(e) => say(&api, &format!("無法開啟資料目錄:{e}"), true),
+        }
+    }
+
+    // ------------------------------------------------------------ 套用
+
+    fn apply(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let api = ui.global::<SettingsApi>();
+        if api.get_busy() {
+            return;
+        }
+        let plan = match self.plan(&api) {
+            Ok(p) => p,
+            Err(errors) => return say(&api, &format!("沒有套用:{}。", errors.join(";")), true),
+        };
+        api.set_busy(true);
+        say(&api, "套用中…", false);
+        let Some(edit) = plan.context else { return self.finish(plan, Vec::new()) };
+        let write = move |tx: &spillway_core::rusqlite::Transaction| {
+            let mut c = store::context(tx)?;
+            c.record_default = edit.record_default.unwrap_or(c.record_default);
+            c.retention_days = edit.retention_days.unwrap_or(c.retention_days);
+            c.max_bytes = edit.max_bytes.unwrap_or(c.max_bytes);
+            store::save_context(tx, &c).map_err(|e| DataError::Invalid(e.to_string()))?;
+            Ok(c)
+        };
+        let done = move |r: DataResult<ContextSettings>| {
+            let Some(s) = current() else { return };
+            let Some(ui) = s.ui.upgrade() else { return };
+            match r {
+                Ok(c) => {
+                    s.set_context(&ui.global::<SettingsApi>(), &c);
+                    s.finish(plan, vec![Step::Context]);
+                }
+                Err(e) => s.stop(&plan, &[], &format!("無法寫入資料庫:{e}")),
+            }
+        };
+        match &self.ctx.data {
+            Some(d) => d.write(Domain::Settings, write, done),
+            None => done(Err(DataError::Closed)),
+        }
+    }
+
+    /// 驗證全部欄位並試綁新埠;有任何錯誤就什麼都不做。
+    fn plan(&self, api: &SettingsApi) -> Result<Plan, Vec<String>> {
+        let (mut form, base) = (api.get_form(), api.get_base());
+        let mut errors = Vec::new();
+        let mut number = |text: &mut SharedString, name: &str, min: i64, max: i64| {
+            let v = text.trim().parse::<i64>().ok().filter(|v| (min..=max).contains(v));
+            match v {
+                Some(v) => *text = v.to_string().into(),
+                None => errors.push(format!("{name}必須是 {min}–{max} 的整數")),
+            }
+            v.unwrap_or(min)
+        };
+        let port = number(&mut form.port, "埠號", 1, 65_535) as u16;
+        let log_days = number(&mut form.log_days, "日誌保存天數", LOG_DAYS.min.into(), LOG_DAYS.max.into()) as u32;
+        let log_mb = number(&mut form.log_mb, "日誌單檔大小", LOG_FILE_MB.min.into(), LOG_FILE_MB.max.into()) as u32;
+        let mut context = ContextEdit::default();
+        if api.get_context_ok() {
+            let days = number(&mut form.retention_days, "Context 保存天數", 0, store::RETENTION_DAYS_MAX);
+            context = ContextEdit {
+                record_default: (form.record_context != base.record_context).then_some(form.record_context),
+                retention_days: (form.retention_days != base.retention_days).then_some(days),
+                max_bytes: (form.max_bytes != base.max_bytes).then(|| pick(&self.max_bytes.borrow(), form.max_bytes)).flatten(),
+            };
+        }
+        let port_changed = form.port != base.port;
+        // 已在這個埠執行(`--port` 覆寫)時不必試綁也不必重新啟動
+        let must_start = self.ctx.gateway.is_some() && (port_changed || api.get_restart_pending()) && self.running.get() != Some(port);
+        if errors.is_empty() && must_start
+            && let Err(e) = spillway_platform::probe_bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))
+        {
+            errors.push(if e.kind() == std::io::ErrorKind::AddrInUse {
+                format!("埠 {port} 已被占用")
+            } else {
+                format!("無法使用埠 {port}({e})")
+            });
+        }
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+        let prefs_changed = port_changed || form.close_to_tray != base.close_to_tray || form.log_days != base.log_days || form.log_mb != base.log_mb;
+        let plan = Plan {
+            context: (context != ContextEdit::default()).then_some(context),
+            prefs: prefs_changed.then_some(Prefs { port, close_to_tray: form.close_to_tray, log_days, log_mb }),
+            autostart: (form.autostart != base.autostart).then_some(form.autostart),
+            restart: must_start.then_some(port),
+        };
+        // 前後空白、前導零寫成一致的文字,套用後才不會仍顯示為有變更
+        api.set_form(form);
+        Ok(plan)
+    }
+
+    /// 資料庫之後的步驟(都在 GUI 執行緒,很短)。
+    fn finish(&self, plan: Plan, mut done: Vec<Step>) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let api = ui.global::<SettingsApi>();
+        if let Some(p) = plan.prefs {
+            if let Err(e) = self.save_prefs(p) {
+                return self.stop(&plan, &done, &e);
+            }
+            done.push(Step::Prefs);
+            api.set_restart_pending(plan.restart.is_some());
+            rebase(&api, self.with_prefs(api.get_base()));
+        }
+        if let Some(on) = plan.autostart {
+            let r = match (&self.autostart, &self.exe) {
+                (Some(a), Some(exe)) if on => a.enable(exe).map_err(|e| e.to_string()),
+                (Some(a), _) if !on => a.disable().map_err(|e| e.to_string()),
+                _ => Err("此環境不能設定登入啟動".to_owned()),
+            };
+            if let Err(e) = r {
+                return self.stop(&plan, &done, &e);
+            }
+            done.push(Step::Autostart);
+            self.refresh_local();
+        }
+        let restarting = match (plan.restart, &self.ctx.gateway) {
+            (Some(port), Some(g)) => {
+                self.running.set(None);
+                g.restart(port);
+                true
+            }
+            _ => false,
+        };
+        api.set_restart_pending(false);
+        api.set_busy(false);
+        say(&api, if restarting { "已套用,閘道正在以新的埠號重新啟動。" } else { "已套用。" }, false);
+    }
+
+    /// 改 `PageContext::prefs` 這份再存檔;沒有寫入時還原記憶體的值,避免外殼之後把未生效的值存進去。
+    fn save_prefs(&self, p: Prefs) -> Result<(), String> {
+        let mut prefs = self.ctx.prefs.borrow_mut();
+        let before = prefs.values.clone();
+        prefs.values.port = p.port;
+        prefs.values.close_to_tray = p.close_to_tray;
+        prefs.values.log_retention_days = p.log_days;
+        prefs.values.log_max_file_mb = p.log_mb;
+        let r = match prefs.save() {
+            Ok(true) => return Ok(()),
+            Ok(false) => "desktop.json 無法讀取,不覆寫原檔".to_owned(),
+            Err(e) => format!("無法寫入 desktop.json:{e}"),
+        };
+        prefs.values = before;
+        Err(r)
+    }
+
+    fn stop(&self, plan: &Plan, done: &[Step], reason: &str) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let api = ui.global::<SettingsApi>();
+        let names = |steps: &[Step]| steps.iter().map(|s| s.name()).collect::<Vec<_>>().join("、");
+        let rest: Vec<Step> = plan.steps().into_iter().filter(|s| !done.contains(s)).collect();
+        let applied = if done.is_empty() { String::new() } else { format!("已生效:{}。", names(done)) };
+        api.set_busy(false);
+        say(&api, &format!("{reason}。{applied}未生效:{}。", names(&rest)), true);
+    }
+}
+
+// ---------------------------------------------------------------- 表單
+
+/// 選單固定列出的單筆上限(mockup)。
+const MENU_BYTES: [i64; 2] = [65_536, 262_144];
+
+fn labels(options: &[i64]) -> ModelRc<SharedString> {
+    let text = |v: &i64| if MENU_BYTES.contains(v) { format!("{} KB", v / 1024) } else { format!("{v} 位元組") };
+    ModelRc::new(VecModel::from(options.iter().map(|v| text(v).into()).collect::<Vec<SharedString>>()))
+}
+
+fn index_of(options: &[i64], v: i64) -> i32 {
+    options.iter().position(|o| *o == v).map_or(-1, |i| i as i32)
+}
+
+fn pick(options: &[i64], index: i32) -> Option<i64> {
+    usize::try_from(index).ok().and_then(|i| options.get(i).copied())
+}
+
+fn with_context(mut f: SettingsForm, c: &ContextSettings, options: &[i64]) -> SettingsForm {
+    f.record_context = c.record_default;
+    f.retention_days = c.retention_days.to_string().into();
+    f.max_bytes = index_of(options, c.max_bytes);
+    f
+}
+
+/// 逐欄合併:使用者沒動過(草稿等於舊的 `base`)的欄位取新值,動過的保留。
+fn merge(form: SettingsForm, old: &SettingsForm, new: &SettingsForm) -> SettingsForm {
+    macro_rules! keep {
+        ($($f:ident),*) => {
+            SettingsForm { $($f: if form.$f == old.$f { new.$f.clone() } else { form.$f }),* }
+        };
+    }
+    keep!(port, autostart, close_to_tray, record_context, retention_days, max_bytes, log_days, log_mb)
+}
+
+fn rebase(api: &SettingsApi, new: SettingsForm) {
+    let form = merge(api.get_form(), &api.get_base(), &new);
+    api.set_base(new);
+    api.set_form(form);
+}
+
+fn say(api: &SettingsApi, text: &str, error: bool) {
+    api.set_message(text.into());
+    api.set_message_error(error);
+}
+
+fn show_status(api: &SettingsApi, status: &GatewayStatus) {
+    let (dot, text) = view::gateway_text(status);
+    api.set_gateway_dot(dot.index());
+    api.set_gateway_text(text.strip_prefix("閘道").unwrap_or(&text).into());
+}
+
+// ---------------------------------------------------------------- 正式實作
+
+#[cfg(windows)]
+fn system_autostart(ctx: &PageContext) -> Option<Arc<dyn Autostart>> {
+    use spillway_platform::autostart::RegistryAutostart;
+    ctx.gateway.as_ref().map(|_| Arc::new(RegistryAutostart::current_user()) as Arc<dyn Autostart>)
+}
+
+#[cfg(not(windows))]
+fn system_autostart(_ctx: &PageContext) -> Option<Arc<dyn Autostart>> {
+    None
+}
+
+/// 以檔案總管開啟,不經 shell。路徑自行加引號:檔案總管以逗號分隔參數,而標準函式庫只在有空白時加引號。
+#[cfg(windows)]
+fn open_in_explorer(dir: &Path) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    let mut arg = std::ffi::OsString::from("\"");
+    arg.push(dir);
+    arg.push("\"");
+    std::process::Command::new(Path::new(&root).join("explorer.exe")).raw_arg(arg).spawn().map(drop)
+}
+
+#[cfg(not(windows))]
+fn open_in_explorer(_dir: &Path) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
