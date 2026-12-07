@@ -12,7 +12,7 @@ use spillway_core::rusqlite::{self, Connection};
 use spillway_core::store::catalog;
 use spillway_core::store::ledger::{self, LedgerFilter, LedgerOrder, LedgerRow, PayloadView, Period};
 
-use super::{PageContext, PageController, PageId};
+use super::{PageContext, PageController, PageId, context_window};
 use crate::data::{DataResult, DataService, Domain};
 use crate::view::Page;
 use crate::{LedgerApi, LedgerRowView, MainWindow, ViewState};
@@ -384,6 +384,7 @@ impl PageController for LedgerController {
             })
         });
         api.on_row_clicked(|n| with_current(|i| i.select(n)));
+        api.on_open_window(|| with_current(|i| i.open_window()));
         api.on_related_logs(|| {
             with_current(|i| {
                 let (ui, id) = {
@@ -427,6 +428,7 @@ impl PageController for LedgerController {
         }
         i.notice("", false);
         i.render_filters();
+        i.sync_windows();
         i.render_rows(Some(0));
         i.render_entry(None, SELECT_HINT);
     }
@@ -550,8 +552,26 @@ impl Inner {
         }
         self.notice("", false);
         self.render_filters();
+        self.sync_windows();
         self.reload();
         self.reveal(0);
+    }
+
+    /// 已開的 Context 視窗跟著目前的篩選與排序(決策 14)。
+    fn sync_windows(&self) {
+        let q = self.st.borrow().query.clone();
+        context_window::set_query(&q);
+    }
+
+    fn open_window(&self) {
+        let (ui, data, id, q) = {
+            let st = self.st.borrow();
+            (st.ui.upgrade(), st.data.clone(), st.selected, st.query.clone())
+        };
+        let (Some(ui), Some(data), Some(id)) = (ui, data, id) else { return };
+        if let Err(e) = context_window::open(&ui, data, self.clock, &q, id) {
+            self.notice(&format!("無法開啟視窗:{e}"), true);
+        }
     }
 
     fn reload(&self) {
