@@ -1,0 +1,293 @@
+//! CHG-20261207-02:`store::routes`(群組、route、順序的讀寫與驗證、選擇器、靜態順序)。暫存資料庫,不碰真實資料目錄。
+
+use spillway_core::db;
+use spillway_core::rusqlite::{Connection, Transaction, TransactionBehavior};
+use spillway_core::store::routes::{self, *};
+
+struct Home {
+    dir: std::path::PathBuf,
+    conn: Option<Connection>,
+}
+
+impl Home {
+    fn new(tag: &str) -> Home {
+        let dir = std::env::temp_dir().join(format!("spillway-routes-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn = db::open(&dir.join(db::DB_FILENAME)).unwrap();
+        Home { dir, conn: Some(conn) }
+    }
+    /// 與 `DataService::write` 相同的交易包裝:`Ok` 才提交。
+    fn write<T>(&mut self, f: impl FnOnce(&Transaction) -> RoutesResult<T>) -> RoutesResult<T> {
+        let tx = self.conn.as_mut().unwrap().transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+        let v = f(&tx)?;
+        tx.commit().unwrap();
+        Ok(v)
+    }
+    fn member(&self, id: &str, kind: &str, tags: &[&str]) {
+        self.execute(
+            "INSERT INTO deployments (id, model_name, kind, provider, model) VALUES (?1, ?1, ?2, 'p', 'x')",
+            [id, kind],
+        )
+        .unwrap();
+        for t in tags {
+            self.execute("INSERT INTO deployment_tags (deployment_id, tag) VALUES (?1, ?2)", [id, t]).unwrap();
+        }
+    }
+    fn text(&self, sql: &str) -> String {
+        self.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+    fn count(&self, table: &str) -> i64 {
+        self.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap()
+    }
+}
+
+impl std::ops::Deref for Home {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        self.conn.as_ref().unwrap()
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        self.conn.take();
+        std::fs::remove_dir_all(&self.dir).ok();
+    }
+}
+
+fn v(xs: &[&str]) -> Vec<String> {
+    xs.iter().map(|s| s.to_string()).collect()
+}
+fn sel(all: &[&str], any: &[&str], none: &[&str]) -> Selector {
+    Selector { all: v(all), any: v(any), none: v(none) }
+}
+fn settings() -> RouteSettings {
+    RouteSettings { mode: Mode::Task, tags: vec![], record_context: None, budget_precheck: false }
+}
+fn entry(id: &str) -> OrderEntry {
+    OrderEntry { deployment: id.into(), effort: None, weight: Weight::Medium }
+}
+fn tagged(all: &[&str]) -> routes::Target {
+    routes::Target::Tags(sel(all, &[], &[]))
+}
+
+// ---------------------------------------------------------------- T1 名稱與 JSON
+
+#[test]
+fn group_names_follow_spec_9_2_5() {
+    for ok in ["coding", "程式", "a-b_c.d", "...", "café", "a:b", "🙂", "a\\b", "\"q\"", "it's"] {
+        assert_eq!(group_name_problem(ok), None, "{ok:?}");
+    }
+    assert_eq!(group_name_problem(&"字".repeat(200)), None);
+    let long = "字".repeat(201);
+    for bad in [
+        "", ".", "..", "all", "a/b", "a b", "a\u{3000}b", "a\tb", "a\u{0}", "\u{202e}x", "\u{feff}", "\u{e000}", "\u{378}",
+        "cafe\u{301}", "\u{212b}", "\u{f900}", "\u{1100}\u{1161}", long.as_str(),
+    ] {
+        assert!(group_name_problem(bad).is_some(), "{bad:?}");
+    }
+}
+
+#[test]
+fn route_names_reject_whitespace_slash_and_colon() {
+    for ok in ["review", "長-context", "all", "cafe\u{301}"] {
+        assert_eq!(route_name_problem(ok), None, "{ok:?}");
+    }
+    let long = "r".repeat(201);
+    for bad in ["", "a b", "a/b", "route:x", "a\n", long.as_str()] {
+        assert!(route_name_problem(bad).is_some(), "{bad:?}");
+    }
+}
+
+#[test]
+fn json_columns_use_the_canonical_form() {
+    let mut h = Home::new("json");
+    h.write(|c| create_group(c, &Group { name: "g".into(), selector: sel(&["中文", "a\"\\\n\u{1}"], &[], &["x", "y"]) })).unwrap();
+    assert_eq!(h.text("SELECT selector FROM groups"), r#"{"all": ["中文", "a\"\\\n\u0001"], "any": [], "none": ["x", "y"]}"#);
+    let s = RouteSettings { tags: v(&["b", "a"]), ..settings() };
+    h.write(|c| create_route(c, "r1", &routes::Target::Group("g".into()), &s)).unwrap();
+    h.write(|c| create_route(c, "r2", &tagged(&["t"]), &settings())).unwrap();
+    assert_eq!(h.text("SELECT target FROM routes WHERE name = 'r1'"), r#"{"group": "g"}"#);
+    assert_eq!(h.text("SELECT tags FROM routes WHERE name = 'r1'"), r#"["b", "a"]"#);
+    assert_eq!(h.text("SELECT target FROM routes WHERE name = 'r2'"), r#"{"tags": {"all": ["t"], "any": [], "none": []}}"#);
+    assert_eq!(h.text("SELECT tags FROM routes WHERE name = 'r2'"), "[]");
+}
+
+// ---------------------------------------------------------------- T1 群組
+
+#[test]
+fn groups_round_trip_sorted() {
+    let mut h = Home::new("groups");
+    assert_eq!(list_groups(&h).unwrap(), vec![]);
+    let b = Group { name: "b".into(), selector: sel(&["x"], &[], &[]) };
+    let a = Group { name: "a".into(), selector: sel(&[], &["y", "z"], &["w"]) };
+    h.write(|c| create_group(c, &b)).unwrap();
+    h.write(|c| create_group(c, &a)).unwrap();
+    assert_eq!(list_groups(&h).unwrap(), vec![a.clone(), b]);
+    h.write(|c| update_group(c, &a, &sel(&["n"], &[], &[]))).unwrap();
+    assert_eq!(list_groups(&h).unwrap()[0].selector, sel(&["n"], &[], &[]));
+    h.write(|c| delete_group(c, "a")).unwrap();
+    assert_eq!(list_groups(&h).unwrap().len(), 1);
+}
+
+#[test]
+fn selector_with_missing_or_null_keys_reads_as_empty() {
+    let h = Home::new("lenient");
+    h.execute_batch(r#"INSERT INTO groups VALUES ('a', '{}'), ('b', '{"all": null, "any": ["x"]}');"#).unwrap();
+    let got: Vec<Selector> = list_groups(&h).unwrap().into_iter().map(|g| g.selector).collect();
+    assert_eq!(got, vec![Selector::default(), sel(&[], &["x"], &[])]);
+}
+
+#[test]
+fn group_errors() {
+    let mut h = Home::new("grouperr");
+    let g = Group { name: "g".into(), selector: Selector::default() };
+    h.write(|c| create_group(c, &g)).unwrap();
+    assert!(matches!(h.write(|c| create_group(c, &g)), Err(RoutesError::Exists(_))));
+    let bad = Group { name: "all".into(), ..g.clone() };
+    assert!(matches!(h.write(|c| create_group(c, &bad)), Err(RoutesError::Invalid(_))));
+    let empty_tag = sel(&[""], &[], &[]);
+    assert!(matches!(h.write(|c| update_group(c, &g, &empty_tag)), Err(RoutesError::Invalid(_))));
+    let long_tag = sel(&[], &[], &[&"t".repeat(201)]);
+    assert!(matches!(h.write(|c| update_group(c, &g, &long_tag)), Err(RoutesError::Invalid(_))));
+    let gone = Group { name: "none".into(), ..g.clone() };
+    assert!(matches!(h.write(|c| update_group(c, &gone, &Selector::default())), Err(RoutesError::NotFound(_))));
+    assert!(matches!(h.write(|c| delete_group(c, "none")), Err(RoutesError::NotFound(_))));
+}
+
+#[test]
+fn group_changed_elsewhere_is_not_overwritten() {
+    let mut h = Home::new("groupchanged");
+    let g = Group { name: "g".into(), selector: Selector::default() };
+    h.write(|c| create_group(c, &g)).unwrap();
+    h.write(|c| update_group(c, &g, &sel(&["other"], &[], &[]))).unwrap();
+    assert!(matches!(h.write(|c| update_group(c, &g, &sel(&["mine"], &[], &[]))), Err(RoutesError::Changed)));
+    assert_eq!(list_groups(&h).unwrap()[0].selector, sel(&["other"], &[], &[]));
+}
+
+#[test]
+fn group_used_by_routes_cannot_be_deleted() {
+    let mut h = Home::new("inuse");
+    h.write(|c| create_group(c, &Group { name: "g".into(), selector: Selector::default() })).unwrap();
+    for r in ["r2", "r1"] {
+        h.write(|c| create_route(c, r, &routes::Target::Group("g".into()), &settings())).unwrap();
+    }
+    h.write(|c| create_route(c, "tags", &tagged(&["g"]), &settings())).unwrap();
+    let e = h.write(|c| delete_group(c, "g")).unwrap_err();
+    assert!(e.to_string().contains("r1, r2"), "{e}");
+    assert!(matches!(e, RoutesError::GroupInUse { routes, .. } if routes == ["r1", "r2"]));
+    assert_eq!(h.count("groups"), 1);
+}
+
+// ---------------------------------------------------------------- T1 route
+
+#[test]
+fn routes_round_trip_all_settings() {
+    let mut h = Home::new("routes");
+    for (name, rec) in [("c", Some(false)), ("a", None), ("b", Some(true))] {
+        let s = RouteSettings { mode: Mode::Chat, tags: v(&["t"]), record_context: rec, budget_precheck: rec.is_some() };
+        h.write(|c| create_route(c, name, &tagged(&["x"]), &s)).unwrap();
+    }
+    let got: Vec<_> = list_routes(&h).unwrap().into_iter().map(|r| (r.name, r.settings.record_context, r.settings.budget_precheck)).collect();
+    assert_eq!(got, vec![("a".into(), None, false), ("b".into(), Some(true), true), ("c".into(), Some(false), true)]);
+    let r = load_route(&h, "a").unwrap();
+    assert_eq!((r.target, r.settings.mode, r.settings.tags, r.targets), (tagged(&["x"]), Mode::Chat, v(&["t"]), vec![]));
+    assert!(matches!(load_route(&h, "zz"), Err(RoutesError::NotFound(_))));
+}
+
+#[test]
+fn create_route_errors() {
+    let mut h = Home::new("routeerr");
+    h.write(|c| create_route(c, "r", &tagged(&[]), &settings())).unwrap();
+    assert!(matches!(h.write(|c| create_route(c, "r", &tagged(&[]), &settings())), Err(RoutesError::Exists(_))));
+    assert!(matches!(h.write(|c| create_route(c, "a:b", &tagged(&[]), &settings())), Err(RoutesError::Invalid(_))));
+    let missing = routes::Target::Group("nope".into());
+    assert!(matches!(h.write(|c| create_route(c, "x", &missing, &settings())), Err(RoutesError::Invalid(_))));
+    let bad_tag = RouteSettings { tags: v(&[""]), ..settings() };
+    assert!(matches!(h.write(|c| create_route(c, "x", &tagged(&[]), &bad_tag)), Err(RoutesError::Invalid(_))));
+    assert_eq!(h.count("routes"), 1);
+}
+
+#[test]
+fn save_route_writes_settings_and_order_together() {
+    let mut h = Home::new("save");
+    for id in ["a", "b", "c"] {
+        h.member(id, "api", &["x"]);
+    }
+    h.write(|c| create_route(c, "r", &tagged(&["x"]), &settings())).unwrap();
+    let base = load_route(&h, "r").unwrap();
+    let s = RouteSettings { mode: Mode::Chat, tags: v(&["n"]), record_context: Some(false), budget_precheck: true };
+    let top = OrderEntry { deployment: "c".into(), effort: Some(Effort::High), weight: Weight::Low };
+    h.write(|c| save_route(c, &base, &s, Some(&[vec![top], vec![entry("b"), entry("a")]]))).unwrap();
+    let r = load_route(&h, "r").unwrap();
+    assert_eq!(r.settings, s);
+    let t = |d: &str, slot, position, effort, weight| RouteTarget { deployment: d.into(), slot, position, effort, weight };
+    assert_eq!(
+        r.targets,
+        vec![
+            t("c", 1, 0, Some(Effort::High), Weight::Low),
+            t("b", 2, 0, None, Weight::Medium),
+            t("a", 2, 1, None, Weight::Medium)
+        ]
+    );
+    // 只改設定時順序保留;空清單等同還原預設(4.3.4)
+    h.write(|c| save_route(c, &r, &settings(), None)).unwrap();
+    let r2 = load_route(&h, "r").unwrap();
+    assert_eq!((r2.targets.len(), &r2.settings), (3, &settings()));
+    h.write(|c| save_route(c, &r2, &settings(), Some(&[]))).unwrap();
+    assert_eq!(h.count("route_targets"), 0);
+}
+
+#[test]
+fn rejected_saves_leave_the_route_untouched() {
+    let mut h = Home::new("reject");
+    h.member("in", "api", &["x"]);
+    h.member("out", "api", &["y"]);
+    h.write(|c| create_route(c, "r", &tagged(&["x"]), &settings())).unwrap();
+    let first = load_route(&h, "r").unwrap();
+    h.write(|c| save_route(c, &first, &settings(), Some(&[vec![entry("in")]]))).unwrap();
+    let base = load_route(&h, "r").unwrap();
+    let chat = RouteSettings { mode: Mode::Chat, ..settings() };
+
+    let e = h.write(|c| save_route(c, &base, &chat, Some(&[vec![entry("in"), entry("out"), entry("ghost")]]))).unwrap_err();
+    assert!(matches!(&e, RoutesError::NotInTarget(ids) if ids == &["out", "ghost"]), "{e:?}");
+    let e = h.write(|c| save_route(c, &base, &chat, Some(&[vec![entry("in")], vec![entry("in")]]))).unwrap_err();
+    assert!(matches!(e, RoutesError::Invalid(_)), "重複成員");
+    let e = h.write(|c| save_route(c, &base, &chat, Some(&[vec![]]))).unwrap_err();
+    assert!(matches!(e, RoutesError::Invalid(_)), "空 slot");
+    assert_eq!(load_route(&h, "r").unwrap(), base);
+
+    // 設定、順序任一在別處變更都不覆蓋
+    h.execute("UPDATE routes SET budget_precheck = 1", []).unwrap();
+    assert!(matches!(h.write(|c| save_route(c, &base, &chat, None)), Err(RoutesError::Changed)));
+    h.execute("UPDATE routes SET budget_precheck = 0", []).unwrap();
+    h.execute("UPDATE route_targets SET weight = 'high'", []).unwrap();
+    assert!(matches!(h.write(|c| save_route(c, &base, &chat, None)), Err(RoutesError::Changed)));
+    h.execute("DELETE FROM routes", []).unwrap();
+    assert!(matches!(h.write(|c| save_route(c, &base, &chat, None)), Err(RoutesError::NotFound(_))));
+}
+
+#[test]
+fn deleting_a_route_drops_its_order_and_keeps_the_ledger() {
+    let mut h = Home::new("delete");
+    h.member("a", "api", &["x"]);
+    h.write(|c| create_route(c, "r", &tagged(&["x"]), &settings())).unwrap();
+    let base = load_route(&h, "r").unwrap();
+    h.write(|c| save_route(c, &base, &settings(), Some(&[vec![entry("a")]]))).unwrap();
+    h.execute("INSERT INTO usage_ledger (ts, route_name, status) VALUES ('2026-12-07T00:00:00Z', 'r', 'ok')", []).unwrap();
+    h.write(|c| delete_route(c, "r")).unwrap();
+    assert_eq!((h.count("routes"), h.count("route_targets"), h.count("usage_ledger")), (0, 0, 1));
+    assert!(matches!(h.write(|c| delete_route(c, "r")), Err(RoutesError::NotFound(_))));
+}
+
+#[test]
+fn corrupt_rows_are_reported_without_their_content() {
+    let h = Home::new("corrupt");
+    h.execute_batch("INSERT INTO groups VALUES ('g', 'sk-fake-content'); INSERT INTO routes (name, target) VALUES ('r', '{\"x\": 1}');")
+        .unwrap();
+    for e in [list_groups(&h).unwrap_err(), list_routes(&h).unwrap_err()] {
+        assert!(matches!(e, RoutesError::Corrupt(_)));
+        assert!(!e.to_string().contains("sk-fake"), "{e}");
+    }
+}
