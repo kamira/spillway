@@ -332,7 +332,7 @@ SPILLWAY_PARITY_CMD_B=~/cargo-target/spillway/release/spillway-rs scripts/local_
 5. `pytest tests/parity`。
 6. `behave tests/parity/features`。
 7. `behave tests/parity/skeleton`：Rust 骨架的行程契約（受測為 Python，另一實作為 Rust）。
-8. `pytest tests/parity/test_cross_open.py`：兩個實作開同一資料目錄。
+8. `pytest tests/parity/test_cross_open.py tests/parity/test_cross_catalog.py`：兩個實作開同一資料目錄；Rust 讀出 Python 版建立的成員、群組、route（需要 cargo）。
 
 第二側：Rust 冒煙（`tests/parity/rust_smoke.py`）、以 `SPILLWAY_IMPL=rust` 跑 `pytest` 黑箱與驗收、`behave tests/features`、`behave tests/parity/skeleton`；Rust 尚未實作的測試依差距清單預期失敗。
 

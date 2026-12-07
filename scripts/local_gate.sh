@@ -101,9 +101,9 @@ run_plain compare "$PY" artifacts/m5a/baseline/compare.py --behave-json "$WORK/b
 # parity(Python 對 Python 與突變 wrapper)
 run_pytest pytest_parity tests/parity
 run_behave behave_parity tests/parity/features
-# Rust 骨架的行程契約(受測 Python;「另一實作」為 Rust)與兩實作開同一資料目錄(AM-14)
+# Rust 骨架的行程契約(受測 Python;「另一實作」為 Rust)與兩實作開同一資料目錄(AM-14)、Rust 讀 Python 版建立的目錄(CHG-20261204-01)
 SPILLWAY_PARITY_CMD_B=$B run_behave behave_skeleton tests/parity/skeleton
-SPILLWAY_PARITY_CMD_B=$B run_pytest pytest_cross tests/parity/test_cross_open.py
+SPILLWAY_PARITY_CMD_B=$B run_pytest pytest_cross tests/parity/test_cross_open.py tests/parity/test_cross_catalog.py
 
 # ---- 第二側:Rust(SPILLWAY_IMPL=rust 套用 tests/parity/rust_gaps.toml)
 run_plain rust_smoke "$PY" -m tests.parity.rust_smoke "$B"
