@@ -91,7 +91,7 @@ fn group_names_follow_spec_9_2_5() {
 
 #[test]
 fn route_names_reject_whitespace_slash_and_colon() {
-    for ok in ["review", "長-context", "all", "cafe\u{301}"] {
+    for ok in ["review", "長-context", "all", "cafe\u{301}", "a\u{1c}b"] {
         assert_eq!(route_name_problem(ok), None, "{ok:?}");
     }
     let long = "r".repeat(201);
@@ -290,4 +290,86 @@ fn corrupt_rows_are_reported_without_their_content() {
         assert!(matches!(e, RoutesError::Corrupt(_)));
         assert!(!e.to_string().contains("sk-fake"), "{e}");
     }
+}
+
+// ---------------------------------------------------------------- T2 選擇器與靜態順序
+
+fn preview(h: &Home, s: Selector) -> Vec<String> {
+    preview_members(h, &s).unwrap().into_iter().map(|m| m.id).collect()
+}
+
+/// `slot:成員(未排序加 *),…`,便於對照。
+fn plan(h: &Home, r: &Route) -> Vec<String> {
+    let mark = |e: &PlannedEntry| format!("{}{}", e.member.id, if e.unsorted { "*" } else { "" });
+    effective_order(h, r)
+        .unwrap()
+        .iter()
+        .map(|s| format!("{}:{}", s.number, s.entries.iter().map(mark).collect::<Vec<_>>().join(",")))
+        .collect()
+}
+
+#[test]
+fn selector_matching() {
+    let h = Home::new("selector");
+    h.member("ab", "api", &["a", "b"]);
+    h.member("a", "api", &["a"]);
+    h.member("c", "cli", &["c"]);
+    h.member("bare", "local", &[]);
+    h.execute("UPDATE deployments SET enabled = 0 WHERE id = 'a'", []).unwrap();
+    assert_eq!(preview(&h, Selector::default()), ["a", "ab", "bare", "c"], "空選擇器符合全部,含停用");
+    assert_eq!(preview(&h, sel(&["a", "b"], &[], &[])), ["ab"]);
+    assert_eq!(preview(&h, sel(&[], &["b", "c"], &[])), ["ab", "c"]);
+    assert_eq!(preview(&h, sel(&[], &[], &["a"])), ["bare", "c"]);
+    assert_eq!(preview(&h, sel(&["a"], &["a", "c"], &["b"])), ["a"]);
+    assert!(!preview_members(&h, &sel(&["a"], &[], &["b"])).unwrap()[0].enabled);
+}
+
+#[test]
+fn default_tiers_have_fixed_numbers() {
+    let mut h = Home::new("tiers");
+    for (id, kind) in [("l2", "local"), ("l1", "local"), ("p2", "api"), ("p1", "api")] {
+        h.member(id, kind, &["x"]);
+    }
+    h.write(|c| create_route(c, "r", &tagged(&["x"]), &settings())).unwrap();
+    let mut r = load_route(&h, "r").unwrap();
+    assert_eq!(plan(&h, &r), ["2:p1,p2", "3:l1", "4:l2"], "沒有 cli 時 api 仍為 slot 2");
+    h.member("c", "cli", &["x"]);
+    assert_eq!(plan(&h, &r), ["1:c", "2:p1,p2", "3:l1", "4:l2"]);
+    r.settings.mode = Mode::Chat;
+    assert_eq!(plan(&h, &r), ["2:p1,p2", "3:l1", "4:l2"], "chat 排除 cli,編號不變");
+}
+
+#[test]
+fn unsorted_members_follow_the_manual_slots() {
+    let mut h = Home::new("manual");
+    for (id, kind) in [("a", "api"), ("b", "api"), ("c", "cli"), ("l", "local"), ("stale", "api")] {
+        h.member(id, kind, &["x"]);
+    }
+    h.write(|c| create_route(c, "r", &tagged(&["x"]), &settings())).unwrap();
+    let base = load_route(&h, "r").unwrap();
+    let top = OrderEntry { deployment: "b".into(), effort: Some(Effort::Max), weight: Weight::High };
+    h.write(|c| save_route(c, &base, &settings(), Some(&[vec![entry("c")], vec![top], vec![entry("stale")]]))).unwrap();
+    h.execute("DELETE FROM deployment_tags WHERE deployment_id = 'stale'", []).unwrap();
+    let mut r = load_route(&h, "r").unwrap();
+    assert_eq!(plan(&h, &r), ["1:c", "2:b", "5:a*", "6:l*"], "已不屬於目標者不輸出,但仍佔最大 slot");
+    let b = &effective_order(&h, &r).unwrap()[1].entries[0];
+    assert_eq!((b.effort, b.weight), (Some(Effort::Max), Weight::High));
+    r.settings.mode = Mode::Chat;
+    assert_eq!(plan(&h, &r), ["2:b", "5:a*", "6:l*"]);
+}
+
+#[test]
+fn group_target_follows_the_group_and_a_missing_group_is_empty() {
+    let mut h = Home::new("grouptarget");
+    h.member("a", "api", &["x"]);
+    h.member("b", "api", &["y"]);
+    let g = Group { name: "g".into(), selector: sel(&["x"], &[], &[]) };
+    h.write(|c| create_group(c, &g)).unwrap();
+    h.write(|c| create_route(c, "r", &routes::Target::Group("g".into()), &settings())).unwrap();
+    let r = load_route(&h, "r").unwrap();
+    assert_eq!(plan(&h, &r), ["2:a"]);
+    h.write(|c| update_group(c, &g, &sel(&["y"], &[], &[]))).unwrap();
+    assert_eq!(plan(&h, &r), ["2:b"]);
+    h.execute("DELETE FROM groups", []).unwrap();
+    assert!(plan(&h, &r).is_empty());
 }
