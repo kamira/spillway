@@ -250,7 +250,7 @@ fn write_during_attach_is_notified() {
             });
             // 等後一個查詢在資料執行緒開始:前一個寫入(含取訂閱者名單)必定已處理完
             let (tx, rx) = mpsc::channel();
-            data.query(move |_| Ok(tx.send(()).unwrap()), |_| {});
+            data.query(move |_| Ok(tx.send(()).is_ok()), |_| {});
             rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
         }
         fn on_data_changed(&self, _ui: &MainWindow, domain: Domain) {
