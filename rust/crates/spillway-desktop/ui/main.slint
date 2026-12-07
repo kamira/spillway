@@ -17,6 +17,7 @@ export { Theme }
 export { OverviewApi, MembersApi, RoutesApi, McpApi, LedgerApi, LogsApi, SettingsApi }
 export { DesktopTray, TrayApi } from "pages/tray.slint";
 export { ContextWindow, ContextWindowApi } from "pages/context_window.slint";
+export { McpReferenceWindow, McpReferenceApi } from "pages/mcp/reference.slint";
 // 共用元件樣本(T5;只供測試與截圖)
 export { WidgetGallery, BadgeKind, DataColumn, ViewState } from "widgets/gallery.slint";
 
@@ -35,7 +36,8 @@ export component MainWindow inherits Window {
     default-font-family: "Microsoft JhengHei UI";
 
     in property <[NavEntry]> pages;
-    in-out property <int> page: 0;
+    // 目前頁。只由 Rust 設定:切頁要先問目前頁的控制器能不能離開(CHG-20261207-07)
+    in property <int> page: 0;
     in-out property <bool> collapsed: true;
     // 狀態列:0 綠、1 黃、2 紅、3 灰
     in property <int> status-dot: 1;
@@ -44,6 +46,7 @@ export component MainWindow inherits Window {
     in property <string> version-text;
     in-out property <bool> about-open: false;
 
+    // 要求切到第 n 頁(側欄與功能表);由 Rust 決定切不切
     callback page-selected(int);
     callback collapse-toggled(bool);
     callback quit();
@@ -69,7 +72,6 @@ export component MainWindow inherits Window {
                 for p[i] in root.pages: MenuItem {
                     title: p.title;
                     activated => {
-                        root.page = i;
                         root.page-selected(i);
                     }
                 }
@@ -139,7 +141,6 @@ export component MainWindow inherits Window {
                         selected: root.page == i;
                         collapsed: root.collapsed;
                         clicked => {
-                            root.page = i;
                             root.page-selected(i);
                         }
                     }

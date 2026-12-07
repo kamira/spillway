@@ -3,6 +3,7 @@
 
 pub mod autostart;
 pub mod credentials;
+pub mod dialogs;
 mod secret;
 
 pub use secret::Secret;
