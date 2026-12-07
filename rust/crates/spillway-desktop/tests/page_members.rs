@@ -1,0 +1,873 @@
+//! CHG-20261207-01 T5/T6 L2:成員頁(Slint 測試後端,依無障礙名稱操作)。B1–B9 對應 CHG 的「### Behaviour spec」。
+//!
+//! 一律用暫存資料目錄與記憶體認證管理員。假金鑰以 `sk-test-` 開頭;檢查「找不到金鑰」的斷言不印出內容。
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+use serde_json::{Map, Value, json};
+use slint::{ComponentHandle, LogicalSize, Model};
+use spillway_core::db;
+use spillway_core::rusqlite::Connection;
+use spillway_core::store::members::{self, Budget, Member, Module};
+use spillway_desktop::data::DataService;
+use spillway_desktop::pages::PageContext;
+use spillway_desktop::pages::members::MembersController;
+use spillway_desktop::settings::SettingsFile;
+use spillway_desktop::{MainWindow, MembersApi, MembersDialogKind, ViewState, wire_full};
+use spillway_platform::Secret;
+use spillway_platform::credentials::{
+    CredError, CredentialStore, KeyringRef, KeyringStore, MemoryCredentials, RawCredentials,
+};
+
+const KEY: &str = "sk-test-PAGEMEMBERS-0001";
+const KEY2: &str = "sk-test-PAGEMEMBERS-0002";
+
+/// 可切換成失敗的記憶體認證管理員;測試與控制器共用同一份。
+#[derive(Clone, Default)]
+struct Creds {
+    mem: Arc<MemoryCredentials>,
+    fail_write: Arc<AtomicBool>,
+    fail_remove: Arc<AtomicBool>,
+}
+
+impl RawCredentials for Creds {
+    fn read(&self, t: &str) -> Result<Option<(String, Vec<u8>)>, CredError> {
+        self.mem.read(t)
+    }
+    fn write(&self, t: &str, u: &str, b: &[u8]) -> Result<(), CredError> {
+        if self.fail_write.load(Ordering::SeqCst) { Err(CredError::Os(5)) } else { self.mem.write(t, u, b) }
+    }
+    fn remove(&self, t: &str) -> Result<(), CredError> {
+        if self.fail_remove.load(Ordering::SeqCst) { Err(CredError::Os(5)) } else { self.mem.remove(t) }
+    }
+}
+
+impl Creds {
+    fn put(&self, r: &str, v: &str) {
+        KeyringStore(self.clone()).set(&KeyringRef::parse(r).unwrap(), &Secret::new(v.into())).unwrap();
+    }
+    fn is(&self, r: &str, v: &str) -> bool {
+        KeyringStore(self.clone()).get(&KeyringRef::parse(r).unwrap()).unwrap().is_some_and(|s| s.expose() == v)
+    }
+}
+
+type Jobs = Arc<Mutex<Vec<Box<dyn FnOnce() + Send>>>>;
+
+struct App {
+    ui: MainWindow,
+    data: DataService,
+    jobs: Jobs,
+    dir: PathBuf,
+    creds: Creds,
+    /// 「別處」的連線(閘道或腳本)。
+    other: Connection,
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        self.data.shutdown();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn home(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("spillway-desktop-members-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn start(tag: &str, seed: &[Member]) -> App {
+    start_with(tag, seed, members::modules().to_vec())
+}
+
+fn start_with(tag: &str, seed: &[Member], modules: Vec<Module>) -> App {
+    i_slint_backend_testing::init_no_event_loop();
+    let dir = home(tag);
+    let other = db::open(&dir.join(db::DB_FILENAME)).unwrap();
+    for m in seed {
+        members::insert(&other, m, members::modules()).unwrap();
+    }
+    let jobs: Jobs = Arc::default();
+    let q = jobs.clone();
+    // 外部寫入的偵測間隔拉長:測試自己決定何時重新整理
+    let data = DataService::start_with_interval(
+        &dir.join(db::DB_FILENAME),
+        Arc::new(move |job| q.lock().unwrap().push(job)),
+        Duration::from_secs(3600),
+    )
+    .unwrap();
+    let ui = MainWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(1280.0, 1400.0));
+    let creds = Creds::default();
+    let controller = MembersController::with(Some(Arc::new(KeyringStore(creds.clone()))), modules);
+    let prefs = Rc::new(RefCell::new(SettingsFile::load(&dir)));
+    let ctx = PageContext { data: Some(data.clone()), data_dir: dir.clone(), prefs, gateway: None, tray: None };
+    wire_full(&ui, ctx, vec![Rc::new(controller)]);
+    ui.show().unwrap();
+    let app = App { ui, data, jobs, dir, creds, other };
+    app.ui.invoke_navigate(1, "".into());
+    app.settle();
+    app
+}
+
+impl App {
+    /// 執行到資料執行緒與 GUI 佇列都沒有工作(回呼可能再送出查詢,所以多走幾輪)。
+    fn settle(&self) {
+        for _ in 0..5 {
+            let done = Arc::new(AtomicBool::new(false));
+            let d = done.clone();
+            self.data.query(|_| Ok(()), move |_| d.store(true, Ordering::SeqCst));
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !done.load(Ordering::SeqCst) {
+                assert!(Instant::now() < deadline, "資料執行緒沒有回應");
+                let jobs: Vec<_> = self.jobs.lock().unwrap().drain(..).collect();
+                jobs.into_iter().for_each(|j| j());
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            // 執行 Slint 的 changed 回呼(實際執行時由事件迴圈觸發)
+            slint::platform::update_timers_and_animations();
+        }
+    }
+    fn api(&self) -> MembersApi<'_> {
+        self.ui.global::<MembersApi>()
+    }
+    fn find(&self, role: AccessibleRole, label: &str) -> Option<ElementHandle> {
+        ElementHandle::find_by_accessible_label(&self.ui, label).find(|e| e.accessible_role() == Some(role))
+    }
+    #[track_caller]
+    fn get(&self, role: AccessibleRole, label: &str) -> ElementHandle {
+        self.find(role, label).unwrap_or_else(|| panic!("找不到 {role:?}「{label}」"))
+    }
+    #[track_caller]
+    fn press(&self, label: &str) {
+        let b = self.get(AccessibleRole::Button, label);
+        assert_ne!(b.accessible_enabled(), Some(false), "「{label}」停用中");
+        b.invoke_accessible_default_action();
+        self.settle();
+    }
+    #[track_caller]
+    fn type_in(&self, label: &str, text: &str) {
+        self.get(AccessibleRole::TextInput, label).set_accessible_value(text);
+        self.settle();
+    }
+    #[track_caller]
+    fn select(&self, id: &str) {
+        self.get(AccessibleRole::ListItem, id).invoke_accessible_default_action();
+        self.settle();
+    }
+    /// 開啟選單,回傳全部項目(文字, 可選)。
+    #[track_caller]
+    fn options(&self, menu: &str) -> Vec<(String, bool)> {
+        let m = self.get(AccessibleRole::Combobox, menu);
+        m.invoke_accessible_expand_action();
+        let all = m
+            .query_descendants()
+            .match_accessible_role(AccessibleRole::ListItem)
+            .find_all()
+            .iter()
+            .map(|e| (e.accessible_label().unwrap().to_string(), e.accessible_enabled() != Some(false)))
+            .collect();
+        self.ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: slint::platform::Key::Escape.into() });
+        all
+    }
+    #[track_caller]
+    fn pick(&self, menu: &str, text: &str) {
+        let m = self.get(AccessibleRole::Combobox, menu);
+        m.invoke_accessible_expand_action();
+        let o = m
+            .query_descendants()
+            .match_accessible_role(AccessibleRole::ListItem)
+            .find_all()
+            .into_iter()
+            .find(|e| e.accessible_label().as_deref() == Some(text))
+            .unwrap_or_else(|| panic!("「{menu}」沒有「{text}」"));
+        o.invoke_accessible_default_action();
+        self.settle();
+    }
+    fn value(&self, role: AccessibleRole, label: &str) -> String {
+        self.get(role, label).accessible_value().unwrap_or_default().to_string()
+    }
+    fn message(&self) -> String {
+        self.api().get_message().to_string()
+    }
+    fn member(&self, id: &str) -> Option<Member> {
+        members::load(&self.other, id).unwrap().map(|s| s.member)
+    }
+    fn count(&self, table: &str) -> i64 {
+        self.other.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0)).unwrap()
+    }
+    /// 畫面狀態、無障礙樹與資料目錄的全部檔案都找不到 `secret`。
+    #[track_caller]
+    fn assert_absent(&self, secret: &str) {
+        let a = self.api();
+        let state = format!(
+            "{:?} {} {} {} {} {} {}",
+            a.get_form(),
+            a.get_message(),
+            a.get_key_status(),
+            a.get_cred_note(),
+            a.get_cred_ref(),
+            a.get_dialog_text(),
+            a.get_title()
+        );
+        assert!(!state.contains(secret), "MembersApi 含金鑰");
+        let mut seen = false;
+        let root = ElementHandle::query_from_window(&self.ui);
+        for e in root {
+            for t in [e.accessible_label(), e.accessible_value(), e.accessible_description()].into_iter().flatten() {
+                seen |= t.contains(secret);
+            }
+        }
+        assert!(!seen, "無障礙樹含金鑰");
+        let wide: Vec<u8> = secret.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        for f in std::fs::read_dir(&self.dir).unwrap() {
+            let p = f.unwrap().path();
+            let Ok(bytes) = std::fs::read(&p) else { continue };
+            let hit = |n: &[u8]| bytes.windows(n.len()).any(|w| w == n);
+            assert!(!hit(secret.as_bytes()) && !hit(&wide), "{} 含金鑰", p.file_name().unwrap().to_string_lossy());
+        }
+    }
+}
+
+/// 整個視窗的元件(含開啟中的彈出選單)。
+trait WholeWindow {
+    fn query_from_window(ui: &MainWindow) -> Vec<ElementHandle>;
+}
+impl WholeWindow for ElementHandle {
+    fn query_from_window(ui: &MainWindow) -> Vec<ElementHandle> {
+        i_slint_backend_testing::ElementQuery::from_root(ui).match_descendants().find_all()
+    }
+}
+
+fn obj(v: Value) -> Map<String, Value> {
+    v.as_object().unwrap().clone()
+}
+
+fn member(id: &str, kind: &str, provider: &str, model: &str) -> Member {
+    Member {
+        id: id.into(),
+        model_name: model.into(),
+        kind: kind.into(),
+        provider: provider.into(),
+        model: model.into(),
+        params: if kind == "local" { obj(json!({"api_base": "http://127.0.0.1:9/v1"})) } else { Map::new() },
+        credential_ref: None,
+        capabilities: obj(json!({"ctx": 1000, "tools": true, "vision": false, "efforts": ["low"]})),
+        enabled: true,
+        tags: vec![],
+        budget: None,
+    }
+}
+
+fn api_member(id: &str) -> Member {
+    Member {
+        credential_ref: Some(format!("keyring:spillway:{id}")),
+        tags: vec!["coding".into(), "paid".into()],
+        budget: Some(Budget { kind: "usd".into(), limit_amount: Some(50.0), window: "monthly".into(), reset_anchor: None }),
+        ..member(id, "api", "anthropic", "claude-sonnet-5-5")
+    }
+}
+
+fn three() -> Vec<Member> {
+    vec![member("my-claude", "cli", "claude-cli", "claude-opus-5-5"), api_member("main-api"), member("qwen", "local", "hosted_vllm", "qwen")]
+}
+
+/// 分組標題與其下的成員(名稱, 附註)。
+fn groups(app: &App) -> Vec<(String, Vec<(String, String)>)> {
+    app.api()
+        .get_groups()
+        .iter()
+        .map(|g| (g.title.to_string(), g.items.iter().map(|i| (i.id.to_string(), i.note.to_string())).collect()))
+        .collect()
+}
+
+// ---------------------------------------------------------------- T5:清單與唯讀顯示
+
+#[test]
+fn b1_members_are_grouped_with_quota_and_cooldown() {
+    let app = start("b1", &three());
+    app.other
+        .execute_batch(
+            "INSERT INTO cooldowns VALUES ('my-claude', '2999-01-01T00:00:00Z', 'quota_exhausted');
+             INSERT INTO usage_ledger (ts, deployment_id, status, cost_usd) VALUES (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), 'main-api', 'ok', 13.9);
+             INSERT INTO deployments (id, model_name, kind, provider, model, enabled) VALUES ('off', 'm', 'api', 'openai', 'x', 0);",
+        )
+        .unwrap();
+    app.press("重新整理");
+    let s = |a: &str, b: &str| (a.to_string(), b.to_string());
+    assert_eq!(
+        groups(&app),
+        [
+            ("訂閱 CLI".to_string(), vec![s("my-claude", "冷卻")]),
+            ("API".to_string(), vec![s("main-api", "$36.10"), s("off", "停用")]),
+            ("local".to_string(), vec![s("qwen", "")]),
+        ]
+    );
+    assert!(app.find(AccessibleRole::Text, "成員 4 個(啟用 3)").is_some());
+    app.select("my-claude");
+    assert!(app.api().get_detail().contains("冷卻至 2999-01-01 00:00 UTC(額度用完)"));
+    assert!(app.find(AccessibleRole::Text, "冷卻中").is_some());
+    app.select("main-api");
+    assert!(app.api().get_detail().contains("剩餘 $36.10"));
+}
+
+#[test]
+fn search_matches_name_or_tag_and_keyboard_selection_follows_the_list() {
+    let app = start("search", &three());
+    app.type_in("搜尋成員", "PAID");
+    assert_eq!(groups(&app).iter().map(|g| g.0.as_str()).collect::<Vec<_>>(), ["API"]);
+    app.type_in("搜尋成員", "nothing");
+    assert_eq!(app.api().get_list_state(), ViewState::Empty);
+    assert!(app.find(AccessibleRole::Text, "沒有符合的成員").is_some());
+    app.type_in("搜尋成員", "");
+    app.api().invoke_move_selection(1);
+    app.api().invoke_move_selection(1);
+    assert_eq!(app.api().get_selected(), "main-api");
+    app.api().invoke_move_selection(-1);
+    app.api().invoke_move_selection(-1);
+    assert_eq!(app.api().get_selected(), "my-claude", "到頂就停");
+}
+
+#[test]
+fn form_shows_the_selected_member() {
+    let mut cli = member("my-claude", "cli", "claude-cli", "claude-opus-5-5");
+    cli.params = obj(json!({"extra_args": ["--a", "b c"], "timeout": 12.5, "max_concurrency": 2, "note": {"x": 1}}));
+    let app = start("form", &[cli, api_member("main-api"), member("qwen", "local", "hosted_vllm", "qwen")]);
+    app.select("main-api");
+    assert_eq!(app.value(AccessibleRole::Combobox, "類型"), "api");
+    assert_eq!(app.value(AccessibleRole::Combobox, "供應商"), "anthropic");
+    assert_eq!(app.value(AccessibleRole::Combobox, "模型"), "Claude Sonnet 5.5(claude-sonnet-5-5)");
+    assert_eq!(app.value(AccessibleRole::TextInput, "上限(美元)"), "50.00");
+    assert_eq!(app.value(AccessibleRole::TextInput, "Context 長度"), "1,000");
+    assert_eq!(app.value(AccessibleRole::TextInput, "Tag"), "coding, paid");
+    assert_eq!(app.get(AccessibleRole::TextInput, "名稱").accessible_enabled(), Some(false), "建立後不可改");
+    assert!(app.find(AccessibleRole::Text, "keyring:spillway:main-api").is_some());
+    assert!(app.find(AccessibleRole::Text, "尚未儲存").is_some());
+    assert!(app.find(AccessibleRole::Groupbox, "CLI 參數").is_none());
+
+    app.select("my-claude");
+    assert_eq!(app.value(AccessibleRole::TextInput, "附加參數"), "--a\nb c");
+    assert_eq!(app.value(AccessibleRole::TextInput, "逾時(秒)"), "12.5");
+    assert!(app.find(AccessibleRole::TextInput, "上游網址").is_none());
+    assert_eq!(serde_json::from_str::<Value>(&app.api().get_form().advanced).unwrap(), json!({"note": {"x": 1}}));
+
+    app.select("qwen");
+    assert_eq!(app.value(AccessibleRole::Combobox, "供應商"), "litellm");
+    assert_eq!(app.value(AccessibleRole::TextInput, "LiteLLM provider"), "hosted_vllm");
+    assert_eq!(app.value(AccessibleRole::Combobox, "模型"), "其他(手動輸入)");
+    assert_eq!(app.value(AccessibleRole::TextInput, "模型 id"), "qwen");
+    let test_call = app.get(AccessibleRole::Button, "測試呼叫(adapter 移植後提供)");
+    assert_eq!(test_call.accessible_enabled(), Some(false));
+}
+
+#[test]
+fn navigate_filter_selects_the_member_even_when_the_search_hides_it() {
+    let app = start("navigate", &three());
+    app.type_in("搜尋成員", "qwen");
+    app.ui.invoke_navigate(1, r#"{"member":"main-api"}"#.into());
+    app.settle();
+    assert_eq!(app.api().get_selected(), "main-api");
+    assert_eq!(app.api().get_search(), "");
+    app.ui.invoke_navigate(1, r#"{"member":"ghost"}"#.into());
+    app.settle();
+    assert_eq!(app.message(), "找不到成員 ghost");
+    app.ui.invoke_navigate(1, "not json".into());
+    app.settle();
+    assert_eq!(app.api().get_selected(), "main-api");
+}
+
+#[test]
+fn empty_error_and_missing_data_service_states() {
+    let app = start("empty", &[]);
+    assert!(app.find(AccessibleRole::Text, "還沒有成員").is_some());
+    app.other.execute_batch("ALTER TABLE budgets RENAME TO budgets_x").unwrap();
+    app.press("重新整理");
+    assert_eq!(app.api().get_list_state(), ViewState::Error);
+    app.other.execute_batch("ALTER TABLE budgets_x RENAME TO budgets").unwrap();
+    app.press("重試");
+    assert_eq!(app.api().get_list_state(), ViewState::Empty);
+
+    // 沒有資料服務:空狀態,操作不 panic
+    let d = home("nodata");
+    let ui = MainWindow::new().unwrap();
+    let ctx = PageContext {
+        data: None,
+        data_dir: d.clone(),
+        prefs: Rc::new(RefCell::new(SettingsFile::load(&d))),
+        gateway: None,
+        tray: None,
+    };
+    wire_full(&ui, ctx, vec![Rc::new(MembersController::with(None, members::modules().to_vec()))]);
+    ui.invoke_navigate(1, "".into());
+    let api = ui.global::<MembersApi>();
+    assert_eq!(api.get_list_state(), ViewState::Empty);
+    api.invoke_add();
+    api.invoke_id_edited();
+    assert!(!api.invoke_apply("".into()));
+    api.invoke_cancel();
+    std::fs::remove_dir_all(&d).ok();
+}
+
+#[test]
+fn external_change_refreshes_a_clean_form_but_not_a_dirty_one() {
+    let app = start("external", &three());
+    app.select("main-api");
+    app.other.execute("UPDATE deployments SET model_name = 'outside' WHERE id = 'main-api'", []).unwrap();
+    app.press("重新整理");
+    assert_eq!(app.value(AccessibleRole::TextInput, "對外模型名"), "outside");
+    app.type_in("對外模型名", "mine");
+    app.other.execute("UPDATE deployments SET model_name = 'again' WHERE id = 'main-api'", []).unwrap();
+    app.press("重新整理");
+    assert_eq!(app.value(AccessibleRole::TextInput, "對外模型名"), "mine");
+    app.press("取消");
+    assert_eq!(app.value(AccessibleRole::TextInput, "對外模型名"), "again");
+    members::delete(&app.other, "main-api").unwrap();
+    app.press("重新整理");
+    assert!(!app.api().get_form_open());
+    assert_eq!(app.message(), "成員 main-api 已被刪除");
+}
+
+#[test]
+fn broken_json_member_is_view_only() {
+    let app = start("broken", &[api_member("main-api")]);
+    app.other.execute("UPDATE deployments SET params = '[1]'", []).unwrap();
+    app.press("重新整理");
+    app.select("main-api");
+    assert!(app.message().contains("params"));
+    assert_eq!(app.get(AccessibleRole::Button, "套用").accessible_enabled(), Some(false));
+    app.press("停用");
+    assert!(!app.member("main-api").unwrap().enabled);
+}
+
+// ---------------------------------------------------------------- T6:編輯
+
+#[test]
+fn b2_linked_menus_list_only_matching_modules_and_fill_capabilities() {
+    let app = start("b2", &[]);
+    app.press("新增成員");
+    app.pick("類型", "cli");
+    let names = |v: Vec<(String, bool)>| v.into_iter().map(|(t, _)| t).collect::<Vec<_>>();
+    assert_eq!(names(app.options("供應商")), ["claude-cli", "codex-cli"]);
+    app.pick("供應商", "codex-cli");
+    let codex = members::modules().iter().find(|m| m.name == "codex_cli").unwrap();
+    let mut want: Vec<String> = codex.models.iter().map(|m| format!("{}({})", m.label, m.id)).collect();
+    want.push("其他(手動輸入)".into());
+    assert_eq!(names(app.options("模型")), want);
+    app.pick("模型", &want[1]);
+    let f = app.api().get_form();
+    assert_eq!((f.ctx.as_str(), f.tools, f.effort_high, f.effort_max), ("272,000", false, true, false));
+    assert_eq!(f.model_name, "gpt-5.4-mini");
+    assert_eq!(f.cred_mode, 2, "cli 預設不使用憑證");
+
+    // 手動輸入:能力清空,對外模型名跟著輸入;自己填過就不再跟
+    app.pick("模型", "其他(手動輸入)");
+    assert_eq!(app.api().get_form().ctx, "");
+    app.type_in("模型 id", "custom");
+    assert_eq!(app.value(AccessibleRole::TextInput, "對外模型名"), "custom");
+    app.type_in("對外模型名", "mine");
+    app.type_in("模型 id", "custom2");
+    assert_eq!(app.value(AccessibleRole::TextInput, "對外模型名"), "mine");
+
+    // local:只有後備模組,模型手動輸入,上游網址必填
+    app.pick("類型", "local");
+    assert_eq!(names(app.options("供應商")), ["litellm"]);
+    assert_eq!(names(app.options("模型")), ["其他(手動輸入)"]);
+    app.type_in("LiteLLM provider", "hosted_vllm");
+    app.type_in("模型 id", "qwen");
+    app.type_in("名稱", "local-qwen");
+    app.press("套用");
+    assert_eq!(app.message(), "local 成員必須填寫上游網址");
+    app.type_in("上游網址", "http://127.0.0.1:9/v1");
+    app.press("套用");
+    let m = app.member("local-qwen").unwrap();
+    assert_eq!((m.provider.as_str(), m.model.as_str(), m.kind.as_str()), ("hosted_vllm", "qwen", "local"));
+    assert_eq!(m.params, obj(json!({"api_base": "http://127.0.0.1:9/v1"})));
+    assert_eq!(app.api().get_selected(), "local-qwen");
+}
+
+#[test]
+fn b3_single_module_with_a_member_is_disabled_with_reason() {
+    let app = start("b3", &three());
+    app.press("新增成員");
+    app.pick("類型", "cli");
+    let opts = app.options("供應商");
+    assert_eq!(opts, [("claude-cli(已有 1 個,僅限 1 個)".to_string(), false), ("codex-cli".to_string(), true)]);
+    assert_eq!(app.api().get_form().provider, "codex-cli", "預設選可用的");
+    app.pick("供應商", "claude-cli(已有 1 個,僅限 1 個)");
+    assert_eq!(app.api().get_form().provider, "codex-cli", "停用項目選不到");
+    app.press("取消");
+    // 編輯既有的那一個:自己的供應商不停用
+    app.select("my-claude");
+    assert_eq!(app.options("供應商")[0], ("claude-cli".to_string(), true));
+}
+
+#[test]
+fn b4_unavailable_module_is_disabled_with_reason() {
+    let mut mods = members::modules().to_vec();
+    mods.iter_mut().find(|m| m.name == "anthropic_api").unwrap().unavailable = Some("載入失敗".into());
+    let app = start_with("b4", &[api_member("main-api")], mods);
+    app.press("新增成員");
+    let opts = app.options("供應商");
+    assert!(opts.contains(&("anthropic(模組不可用:載入失敗)".to_string(), false)), "{opts:?}");
+    assert!(opts.contains(&("openai".to_string(), true)));
+    assert_ne!(app.api().get_form().provider, "anthropic");
+}
+
+#[test]
+fn b5_new_member_key_goes_only_to_the_vault() {
+    let app = start("b5", &[]);
+    app.press("新增成員");
+    app.pick("供應商", "openai");
+    app.type_in("名稱", "new-api");
+    assert!(app.find(AccessibleRole::Text, "keyring:spillway:new-api").is_some());
+    app.type_in("新金鑰", &format!("  {KEY}\n"));
+    assert_eq!(app.value(AccessibleRole::TextInput, "新金鑰"), "已輸入", "無障礙樹只說有沒有輸入");
+    app.assert_absent(KEY);
+    app.press("套用");
+    assert_eq!(app.message(), "已套用");
+    assert_eq!(app.member("new-api").unwrap().credential_ref.as_deref(), Some("keyring:spillway:new-api"));
+    assert!(app.creds.is("keyring:spillway:new-api", KEY), "前後空白已去除");
+    assert!(app.find(AccessibleRole::Text, "已儲存").is_some());
+    assert!(app.find(AccessibleRole::TextInput, "新金鑰").is_none());
+    app.assert_absent(KEY);
+    // 再開輸入框:是空的
+    app.press("更換…");
+    assert_eq!(app.value(AccessibleRole::TextInput, "新金鑰"), "");
+}
+
+#[test]
+fn b6_vault_failure_leaves_the_database_unchanged() {
+    let app = start("b6", &[]);
+    app.press("新增成員");
+    app.type_in("名稱", "new-api");
+    app.type_in("新金鑰", KEY);
+    app.creds.fail_write.store(true, Ordering::SeqCst);
+    app.press("套用");
+    assert!(app.message().contains("金鑰未儲存,成員設定也未變更"));
+    assert!(app.api().get_message_error());
+    assert_eq!(app.count("deployments"), 0);
+    app.assert_absent(KEY);
+    // 表單還在,重新輸入後可以成功
+    app.creds.fail_write.store(false, Ordering::SeqCst);
+    assert_eq!(app.value(AccessibleRole::TextInput, "名稱"), "new-api");
+    assert_eq!(app.value(AccessibleRole::TextInput, "新金鑰"), "", "送出後即清空");
+    app.type_in("新金鑰", KEY);
+    app.press("套用");
+    assert_eq!(app.message(), "已套用");
+}
+
+#[test]
+fn form_error_keeps_the_typed_key_for_the_next_try() {
+    let app = start("keepkey", &[]);
+    app.press("新增成員");
+    app.type_in("新金鑰", KEY);
+    app.press("套用");
+    assert_eq!(app.message(), "請填寫名稱");
+    app.type_in("名稱", "a");
+    app.press("套用");
+    assert!(app.creds.is("keyring:spillway:a", KEY));
+    app.press("更換…");
+    app.type_in("新金鑰", "   ");
+    app.press("套用");
+    assert_eq!(app.message(), "金鑰不可只有空白");
+}
+
+#[test]
+fn replacing_a_key_leaves_no_old_copy_and_other_accounts_survive() {
+    let app = start("replace", &[api_member("a"), api_member("b")]);
+    app.creds.put("keyring:spillway:b", "sk-test-other");
+    app.creds.put("keyring:spillway:a", KEY);
+    app.select("a");
+    assert!(app.find(AccessibleRole::Text, "已儲存").is_some());
+    app.press("更換…");
+    app.type_in("新金鑰", KEY2);
+    app.press("套用");
+    assert_eq!(app.message(), "已套用");
+    assert!(app.creds.is("keyring:spillway:a", KEY2));
+    assert!(app.creds.is("keyring:spillway:b", "sk-test-other"));
+    let old: Vec<u8> = KEY.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    assert!(app.creds.mem.targets().iter().all(|t| app.creds.mem.read(t).unwrap().unwrap().1 != old), "舊金鑰仍在認證管理員");
+
+    // 舊副本清不掉:設定照樣儲存,但要提醒
+    app.creds.fail_remove.store(true, Ordering::SeqCst);
+    app.press("更換…");
+    app.type_in("新金鑰", KEY);
+    app.press("套用");
+    assert!(app.message().contains("舊金鑰的副本未能"));
+    assert!(app.creds.is("keyring:spillway:a", KEY));
+}
+
+#[test]
+fn b7_unsaved_changes_are_confirmed_before_switching() {
+    let app = start("b7", &three());
+    app.select("main-api");
+    app.type_in("對外模型名", "edited");
+    app.select("qwen");
+    assert_eq!(app.api().get_dialog(), MembersDialogKind::Discard);
+    app.press("繼續編輯");
+    assert_eq!(app.api().get_selected(), "main-api");
+    assert_eq!(app.value(AccessibleRole::TextInput, "對外模型名"), "edited");
+    app.press("新增成員");
+    app.press("捨棄");
+    assert!(app.api().get_is_new());
+    app.select("qwen");
+    assert_eq!(app.api().get_selected(), "qwen", "沒有變更時不詢問");
+    // 只輸入了金鑰也算變更
+    app.select("main-api");
+    app.press("更換…");
+    app.type_in("新金鑰", KEY);
+    app.select("qwen");
+    assert_eq!(app.api().get_dialog(), MembersDialogKind::Discard);
+    app.press("捨棄");
+    app.select("main-api");
+    assert_eq!(app.count("deployments"), 3);
+    assert!(app.creds.mem.targets().is_empty(), "捨棄的金鑰沒有寫入");
+    app.press("更換…");
+    assert_eq!(app.value(AccessibleRole::TextInput, "新金鑰"), "", "上一次輸入的金鑰不殘留");
+}
+
+#[test]
+fn typed_key_never_carries_over_to_another_form() {
+    let app = start("carry", &[api_member("a")]);
+    app.select("a");
+    app.press("更換…");
+    app.type_in("新金鑰", KEY);
+    app.press("新增成員");
+    app.press("捨棄");
+    assert!(app.api().get_is_new());
+    assert_eq!(app.value(AccessibleRole::TextInput, "新金鑰"), "", "新表單的金鑰輸入框是空的");
+    app.type_in("名稱", "b");
+    app.press("套用");
+    assert_eq!(app.message(), "已套用");
+    assert!(app.creds.mem.targets().is_empty(), "給 a 輸入的金鑰不得存到 b");
+}
+
+#[test]
+fn typed_key_is_dropped_when_the_credential_mode_changes() {
+    let app = start("mode", &[]);
+    app.press("新增成員");
+    app.type_in("名稱", "b");
+    app.type_in("新金鑰", KEY);
+    for mode in ["環境變數", "Windows 認證管理員"] {
+        app.get(AccessibleRole::RadioButton, mode).invoke_accessible_default_action();
+        app.settle();
+    }
+    assert_eq!(app.value(AccessibleRole::TextInput, "新金鑰"), "", "換方式後輸入框是空的");
+    app.press("套用");
+    assert_eq!(app.message(), "已套用");
+    assert!(app.creds.mem.targets().is_empty(), "換方式前輸入的金鑰不得寫入");
+}
+
+#[test]
+fn b8_apply_is_rejected_when_changed_elsewhere() {
+    let app = start("b8", &[api_member("main-api")]);
+    app.select("main-api");
+    app.type_in("對外模型名", "mine");
+    app.press("更換…");
+    app.type_in("新金鑰", KEY);
+    app.other.execute("UPDATE deployments SET model_name = 'outside'", []).unwrap();
+    app.press("套用");
+    assert!(app.message().contains("已被別處修改"), "{}", app.message());
+    assert_eq!(app.member("main-api").unwrap().model_name, "outside");
+    assert!(app.creds.mem.targets().is_empty(), "拒絕時金鑰也不寫入");
+    app.press("取消");
+    assert_eq!(app.value(AccessibleRole::TextInput, "對外模型名"), "outside");
+}
+
+#[test]
+fn b9_delete_lists_consequences_and_handles_the_key_by_choice() {
+    let app = start("b9", &[api_member("a"), api_member("b")]);
+    app.other
+        .execute_batch(
+            "INSERT INTO routes (name, target) VALUES ('r1', '{}'), ('r2', '{}');
+             INSERT INTO route_targets (route_name, deployment_id, slot, position) VALUES ('r1', 'a', 1, 0), ('r2', 'a', 1, 0);
+             INSERT INTO usage_ledger (ts, deployment_id, status) VALUES ('2026-12-07T00:00:00Z', 'a', 'ok');",
+        )
+        .unwrap();
+    app.creds.put("keyring:spillway:a", KEY);
+    app.creds.put("keyring:spillway:b", KEY2);
+    app.select("a");
+    app.press("刪除");
+    assert!(app.api().get_dialog_text().contains("2 個 route"));
+    let check = "同時刪除認證管理員中的金鑰(無法復原)";
+    assert_eq!(app.get(AccessibleRole::Checkbox, check).accessible_checked(), Some(false), "預設不勾");
+    app.press("保留");
+    assert!(app.member("a").is_some());
+    app.press("刪除");
+    app.press("刪除成員");
+    assert_eq!(app.message(), "已刪除成員 a");
+    assert!(app.member("a").is_none());
+    assert_eq!((app.count("route_targets"), app.count("deployment_tags"), app.count("budgets")), (0, 2, 1));
+    assert_eq!(app.count("usage_ledger"), 1);
+    assert!(app.creds.is("keyring:spillway:a", KEY), "沒勾就保留金鑰");
+
+    app.select("b");
+    app.press("刪除");
+    app.get(AccessibleRole::Checkbox, check).invoke_accessible_default_action();
+    // 金鑰刪不掉:成員也不刪
+    app.creds.fail_remove.store(true, Ordering::SeqCst);
+    app.press("刪除成員");
+    assert!(app.message().contains("成員未刪除"));
+    assert!(app.member("b").is_some());
+    app.creds.fail_remove.store(false, Ordering::SeqCst);
+    app.press("刪除");
+    app.get(AccessibleRole::Checkbox, check).invoke_accessible_default_action();
+    app.press("刪除成員");
+    assert!(app.member("b").is_none());
+    assert!(!app.creds.is("keyring:spillway:b", KEY2));
+}
+
+#[test]
+fn shared_key_is_noted_and_not_offered_for_deletion() {
+    let shared = "keyring:spillway:shared";
+    let with = |id: &str| Member { credential_ref: Some(shared.into()), ..api_member(id) };
+    let app = start("shared", &[with("a"), with("b")]);
+    app.creds.put(shared, KEY);
+    app.select("a");
+    assert!(app.api().get_cred_note().contains("另有 1 個成員"));
+    assert!(app.find(AccessibleRole::Text, shared).is_some(), "既有參照沿用");
+    app.press("刪除");
+    assert!(!app.api().get_delete_key_offered());
+    app.press("刪除成員");
+    assert!(app.creds.is(shared, KEY));
+}
+
+#[test]
+fn edit_preserves_unknown_settings_and_changes_only_what_was_edited() {
+    let mut m = api_member("a");
+    m.params = obj(json!({"api_base": "http://127.0.0.1:9/v1", "timeout": null, "signals": {"quota": [{"http_status": 402}]}}));
+    m.capabilities = obj(json!({"ctx": 5, "cli_overhead_tokens": 7}));
+    m.tags = vec!["a,b".into(), "c".into()];
+    let app = start("preserve", &[m.clone()]);
+    app.select("a");
+    app.press("套用");
+    assert_eq!(app.message(), "沒有變更");
+    app.type_in("對外模型名", "renamed");
+    app.press("套用");
+    assert_eq!(app.member("a").unwrap(), Member { model_name: "renamed".into(), ..m.clone() });
+    app.type_in("上限(美元)", "12.345");
+    app.type_in("重置日", "29");
+    app.press("套用");
+    assert_eq!(app.message(), "重置日必須是 1–28 的整數");
+    app.type_in("重置日", "28");
+    app.type_in("Tag", "z, y,y,");
+    app.type_in("Context 長度", "2,000");
+    app.press("套用");
+    let got = app.member("a").unwrap();
+    assert_eq!(got.tags, ["y", "z"]);
+    assert_eq!(got.capabilities, obj(json!({"ctx": 2000, "cli_overhead_tokens": 7})));
+    assert_eq!(got.budget.unwrap().limit_amount, Some(12.345));
+    assert_eq!(app.value(AccessibleRole::TextInput, "上限(美元)"), "12.345");
+}
+
+#[test]
+fn cli_parameters_and_advanced_json() {
+    let app = start("cli", &[member("my-claude", "cli", "claude-cli", "claude-opus-5-5")]);
+    app.select("my-claude");
+    app.type_in("附加參數", "--strict-mcp-config\r\n\n--x y\n");
+    app.type_in("Effort 參數", "--effort\n{effort}");
+    app.type_in("逾時(秒)", "0");
+    app.press("套用");
+    assert!(app.message().contains("逾時"));
+    app.type_in("逾時(秒)", "90");
+    app.type_in("同時執行上限", "2");
+    app.press("▸ 進階 params(JSON)");
+    for (text, why) in [("[1]", "必須是 JSON 物件"), ("{\n x", "第 2 行"), (r#"{"timeout": 5}"#, "重複")] {
+        app.type_in("進階 params(JSON)", text);
+        app.press("套用");
+        assert!(app.message().contains(why), "{text} → {}", app.message());
+    }
+    app.type_in("進階 params(JSON)", r#"{"nested": {"api_key": "sk-test-INPARAMS"}}"#);
+    app.press("套用");
+    assert!(app.message().contains("params.nested.api_key"));
+    assert!(!app.message().contains("INPARAMS"));
+    app.type_in("進階 params(JSON)", r#"{"k": 1}"#);
+    app.press("套用");
+    assert_eq!(app.message(), "已套用");
+    assert_eq!(
+        app.member("my-claude").unwrap().params,
+        obj(json!({"extra_args": ["--strict-mcp-config", "--x y"], "effort_args": ["--effort", "{effort}"], "timeout": 90, "max_concurrency": 2, "k": 1}))
+    );
+}
+
+#[test]
+fn environment_variable_reference_never_echoes_a_pasted_key() {
+    let app = start("env", &[api_member("a")]);
+    app.creds.put("keyring:spillway:a", KEY);
+    app.select("a");
+    app.get(AccessibleRole::RadioButton, "環境變數").invoke_accessible_default_action();
+    app.settle();
+    assert!(app.api().get_cred_note().contains("留在認證管理員"));
+    app.type_in("變數名稱", "sk-test-PASTED");
+    app.press("套用");
+    assert!(app.message().contains("環境變數名稱"));
+    assert!(!app.message().contains("PASTED"));
+    app.type_in("變數名稱", "SPILLWAY_TEST_SURELY_UNSET");
+    assert!(app.find(AccessibleRole::Text, "此程式讀不到這個變數").is_some());
+    app.press("套用");
+    assert_eq!(app.member("a").unwrap().credential_ref.as_deref(), Some("env:SPILLWAY_TEST_SURELY_UNSET"));
+    app.get(AccessibleRole::RadioButton, "不使用").invoke_accessible_default_action();
+    app.press("套用");
+    assert_eq!(app.member("a").unwrap().credential_ref, None);
+}
+
+#[test]
+fn toggle_keeps_unsaved_edits_and_they_can_still_be_applied() {
+    let app = start("toggle", &[api_member("a")]);
+    app.select("a");
+    app.type_in("對外模型名", "edited");
+    app.press("停用");
+    assert!(!app.member("a").unwrap().enabled);
+    assert_eq!(app.member("a").unwrap().model_name, "claude-sonnet-5-5", "只改啟用");
+    assert_eq!(app.value(AccessibleRole::TextInput, "對外模型名"), "edited");
+    app.press("套用");
+    assert_eq!(app.message(), "已套用");
+    let m = app.member("a").unwrap();
+    assert_eq!((m.model_name.as_str(), m.enabled), ("edited", false));
+    app.press("啟用");
+    assert!(app.member("a").unwrap().enabled);
+}
+
+#[test]
+fn shortcuts_work_on_this_page_only_and_not_behind_a_dialog() {
+    use slint::platform::{Key, WindowEvent};
+    let app = start("keys", &[api_member("a")]);
+    let ctrl_n = || {
+        app.ui.window().dispatch_event(WindowEvent::KeyPressed { text: Key::Control.into() });
+        app.ui.window().dispatch_event(WindowEvent::KeyPressed { text: "n".into() });
+        app.ui.window().dispatch_event(WindowEvent::KeyReleased { text: "n".into() });
+        app.ui.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Control.into() });
+        app.settle();
+    };
+    ctrl_n();
+    assert!(app.api().get_is_new());
+    app.press("取消");
+    app.select("a");
+    app.press("刪除");
+    ctrl_n();
+    assert!(!app.api().get_is_new());
+    app.ui.window().dispatch_event(WindowEvent::KeyPressed { text: Key::Escape.into() });
+    app.settle();
+    assert_eq!(app.api().get_dialog(), MembersDialogKind::None);
+    app.ui.invoke_navigate(0, "".into());
+    ctrl_n();
+    assert!(!app.api().get_is_new());
+}
+
+#[test]
+fn duplicate_name_is_rejected() {
+    let app = start("dup", &[api_member("a")]);
+    app.press("新增成員");
+    app.type_in("名稱", "a");
+    app.type_in("新金鑰", KEY);
+    app.press("套用");
+    assert!(app.message().contains("已有同名的成員"));
+    assert!(app.creds.mem.targets().is_empty(), "同名被拒時不覆寫既有成員的金鑰");
+}

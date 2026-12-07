@@ -1,16 +1,143 @@
-// D-2 成員(CHG-20261204-01 T1 建立的佔位)。歸屬:D-2 成員 的分頁 CHG——只有該 CHG 修改本檔與 ui/pages/members/**。
-// 契約(design D48):本檔匯出 `MembersPage`(由外殼掛載,外殼只傳 title、note)與 `MembersApi`(本頁的狀態與 callback,
-// Rust 控制器以 `ui.global::<MembersApi>()` 存取)。外殼與 widgets 凍結;需要改共用檔時停下交協調 session。
-import { PagePlaceholder } from "../widgets/placeholder.slint";
+// D-2 成員(CHG-20261207-01)。歸屬:D-2 成員的分頁 CHG——只有該 CHG 修改本檔與 ui/pages/members/**。
+// 契約(design D48):本檔匯出 `MembersPage`(由外殼掛載,外殼只傳 title、note)與 `MembersApi`(狀態與 callback,
+// Rust 控制器以 `ui.global::<MembersApi>()` 存取)。畫面依 docs/ui/desktop/Members.dc.html 與 CHG 的「畫面草稿」。
+import { CheckBox } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { SplitPane } from "../widgets/split_pane.slint";
+import { Toolbar, ToolbarButton, ToolbarSeparator } from "../widgets/toolbar.slint";
+import { MembersApi, MembersDialogKind } from "members/api.slint";
+import { MembersEditor } from "members/form.slint";
+import { MembersList } from "members/list.slint";
+import { MembersDialog } from "members/parts.slint";
 
-export global MembersApi {
-}
+export { MembersApi }
 
 export component MembersPage inherits Rectangle {
     in property <string> title;
     in property <string> note;
-    PagePlaceholder {
-        title: root.title;
-        note: root.note;
+    property <bool> has-member: MembersApi.form-open && !MembersApi.is-new && !MembersApi.busy;
+    background: Theme.surface;
+    keys := FocusScope {
+        init => {
+            self.focus();
+        }
+        key-pressed(e) => {
+            if e.text == Key.F5 {
+                MembersApi.refresh();
+                return accept;
+            }
+            if e.modifiers.control && (e.text == "n" || e.text == "N") {
+                MembersApi.add();
+                return accept;
+            }
+            return reject;
+        }
+        VerticalLayout {
+            Toolbar {
+                name: "成員工具列";
+                z: 5;
+                ToolbarButton {
+                    glyph: "\u{E8FA}";
+                    name: "新增成員";
+                    tip: "新增成員(Ctrl+N)";
+                    clicked => {
+                        MembersApi.add();
+                    }
+                }
+
+                ToolbarButton {
+                    glyph: "\u{E72C}";
+                    name: "重新整理";
+                    tip: "重新整理(F5)";
+                    clicked => {
+                        MembersApi.refresh();
+                    }
+                }
+
+                ToolbarSeparator { }
+
+                ToolbarButton {
+                    glyph: "\u{E768}";
+                    text: "測試呼叫(adapter 移植後提供)";
+                    enabled: false;
+                }
+
+                ToolbarButton {
+                    glyph: MembersApi.member-enabled ? "\u{E769}" : "\u{E73E}";
+                    text: MembersApi.member-enabled ? "停用" : "啟用";
+                    enabled: root.has-member;
+                    clicked => {
+                        MembersApi.toggle-enabled();
+                    }
+                }
+
+                ToolbarButton {
+                    glyph: "\u{E74D}";
+                    text: "刪除";
+                    danger: true;
+                    enabled: root.has-member;
+                    clicked => {
+                        MembersApi.delete();
+                    }
+                }
+            }
+
+            SplitPane {
+                vertical-stretch: 1;
+                MembersList { }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    if MembersApi.form-open: MembersEditor { }
+                    if !MembersApi.form-open: VerticalLayout {
+                        alignment: center;
+                        padding: 24px;
+                        spacing: 8px;
+                        Text {
+                            text: "選取左側的成員,或按「新增成員」。";
+                            color: Theme.muted;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+
+                        Text {
+                            text: MembersApi.message;
+                            color: MembersApi.message-error ? Theme.danger : Theme.success-ink;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                            accessible-role: text;
+                            accessible-label: self.text;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if MembersApi.dialog != MembersDialogKind.none: MembersDialog {
+        title: MembersApi.dialog-title;
+        confirm-text: MembersApi.dialog == MembersDialogKind.delete ? "刪除成員" : "捨棄";
+        cancel-text: MembersApi.dialog == MembersDialogKind.delete ? "保留" : "繼續編輯";
+        busy: MembersApi.busy;
+        confirmed => {
+            MembersApi.dialog-confirm();
+            keys.focus();
+        }
+        canceled => {
+            MembersApi.dialog-cancel();
+            keys.focus();
+        }
+        Text {
+            text: MembersApi.dialog-text;
+            color: Theme.ink;
+            wrap: word-wrap;
+            accessible-role: text;
+            accessible-label: self.text;
+        }
+
+        if MembersApi.dialog == MembersDialogKind.delete && MembersApi.delete-key-offered: CheckBox {
+            text: "同時刪除認證管理員中的金鑰(無法復原)";
+            checked <=> MembersApi.delete-key;
+        }
     }
 }
