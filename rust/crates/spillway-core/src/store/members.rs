@@ -570,7 +570,7 @@ fn bearer_at(c: &[char], i: usize) -> bool {
     const WORD: &str = "bearer";
     const MASK: &str = "[REDACTED]";
     let Some(head) = c.get(i..i + WORD.len()) else { return false };
-    if !head.iter().zip(WORD.chars()).all(|(a, b)| a.to_ascii_lowercase() == b)
+    if !head.iter().zip(WORD.chars()).all(|(a, b)| a.eq_ignore_ascii_case(&b))
         || (i > 0 && (c[i - 1].is_alphanumeric() || c[i - 1] == '_'))
     {
         return false;
@@ -578,7 +578,7 @@ fn bearer_at(c: &[char], i: usize) -> bool {
     let stop = |x: &char| py_space(*x) || *x == '"' || *x == '\'';
     let masked = |rest: &[char]| {
         rest.len() >= MASK.len()
-            && rest.iter().zip(MASK.chars()).all(|(a, b)| *a == b)
+            && rest.iter().zip(MASK.chars()).all(|(a, b)| a.eq_ignore_ascii_case(&b)) // 整條正規式不分大小寫
             && rest.get(MASK.len()).is_none_or(stop)
     };
     // 分隔字元(空白、`:`、`=`)可以少吃(正規式回溯),所以逐一試每個長度

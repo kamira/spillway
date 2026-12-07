@@ -417,10 +417,13 @@ fn to_body(m: &Member) -> Value {
            "budget": m.budget.as_ref().map(|b| json!({"type": b.kind, "limit_amount": b.limit_amount, "window": b.window, "reset_anchor": b.reset_anchor}))})
 }
 
-/// 1 與 1.0 視為相等(兩邊 JSON 數字型別不同)。
+/// 1 與 1.0 視為相等(兩邊 JSON 數字型別不同);容許 1 ulp,因為 serde_json 預設解析 17 位小數會差最後一位。
 fn same(a: &Value, b: &Value) -> bool {
     match (a, b) {
-        (Value::Number(x), Value::Number(y)) => x.as_f64() == y.as_f64(),
+        (Value::Number(x), Value::Number(y)) => {
+            let (x, y) = (x.as_f64().unwrap(), y.as_f64().unwrap());
+            (x - y).abs() <= f64::EPSILON * x.abs()
+        }
         (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(i, j)| same(i, j)),
         (Value::Object(x), Value::Object(y)) => x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| same(v, w))),
         _ => a == b,
