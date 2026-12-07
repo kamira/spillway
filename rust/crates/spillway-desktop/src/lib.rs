@@ -3,6 +3,7 @@
 //! CHG-20261204-01:分頁拆成 `pages/`(控制器與註冊表)、資料服務 `data`;本檔為協調檔,凍結(design D48)。
 
 pub mod data;
+pub mod dialogs;
 pub mod gateway;
 pub mod pages;
 pub mod settings;
@@ -10,11 +11,11 @@ pub mod view;
 
 slint::include_modules!();
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 
-use slint::{ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::pages::{PageContext, Pages};
 use crate::settings::SettingsFile;
@@ -75,31 +76,10 @@ pub fn wire_full(ui: &MainWindow, ctx: PageContext, controllers: Vec<Rc<dyn page
     pages.attach_all(ui, &ctx);
     pages.shown(ui, Page::from_index(ui.get_page()));
 
-    let remember = {
-        let pr = prefs.clone();
-        move |page: Page| {
-            let mut p = pr.borrow_mut();
-            p.values.last_page = page.key().to_owned();
-            let _ = p.save();
-        }
-    };
-    let (pg, w, rem) = (pages.clone(), ui.as_weak(), remember.clone());
-    ui.on_page_selected(move |i| {
-        let page = Page::from_index(i);
-        rem(page);
-        if let Some(ui) = w.upgrade() {
-            pg.shown(&ui, page);
-        }
-    });
-    let (pg, w) = (pages.clone(), ui.as_weak());
-    ui.on_navigate(move |i, filter| {
-        let page = Page::from_index(i);
-        let Some(ui) = w.upgrade() else { return };
-        ui.set_page(page.index() as i32);
-        remember(page);
-        pg.navigate(&ui, page, filter.as_str());
-        pg.shown(&ui, page);
-    });
+    let sw = Rc::new(Switcher { ui: ui.as_weak(), pages: pages.clone(), prefs: prefs.clone() });
+    let s = sw.clone();
+    ui.on_page_selected(move |i| s.request(Page::from_index(i), None));
+    ui.on_navigate(move |i, filter| sw.request(Page::from_index(i), Some(filter)));
     let pr = prefs;
     ui.on_collapse_toggled(move |c| {
         let mut p = pr.borrow_mut();
@@ -107,6 +87,82 @@ pub fn wire_full(ui: &MainWindow, ctx: PageContext, controllers: Vec<Rc<dyn page
         let _ = p.save();
     });
     pages
+}
+
+/// 切頁(側欄、功能表、`navigate` 共用):先問目前頁能不能離開,可以才換頁、寫回 `desktop.json`、通知目標頁。
+struct Switcher {
+    ui: slint::Weak<MainWindow>,
+    pages: Rc<Pages>,
+    prefs: Rc<RefCell<SettingsFile>>,
+}
+
+impl Switcher {
+    /// `filter`:經 `navigate` 時為 `Some`,目標頁會收到 `on_navigate`。
+    fn request(self: &Rc<Self>, page: Page, filter: Option<SharedString>) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let current = Page::from_index(ui.get_page());
+        if page != current {
+            // 重做時直接呼叫本函式,不經 Slint callback(callback 執行中再觸發會被忽略)
+            let (s, f) = (self.clone(), filter.clone());
+            if !self.pages.can_leave(&ui, current, Rc::new(move || s.request(page, f.clone()))) {
+                return;
+            }
+        }
+        ui.set_page(page.index() as i32);
+        {
+            let mut p = self.prefs.borrow_mut();
+            p.values.last_page = page.key().to_owned();
+            let _ = p.save();
+        }
+        if let Some(f) = &filter {
+            self.pages.navigate(&ui, page, f.as_str());
+        }
+        self.pages.shown(&ui, page);
+    }
+}
+
+/// 結束程式的判斷(功能表、系統匣、關閉視窗共用):先問目前頁能不能離開,可以才開始正常關閉。
+pub struct Quit {
+    ui: slint::Weak<MainWindow>,
+    pages: Rc<Pages>,
+    started: Cell<bool>,
+    begin: Box<dyn Fn()>,
+    force: Box<dyn Fn()>,
+}
+
+impl Quit {
+    /// `begin`:開始正常關閉(只呼叫一次);`force`:關閉進行中再按一次「結束」,立即離開。
+    pub fn new(ui: &MainWindow, pages: Rc<Pages>, begin: impl Fn() + 'static, force: impl Fn() + 'static) -> Rc<Quit> {
+        Rc::new(Quit { ui: ui.as_weak(), pages, started: Cell::new(false), begin: Box::new(begin), force: Box::new(force) })
+    }
+
+    /// 要求結束。回 `false` 表示目前頁擋下(主視窗隱藏時先顯示,否則看不到提示);之後由該頁的 `resume` 重做。
+    pub fn request(self: &Rc<Self>) -> bool {
+        if self.started.get() {
+            (self.force)();
+            return true;
+        }
+        if let Some(ui) = self.ui.upgrade() {
+            let q = self.clone();
+            let resume = Rc::new(move || {
+                q.request();
+            });
+            if !self.pages.can_leave(&ui, Page::from_index(ui.get_page()), resume) {
+                if !ui.window().is_visible() {
+                    let _ = ui.show();
+                }
+                return false;
+            }
+        }
+        self.started.set(true);
+        (self.begin)();
+        true
+    }
+
+    /// 已開始正常關閉。
+    pub fn started(&self) -> bool {
+        self.started.get()
+    }
 }
 
 /// 把閘道狀態寫到狀態列(主執行緒呼叫)。

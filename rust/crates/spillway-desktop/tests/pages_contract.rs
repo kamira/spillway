@@ -2,7 +2,7 @@
 //! 註冊表九項且順序同 `PageId::ALL`;點導覽項只顯示該頁的內容(佔位說明);目標控制器收到 `on_shown`;
 //! 外殼的 `navigate(page, filter)` 把 filter 交給目標控制器;資料變更事件廣播給全部九個控制器。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -13,7 +13,7 @@ use spillway_desktop::data::Domain;
 use spillway_desktop::pages::{self, PageContext, PageController, PageId};
 use spillway_desktop::settings::SettingsFile;
 use spillway_desktop::view::GatewayStatus;
-use spillway_desktop::{MainWindow, wire, wire_full};
+use spillway_desktop::{MainWindow, Quit, wire, wire_full};
 
 const NAV: [&str; 7] = ["總覽", "成員", "Route 與群組", "MCP 設定", "帳本", "日誌", "設定"];
 
@@ -274,6 +274,172 @@ fn write_during_attach_is_notified() {
     }
     assert_eq!(*got.borrow(), [Domain::Routes]);
     std::fs::remove_dir_all(&d).ok();
+}
+
+/// 有未儲存變更的頁:`dirty` 時擋下並保存 `resume`。
+struct Guard {
+    id: PageId,
+    dirty: Rc<Cell<bool>>,
+    resume: Resume,
+    log: Rc<RefCell<Vec<String>>>,
+}
+
+type Resume = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+
+impl PageController for Guard {
+    fn id(&self) -> PageId {
+        self.id
+    }
+    fn can_leave(&self, _ui: &MainWindow, resume: Rc<dyn Fn()>) -> bool {
+        self.log.borrow_mut().push(format!("ask {:?}", self.id));
+        if self.dirty.get() {
+            *self.resume.borrow_mut() = Some(resume);
+        }
+        !self.dirty.get()
+    }
+    fn on_shown(&self, _ui: &MainWindow) {
+        self.log.borrow_mut().push(format!("shown {:?}", self.id));
+    }
+    fn on_navigate(&self, _ui: &MainWindow, filter: &str) {
+        self.log.borrow_mut().push(format!("navigate {:?} {filter}", self.id));
+    }
+}
+
+struct Guarded {
+    ui: MainWindow,
+    pages: Rc<pages::Pages>,
+    /// 總覽頁(啟動時的目前頁)有沒有未儲存的變更;其他頁都沒有。
+    dirty: Rc<Cell<bool>>,
+    resume: Resume,
+    log: Rc<RefCell<Vec<String>>>,
+    dir: PathBuf,
+}
+
+impl Guarded {
+    fn new(tag: &str) -> Guarded {
+        i_slint_backend_testing::init_no_event_loop();
+        let dir = home(tag);
+        let ui = MainWindow::new().unwrap();
+        ui.window().set_size(LogicalSize::new(1040.0, 680.0));
+        let (dirty, resume, log) = (Rc::new(Cell::new(true)), Resume::default(), Rc::<RefCell<Vec<String>>>::default());
+        let list = PageId::ALL.iter().map(|&id| {
+            let dirty = if id == PageId::Overview { dirty.clone() } else { Rc::default() };
+            Rc::new(Guard { id, dirty, resume: resume.clone(), log: log.clone() }) as Rc<dyn PageController>
+        });
+        let pages = wire_full(&ui, ctx(&dir), list.collect());
+        log.borrow_mut().clear();
+        Guarded { ui, pages, dirty, resume, log, dir }
+    }
+
+    fn take_log(&self) -> Vec<String> {
+        self.log.borrow_mut().drain(..).collect()
+    }
+
+    fn resume(&self) {
+        let r = self.resume.borrow_mut().take().expect("被擋下時應保存 resume");
+        r();
+    }
+
+    fn saved_page(&self) -> String {
+        SettingsFile::load(&self.dir).values.last_page
+    }
+}
+
+impl Drop for Guarded {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.dir).ok();
+    }
+}
+
+/// CHG-20261207-07 T2:側欄與功能表(都發 `page-selected`)被目前頁擋下時什麼都不變;草稿清掉後 `resume` 完成切頁。
+#[test]
+fn blocked_page_switch_changes_nothing_until_resumed() {
+    let g = Guarded::new("leave-nav");
+    g.ui.show().unwrap();
+    let before = g.saved_page();
+    let selected = |label: &str| shell(&g.ui, "NavItem", label).accessible_item_selected();
+    let (on, off) = (selected("總覽"), selected("帳本"));
+    for switch in [
+        &(|| shell(&g.ui, "NavItem", "帳本").mock_single_click(PointerEventButton::Left)) as &dyn Fn(),
+        &|| g.ui.invoke_page_selected(4),
+    ] {
+        switch();
+        assert_eq!(g.take_log(), ["ask Overview"], "目標頁不得收到 on_shown");
+        assert_eq!((g.ui.get_page(), g.saved_page()), (0, before.clone()));
+        assert_eq!((selected("總覽"), selected("帳本")), (on, off));
+    }
+
+    // 草稿沒清掉:仍被擋
+    g.resume();
+    assert_eq!((g.take_log(), g.ui.get_page()), (vec!["ask Overview".to_owned()], 0));
+    g.dirty.set(false);
+    g.resume();
+    assert_eq!(g.take_log(), ["ask Overview", "shown Ledger"]);
+    assert_eq!((g.ui.get_page(), g.saved_page().as_str()), (4, "ledger"));
+    assert_eq!((selected("總覽"), selected("帳本")), (off, on));
+}
+
+#[test]
+fn resumed_navigate_keeps_its_filter() {
+    let g = Guarded::new("leave-filter");
+    g.ui.invoke_navigate(1, r#"{"member":"alpha"}"#.into());
+    assert_eq!((g.take_log(), g.ui.get_page()), (vec!["ask Overview".to_owned()], 0));
+    g.dirty.set(false);
+    g.resume();
+    assert_eq!(g.take_log(), ["ask Overview", r#"navigate Members {"member":"alpha"}"#, "shown Members"]);
+    assert_eq!((g.ui.get_page(), g.saved_page().as_str()), (1, "members"));
+}
+
+#[test]
+fn same_page_is_not_asked() {
+    let g = Guarded::new("leave-same");
+    g.ui.invoke_page_selected(0);
+    g.ui.invoke_navigate(0, "x".into());
+    assert_eq!(g.take_log(), ["shown Overview", "navigate Overview x", "shown Overview"]);
+}
+
+/// 提示的按鈕就是 Slint callback:在 callback 內呼叫 `resume` 不得 panic,也不得被忽略。
+/// 外層是主視窗自己的 `page-selected` 時(callback 執行中)也一樣。
+#[test]
+fn resume_works_from_inside_callbacks() {
+    let g = Guarded::new("leave-callback");
+    g.ui.invoke_navigate(1, "f".into());
+    g.dirty.set(false);
+    g.take_log();
+    let prompt = spillway_desktop::WidgetGallery::new().unwrap();
+    prompt.window().set_size(LogicalSize::new(1040.0, 680.0));
+    prompt.show().unwrap();
+    let r = g.resume.clone();
+    prompt.on_tool_clicked(move |_| {
+        let f = r.borrow_mut().take().unwrap();
+        f();
+    });
+    ElementHandle::find_by_accessible_label(&prompt, "新增").next().unwrap().mock_single_click(PointerEventButton::Left);
+    assert_eq!(g.take_log(), ["ask Overview", "navigate Members f", "shown Members"]);
+    assert_eq!(g.ui.get_page(), 1);
+}
+
+/// 結束的判斷:擋下(主視窗隱藏時先顯示)、放行、進行中再按一次。
+#[test]
+fn quit_asks_the_current_page_once_and_forces_when_repeated() {
+    let g = Guarded::new("leave-quit");
+    let (begun, forced) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let (b, f) = (begun.clone(), forced.clone());
+    let quit = Quit::new(&g.ui, g.pages.clone(), move || b.set(b.get() + 1), move || f.set(f.get() + 1));
+    assert!(!g.ui.window().is_visible());
+    assert!(!quit.request());
+    assert!(g.ui.window().is_visible(), "從系統匣結束被擋下時要顯示主視窗");
+    assert_eq!((begun.get(), forced.get(), quit.started()), (0, 0, false));
+
+    g.dirty.set(false);
+    g.resume();
+    assert_eq!((begun.get(), forced.get(), quit.started()), (1, 0, true));
+    assert_eq!(g.take_log(), ["ask Overview", "ask Overview"]);
+
+    g.dirty.set(true);
+    assert!(quit.request());
+    assert_eq!((begun.get(), forced.get()), (1, 1), "進行中再按一次立即離開");
+    assert!(g.take_log().is_empty(), "進行中不再詢問");
 }
 
 /// `ui/pages/` 下的檔案屬於哪一頁:第一層的檔名或目錄名轉成 PascalCase(`context_window` → `ContextWindow`)。
