@@ -200,9 +200,11 @@ fn bad_length(s: &str) -> bool {
     s.is_empty() || s.chars().count() > NAME_MAX
 }
 
-/// 控制、格式、私用、未指定與空白類字元(9.2.5)。`escape_debug` 對非首字元只跳脫不可列印的字元與 `\`、`"`、`'`。
+/// 控制、格式、私用、未指派與空白類字元(9.2.5)。`escape_debug` 跳脫不可列印的字元,也跳脫 `\`、引號與附加符號;
+/// 前者與屬於字母的附加符號(泰文、天城文的母音等)放行,其餘附加符號(變體選擇符等)一併拒絕,比 9.2.5 嚴格。
 fn unprintable_or_space(c: char) -> bool {
-    c.is_whitespace() || (!matches!(c, '\\' | '"' | '\'') && format!("a{c}").escape_debug().count() > 2)
+    let plain = c.is_alphanumeric() || matches!(c, '\\' | '"' | '\'');
+    c.is_whitespace() || (!plain && c.escape_debug().count() > 1)
 }
 
 /// 可能讓字串不是 NFC 的字元:本身不是 NFC、組合類別不為 0,或會與前一字元合成(含諺文 V/T 字母)。

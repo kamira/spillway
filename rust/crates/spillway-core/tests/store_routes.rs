@@ -76,7 +76,7 @@ fn tagged(all: &[&str]) -> routes::Target {
 
 #[test]
 fn group_names_follow_spec_9_2_5() {
-    for ok in ["coding", "程式", "a-b_c.d", "...", "café", "a:b", "🙂", "a\\b", "\"q\"", "it's"] {
+    for ok in ["coding", "程式", "a-b_c.d", "...", "café", "a:b", "🙂", "a\\b", "\"q\"", "it's", "กัน", "कु"] {
         assert_eq!(group_name_problem(ok), None, "{ok:?}");
     }
     assert_eq!(group_name_problem(&"字".repeat(200)), None);
@@ -372,4 +372,141 @@ fn group_target_follows_the_group_and_a_missing_group_is_empty() {
     assert_eq!(plan(&h, &r), ["2:b"]);
     h.execute("DELETE FROM groups", []).unwrap();
     assert!(plan(&h, &r).is_empty());
+}
+
+// ---------------------------------------------------------------- T3 與 Python 版的交叉測試(由 tests/parity/test_cross_routes.py 驅動)
+
+use serde_json::{Value, json};
+
+fn cross_env(name: &str) -> Option<std::path::PathBuf> {
+    std::env::var_os(name).map(Into::into)
+}
+
+fn list(x: &Value) -> Vec<String> {
+    x.as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_owned()).collect()
+}
+
+fn selector_arg(x: &Value) -> Selector {
+    Selector { all: list(&x["all"]), any: list(&x["any"]), none: list(&x["none"]) }
+}
+
+fn settings_arg(x: &Value) -> RouteSettings {
+    RouteSettings {
+        mode: Mode::parse(x["mode"].as_str().unwrap()).unwrap(),
+        tags: list(&x["tags"]),
+        record_context: x["record_context"].as_bool(),
+        budget_precheck: x["budget_precheck"].as_bool().unwrap(),
+    }
+}
+
+fn order_arg(x: &Value) -> Vec<Vec<OrderEntry>> {
+    let one = |e: &Value| OrderEntry {
+        deployment: e["deployment"].as_str().unwrap().into(),
+        effort: e["effort"].as_str().map(|s| Effort::parse(s).unwrap()),
+        weight: Weight::parse(e["weight"].as_str().unwrap()).unwrap(),
+    };
+    x.as_array().unwrap().iter().map(|s| s.as_array().unwrap().iter().map(one).collect()).collect()
+}
+
+fn apply(c: &Connection, op: &Value) -> RoutesResult<()> {
+    let name = op["name"].as_str().unwrap();
+    match op["op"].as_str().unwrap() {
+        "create_group" => create_group(c, &Group { name: name.into(), selector: selector_arg(&op["selector"]) }),
+        "update_group" => {
+            let base = list_groups(c)?.into_iter().find(|g| g.name == name).unwrap();
+            update_group(c, &base, &selector_arg(&op["selector"]))
+        }
+        "delete_group" => delete_group(c, name),
+        "create_route" => {
+            let t = &op["target"];
+            let target = match t["group"].as_str() {
+                Some(g) => routes::Target::Group(g.into()),
+                None => routes::Target::Tags(selector_arg(&t["tags"])),
+            };
+            create_route(c, name, &target, &settings_arg(op))
+        }
+        "save_route" => {
+            let order = (!op["order"].is_null()).then(|| order_arg(&op["order"]));
+            save_route(c, &load_route(c, name)?, &settings_arg(op), order.as_deref())
+        }
+        "delete_route" => delete_route(c, name),
+        other => panic!("未知的操作 {other}"),
+    }
+}
+
+/// `SPILLWAY_CROSS_OPS` 的操作逐筆寫進 `SPILLWAY_CROSS_DB`,每筆一個交易。
+#[test]
+#[ignore = "由 tests/parity/test_cross_routes.py 以環境變數驅動"]
+fn cross_apply() {
+    let (Some(db_path), Some(ops)) = (cross_env("SPILLWAY_CROSS_DB"), cross_env("SPILLWAY_CROSS_OPS")) else { return };
+    let mut conn = db::open(&db_path).unwrap();
+    let ops: Value = serde_json::from_slice(&std::fs::read(ops).unwrap()).unwrap();
+    for op in ops.as_array().unwrap() {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+        apply(&tx, op).unwrap_or_else(|e| panic!("{op}: {e}"));
+        tx.commit().unwrap();
+    }
+}
+
+/// 讀出 `SPILLWAY_CROSS_DB`,以管理 API 的欄位名寫到 `SPILLWAY_CROSS_OUT`。
+#[test]
+#[ignore = "由 tests/parity/test_cross_routes.py 以環境變數驅動"]
+fn cross_dump() {
+    let (Some(db_path), Some(out)) = (cross_env("SPILLWAY_CROSS_DB"), cross_env("SPILLWAY_CROSS_OUT")) else { return };
+    let conn = db::open(&db_path).unwrap();
+    let selector = |s: &Selector| json!({"all": s.all, "any": s.any, "none": s.none});
+    let groups: Vec<Value> = list_groups(&conn)
+        .unwrap()
+        .iter()
+        .map(|g| {
+            let members: Vec<String> = preview_members(&conn, &g.selector).unwrap().into_iter().map(|m| m.id).collect();
+            json!({"name": g.name, "selector": selector(&g.selector), "members": members})
+        })
+        .collect();
+    let all = list_routes(&conn).unwrap();
+    let route = |r: &Route| {
+        let mut order: Vec<(i64, Vec<Value>)> = vec![];
+        for t in &r.targets {
+            if order.last().is_none_or(|(n, _)| *n != t.slot) {
+                order.push((t.slot, vec![]));
+            }
+            let e = json!({"deployment": t.deployment, "effort": t.effort.map(Effort::as_str), "weight": t.weight.as_str()});
+            order.last_mut().unwrap().1.push(e);
+        }
+        let target = match &r.target {
+            routes::Target::Group(g) => json!({"group": g}),
+            routes::Target::Tags(s) => json!({"tags": selector(s)}),
+        };
+        json!({"name": r.name, "target": target, "mode": r.settings.mode.as_str(), "tags": r.settings.tags,
+               "record_context": r.settings.record_context, "budget_precheck": r.settings.budget_precheck,
+               "order": order.into_iter().map(|(_, e)| e).collect::<Vec<_>>()})
+    };
+    let effective = |r: &Route| {
+        let entry = |e: &PlannedEntry| {
+            json!({"deployment": e.member.id, "effort": e.effort.map(Effort::as_str), "weight": e.weight.as_str(),
+                   "unsorted": e.unsorted})
+        };
+        let slots: Vec<Value> = effective_order(&conn, r)
+            .unwrap()
+            .iter()
+            .map(|s| json!({"slot": s.number, "entries": s.entries.iter().map(entry).collect::<Vec<_>>()}))
+            .collect();
+        json!({"route": r.name, "mode": r.settings.mode.as_str(),
+               "ordered": if r.targets.is_empty() { "default" } else { "manual" }, "slots": slots})
+    };
+    let dump = json!({"groups": groups, "routes": all.iter().map(route).collect::<Vec<_>>(),
+                      "effective": all.iter().map(effective).collect::<Vec<_>>()});
+    std::fs::write(out, dump.to_string()).unwrap();
+}
+
+/// 把 `a<字元>` 可作為群組名稱、route 名稱的字元碼位寫到 `SPILLWAY_CROSS_OUT`。
+#[test]
+#[ignore = "由 tests/parity/test_cross_routes.py 以環境變數驅動"]
+fn cross_accepted_chars() {
+    let Some(out) = cross_env("SPILLWAY_CROSS_OUT") else { return };
+    let accepted = |problem: fn(&str) -> Option<&'static str>| -> Vec<u32> {
+        ('\0'..=char::MAX).filter(|c| problem(&format!("a{c}")).is_none()).map(u32::from).collect()
+    };
+    let v = json!({"group": accepted(group_name_problem), "route": accepted(route_name_problem)});
+    std::fs::write(out, v.to_string()).unwrap();
 }
