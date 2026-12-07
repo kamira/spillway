@@ -1,7 +1,10 @@
 //! Spillway 桌面程式(CHG-20261201-02 T12):Slint 主視窗、側欄導覽(D-1–D-8 佔位頁)、狀態列、系統匣(D-7)、
 //! 背景閘道、`desktop.json`。`main.rs` 只負責啟動順序;接線與狀態更新放在這裡,測試(`i-slint-backend-testing`)共用。
+//! CHG-20261204-01:分頁拆成 `pages/`(控制器與註冊表)、資料服務 `data`;本檔為協調檔,凍結(design D48)。
 
+pub mod data;
 pub mod gateway;
+pub mod pages;
 pub mod settings;
 pub mod view;
 
@@ -13,6 +16,7 @@ use std::rc::Rc;
 
 use slint::{ModelRc, SharedString, VecModel};
 
+use crate::pages::{PageContext, Pages};
 use crate::settings::SettingsFile;
 use crate::view::{GatewayStatus, Page};
 
@@ -37,23 +41,64 @@ fn nav_entries() -> ModelRc<NavEntry> {
     ))
 }
 
-/// 接上主視窗:頁面清單、`desktop.json` 的初始狀態、導覽與側欄的變更寫回 `desktop.json`。
-pub fn wire(ui: &MainWindow, data_dir: &Path, prefs: Rc<RefCell<SettingsFile>>) {
+/// 接上主視窗(不含資料服務與系統匣;測試用)。見 [`wire_full`]。
+pub fn wire(ui: &MainWindow, data_dir: &Path, prefs: Rc<RefCell<SettingsFile>>) -> Rc<Pages> {
+    let ctx = PageContext { data: None, data_dir: data_dir.to_path_buf(), prefs, gateway: None, tray: None };
+    wire_full(ui, ctx, pages::registry())
+}
+
+/// 接上主視窗:頁面清單、`desktop.json` 的初始狀態、導覽與側欄的變更寫回 `desktop.json`;
+/// 九個分頁控制器 `attach`,目前頁 `on_shown`;外殼的 `navigate` 與資料服務的變更事件分派給控制器。
+pub fn wire_full(ui: &MainWindow, ctx: PageContext, controllers: Vec<Rc<dyn pages::PageController>>) -> Rc<Pages> {
+    let prefs = ctx.prefs.clone();
     ui.set_pages(nav_entries());
     {
         let p = prefs.borrow();
         ui.set_collapsed(p.values.sidebar_collapsed);
         ui.set_page(Page::from_key(&p.values.last_page).unwrap_or(Page::Overview).index() as i32);
     }
-    ui.set_data_dir_text(view::status_bar(&GatewayStatus::Starting, data_dir).data_dir.into());
+    ui.set_data_dir_text(view::status_bar(&GatewayStatus::Starting, &ctx.data_dir).data_dir.into());
     ui.set_version_text(format!("版本 {}", env!("CARGO_PKG_VERSION")).into());
     apply_status(ui, &GatewayStatus::Starting);
 
-    let pr = prefs.clone();
+    let pages = Pages::new(controllers);
+    pages.install();
+    // 先訂閱再 attach:控制器在 attach 內送出的寫入也會收到事件
+    if let Some(d) = &ctx.data {
+        let w = ui.as_weak();
+        d.subscribe(move |domain| {
+            if let (Some(ui), Some(pg)) = (w.upgrade(), Pages::current()) {
+                pg.data_changed(&ui, domain);
+            }
+        });
+    }
+    pages.attach_all(ui, &ctx);
+    pages.shown(ui, Page::from_index(ui.get_page()));
+
+    let remember = {
+        let pr = prefs.clone();
+        move |page: Page| {
+            let mut p = pr.borrow_mut();
+            p.values.last_page = page.key().to_owned();
+            let _ = p.save();
+        }
+    };
+    let (pg, w, rem) = (pages.clone(), ui.as_weak(), remember.clone());
     ui.on_page_selected(move |i| {
-        let mut p = pr.borrow_mut();
-        p.values.last_page = Page::from_index(i).key().to_owned();
-        let _ = p.save();
+        let page = Page::from_index(i);
+        rem(page);
+        if let Some(ui) = w.upgrade() {
+            pg.shown(&ui, page);
+        }
+    });
+    let (pg, w) = (pages.clone(), ui.as_weak());
+    ui.on_navigate(move |i, filter| {
+        let page = Page::from_index(i);
+        let Some(ui) = w.upgrade() else { return };
+        ui.set_page(page.index() as i32);
+        remember(page);
+        pg.navigate(&ui, page, filter.as_str());
+        pg.shown(&ui, page);
     });
     let pr = prefs;
     ui.on_collapse_toggled(move |c| {
@@ -61,6 +106,7 @@ pub fn wire(ui: &MainWindow, data_dir: &Path, prefs: Rc<RefCell<SettingsFile>>) 
         p.values.sidebar_collapsed = c;
         let _ = p.save();
     });
+    pages
 }
 
 /// 把閘道狀態寫到狀態列(主執行緒呼叫)。

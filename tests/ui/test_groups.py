@@ -212,6 +212,8 @@ def test_preview_debounce_300ms_clock(new_page: NewPage, gw: Serve) -> None:
     expect_preview(page, api_preview(gw, {}))
     guard = guard_of(page)
     before = len(requests_of(guard, "POST", "/api/groups/preview"))
+    # install() 之後時鐘仍隨真實時間走;先凍結,299/300 ms 的界線才不受操作耗時影響
+    page.clock.pause_at(page.evaluate("() => Date.now()") / 1000 + 1)
     add(page, "any", "cheap")
     add(page, "any", "review")
     page.clock.fast_forward(299)

@@ -1,164 +1,29 @@
-// CHG-20261201-02 T12:Spillway 桌面外殼(Slint,決策 1 定案)。
-// 版面依確認的 mockup(F3–F8):XP 功能表列、圖示工具列、Win11 可摺疊側欄(滑鼠所指項目以動畫延伸)、分格狀態列;
-// 各頁本筆只是佔位(畫面由 GUI CHG 依 docs/ui/desktop/ 實作)。圖示用 Windows 11 內建的 Segoe Fluent Icons。
+// Spillway 桌面外殼(CHG-20261201-02 T12 建立;CHG-20261204-01 T1 拆分)。協調檔,凍結(design D48)。
+// 版面依確認的 mockup(F3–F8):XP 功能表列、圖示工具列、Win11 可摺疊側欄、分格狀態列。
+// 本檔只有外殼(視窗、功能表、側欄、狀態列、關於)與七個分頁的掛點;各分頁在 ui/pages/,共用元件在 ui/widgets/。
 import { Button } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { ToolButton, NavItem } from "shell/nav.slint";
+import { OverviewPage, OverviewApi } from "pages/overview.slint";
+import { MembersPage, MembersApi } from "pages/members.slint";
+import { RoutesPage, RoutesApi } from "pages/routes.slint";
+import { McpPage, McpApi } from "pages/mcp.slint";
+import { LedgerPage, LedgerApi } from "pages/ledger.slint";
+import { LogsPage, LogsApi } from "pages/logs.slint";
+import { SettingsPage, SettingsApi } from "pages/settings.slint";
+
+// 匯出給 Rust(slint::include_modules!):每頁的 Api global、系統匣與 Context 視窗
+export { Theme }
+export { OverviewApi, MembersApi, RoutesApi, McpApi, LedgerApi, LogsApi, SettingsApi }
+export { DesktopTray, TrayApi } from "pages/tray.slint";
+export { ContextWindow, ContextWindowApi } from "pages/context_window.slint";
+// 共用元件樣本(T5;只供測試與截圖)
+export { WidgetGallery, BadgeKind, DataColumn, ViewState } from "widgets/gallery.slint";
 
 export struct NavEntry {
     title: string,
     glyph: string,
     note: string,
-}
-
-export global Theme {
-    out property <color> accent: #005fb8;
-    out property <color> line: #e1e1e1;
-    out property <color> chrome: #f7f7f7;
-    out property <color> hover: #e8e8e8;
-    out property <color> selected: #e5e5e5;
-    out property <color> ink: #1b1b1b;
-    out property <string> icons: "Segoe Fluent Icons";
-}
-
-// D-7 系統匣(本筆三項)
-export component DesktopTray inherits SystemTrayIcon {
-    in property <image> tray-image;
-    in property <string> header: "Spillway";
-    in property <bool> open-enabled: true;
-    in property <bool> quit-enabled: true;
-    icon: tray-image;
-    tooltip: root.header;
-    callback open-main();
-    callback quit-app();
-    clicked => {
-        if root.open-enabled {
-            root.open-main();
-        }
-    }
-    Menu {
-        MenuItem {
-            title: root.header;
-            enabled: false;
-        }
-
-        MenuSeparator { }
-
-        MenuItem {
-            title: "開啟主視窗";
-            enabled: root.open-enabled;
-            activated => {
-                root.open-main();
-            }
-        }
-
-        MenuSeparator { }
-
-        MenuItem {
-            title: "結束";
-            enabled: root.quit-enabled;
-            activated => {
-                root.quit-app();
-            }
-        }
-    }
-}
-
-component ToolButton inherits Rectangle {
-    in property <string> glyph;
-    in property <string> name;
-    callback clicked;
-    width: 36px;
-    height: 36px;
-    border-radius: 4px;
-    background: ta.has-hover ? Theme.hover : transparent;
-    accessible-role: button;
-    accessible-label: root.name;
-    accessible-action-default => {
-        root.clicked();
-    }
-    Text {
-        text: root.glyph;
-        font-family: Theme.icons;
-        font-size: 16px;
-        color: Theme.ink;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-
-    ta := TouchArea {
-        clicked => {
-            root.clicked();
-        }
-    }
-}
-
-// 側欄項目:摺疊時只有圖示;滑鼠所指的那一項以動畫向右延伸顯示名稱(蓋在內容上)
-component NavItem inherits Rectangle {
-    in property <string> glyph;
-    in property <string> text;
-    in property <bool> selected;
-    in property <bool> collapsed;
-    out property <bool> extended: root.collapsed && ta.has-hover;
-    callback clicked;
-    height: 38px;
-    accessible-role: button;
-    accessible-label: root.text;
-    accessible-action-default => {
-        root.clicked();
-    }
-    pill := Rectangle {
-        x: 0;
-        y: 0;
-        height: parent.height;
-        width: root.collapsed ? (root.extended ? 38px + label.preferred-width + 22px : 38px) : parent.width;
-        animate width {
-            duration: 180ms;
-            easing: ease-out;
-        }
-        border-radius: 4px;
-        background: root.selected ? Theme.selected : (ta.has-hover ? Theme.hover : transparent);
-        drop-shadow-blur: root.extended ? 10px : 0;
-        drop-shadow-offset-y: 2px;
-        drop-shadow-color: #00000028;
-        clip: true;
-        Rectangle {
-            x: 0;
-            y: (parent.height - self.height) / 2;
-            width: 3px;
-            height: 16px;
-            border-radius: 2px;
-            background: root.selected ? Theme.accent : transparent;
-        }
-
-        Text {
-            x: 11px;
-            height: parent.height;
-            text: root.glyph;
-            font-family: Theme.icons;
-            font-size: 16px;
-            color: Theme.ink;
-            vertical-alignment: center;
-            accessible-role: none;
-        }
-
-        label := Text {
-            x: 38px;
-            height: parent.height;
-            text: root.text;
-            vertical-alignment: center;
-            opacity: (!root.collapsed || root.extended) ? 1 : 0;
-            animate opacity {
-                duration: 150ms;
-            }
-            accessible-role: none;
-        }
-    }
-
-    ta := TouchArea {
-        width: pill.width;
-        clicked => {
-            root.clicked();
-        }
-    }
 }
 
 export component MainWindow inherits Window {
@@ -182,6 +47,8 @@ export component MainWindow inherits Window {
     callback page-selected(int);
     callback collapse-toggled(bool);
     callback quit();
+    // 跨頁導覽(已知限制 1):切到第 page 頁並把篩選條件(JSON 字串)交給該頁控制器;由各分頁 CHG 呼叫
+    callback navigate(int, string);
 
     MenuBar {
         Menu {
@@ -279,24 +146,35 @@ export component MainWindow inherits Window {
                 }
             }
 
-            // 佔位頁
+            // 分頁掛點(design D48):每頁一個元件,由各分頁 CHG 擁有;外殼只傳標題與佔位說明
             Rectangle {
-                VerticalLayout {
-                    padding: 24px;
-                    spacing: 12px;
-                    alignment: start;
-                    page-title := Text {
-                        text: root.pages.length > root.page ? root.pages[root.page].title : "";
-                        font-size: 22px;
-                        font-weight: 600;
-                        accessible-role: text;
-                    }
-
-                    Text {
-                        text: root.pages.length > root.page ? root.pages[root.page].note : "";
-                        color: #5f5f5f;
-                        wrap: word-wrap;
-                    }
+                if root.page == 0: OverviewPage {
+                    title: root.pages.length > 0 ? root.pages[0].title : "";
+                    note: root.pages.length > 0 ? root.pages[0].note : "";
+                }
+                if root.page == 1: MembersPage {
+                    title: root.pages.length > 1 ? root.pages[1].title : "";
+                    note: root.pages.length > 1 ? root.pages[1].note : "";
+                }
+                if root.page == 2: RoutesPage {
+                    title: root.pages.length > 2 ? root.pages[2].title : "";
+                    note: root.pages.length > 2 ? root.pages[2].note : "";
+                }
+                if root.page == 3: McpPage {
+                    title: root.pages.length > 3 ? root.pages[3].title : "";
+                    note: root.pages.length > 3 ? root.pages[3].note : "";
+                }
+                if root.page == 4: LedgerPage {
+                    title: root.pages.length > 4 ? root.pages[4].title : "";
+                    note: root.pages.length > 4 ? root.pages[4].note : "";
+                }
+                if root.page == 5: LogsPage {
+                    title: root.pages.length > 5 ? root.pages[5].title : "";
+                    note: root.pages.length > 5 ? root.pages[5].note : "";
+                }
+                if root.page == 6: SettingsPage {
+                    title: root.pages.length > 6 ? root.pages[6].title : "";
+                    note: root.pages.length > 6 ? root.pages[6].note : "";
                 }
             }
         }

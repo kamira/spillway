@@ -1,0 +1,186 @@
+// CHG-20261204-01 T5:元件樣本視窗(協調檔,凍結)。只給測試(tests/widgets.rs)與擁有者目視的截圖
+// (examples/widget_gallery.rs → artifacts/chg-20261204-01/widgets.png)使用,產品畫面不開啟。
+import { Theme } from "../theme.slint";
+import { Badge, BadgeKind } from "badge.slint";
+import { Card } from "card.slint";
+import { DataColumn, DataTable } from "data_table.slint";
+import { EmptyState, ViewState } from "empty_state.slint";
+import { FormRow } from "form_row.slint";
+import { SearchBox } from "search_box.slint";
+import { SidePane, SplitPane } from "split_pane.slint";
+import { Toolbar, ToolbarButton, ToolbarSeparator } from "toolbar.slint";
+
+export { BadgeKind, DataColumn, ViewState }
+
+export component WidgetGallery inherits Window {
+    title: "Spillway 元件樣本";
+    preferred-width: 1040px;
+    preferred-height: 680px;
+    background: Theme.surface;
+    default-font-family: "Segoe UI";
+    in property <[DataColumn]> columns: [
+        { title: "時間", width: 150px, sortable: true },
+        { title: "成員", width: 160px, sortable: true },
+        { title: "結果", width: 100px },
+        { title: "花費", width: 90px, align-right: true, sortable: true },
+    ];
+    in property <[[string]]> rows: [
+        ["12-04 10:21", "anthropic-api", "成功", "$0.0123"],
+        ["12-04 10:19", "claude-cli", "逾時", "$0.0000"],
+        ["12-04 10:02", "local-qwen", "成功", "$0.0000"],
+    ];
+    in-out property <int> selected: -1;
+    in property <int> sort-column: 0;
+    in property <bool> sort-ascending: false;
+    in property <ViewState> view-state: ViewState.empty;
+    in property <string> view-message;
+    callback row-selected(int);
+    callback sort-requested(int);
+    callback search-edited(string);
+    callback retry();
+    callback tool-clicked(string);
+    VerticalLayout {
+        Toolbar {
+            name: "樣本工具列";
+            ToolbarButton {
+                glyph: "\u{E710}";
+                name: "新增";
+                tip: "新增(Ctrl+N)";
+                clicked => {
+                    root.tool-clicked("新增");
+                }
+            }
+
+            ToolbarButton {
+                glyph: "\u{E72C}";
+                name: "重新整理";
+                tip: "重新整理(F5)";
+                clicked => {
+                    root.tool-clicked("重新整理");
+                }
+            }
+
+            ToolbarSeparator { }
+            ToolbarButton {
+                glyph: "\u{E768}";
+                text: "測試呼叫";
+                clicked => {
+                    root.tool-clicked("測試呼叫");
+                }
+            }
+
+            ToolbarButton {
+                glyph: "\u{E74D}";
+                text: "刪除";
+                danger: true;
+                enabled: false;
+                clicked => {
+                    root.tool-clicked("刪除");
+                }
+            }
+        }
+
+        SplitPane {
+            SidePane {
+                name: "樣本清單";
+                Text {
+                    text: "搜尋成員";
+                    color: Theme.muted;
+                }
+
+                SearchBox {
+                    name: "搜尋成員";
+                    placeholder: "名稱或 tag";
+                    edited(t) => {
+                        root.search-edited(t);
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    Badge {
+                        text: "已啟用";
+                        kind: BadgeKind.success;
+                    }
+
+                    Badge {
+                        text: "冷卻中";
+                        kind: BadgeKind.warning;
+                    }
+
+                    Badge {
+                        text: "錯誤";
+                        kind: BadgeKind.danger;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    Badge {
+                        text: "task";
+                        kind: BadgeKind.info;
+                    }
+
+                    Badge {
+                        text: "停用";
+                    }
+                }
+
+                Rectangle { }
+            }
+
+            VerticalLayout {
+                padding: 16px;
+                spacing: 16px;
+                Card {
+                    title: "來源(依序選取)";
+                    FormRow {
+                        label: "類型";
+                        Text {
+                            text: "api";
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    FormRow {
+                        label: "名稱";
+                        Text {
+                            text: "anthropic-api";
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                DataTable {
+                    name: "樣本帳本";
+                    min-height: 150px;
+                    columns: root.columns;
+                    rows: root.rows;
+                    selected <=> root.selected;
+                    sort-column: root.sort-column;
+                    sort-ascending: root.sort-ascending;
+                    row-selected(r) => {
+                        root.row-selected(r);
+                    }
+                    sort-requested(c) => {
+                        root.sort-requested(c);
+                    }
+                }
+
+                Card {
+                    title: "資料狀態";
+                    min-height: 120px;
+                    EmptyState {
+                        state: root.view-state;
+                        message: root.view-message;
+                        retry => {
+                            root.retry();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
