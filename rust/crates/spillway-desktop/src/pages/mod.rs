@@ -19,7 +19,9 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use crate::data::{DataService, Domain};
-use crate::view::Page;
+use crate::gateway::GatewayHost;
+use crate::settings::SettingsFile;
+use crate::view::{GatewayStatus, Page};
 use crate::{DesktopTray, MainWindow};
 
 /// 九個分頁(spec 10.3 D-1–D-9)。前七個對應側欄導覽;`Tray` 是系統匣選單(D-7),`ContextWindow` 是獨立視窗(D-9)。
@@ -78,6 +80,12 @@ pub struct PageContext {
     /// 資料服務;沒有資料庫時(例如部分測試)為 `None`,控制器應顯示空狀態而不是 panic。
     pub data: Option<DataService>,
     pub data_dir: PathBuf,
+    /// `desktop.json` 的唯一一份記憶體副本,與外殼共用(D-6 使用)。要改設定就改這份再 `save()`;
+    /// 不要另外 `SettingsFile::load`,否則外殼下次存檔會蓋掉。借用要短,不得跨越 `ui.invoke_*` 呼叫。
+    /// 「關閉視窗時縮到系統匣」在關閉當下讀這份,改了立即生效;埠號要再呼叫 `gateway.restart`。
+    pub prefs: Rc<RefCell<SettingsFile>>,
+    /// 閘道控制(D-6 使用);測試中可為 `None`。
+    pub gateway: Option<GatewayHost>,
     /// 系統匣元件(D-7 控制器使用);測試中可為 `None`。
     pub tray: Option<slint::Weak<DesktopTray>>,
 }
@@ -93,6 +101,8 @@ pub trait PageController {
     fn on_navigate(&self, _ui: &MainWindow, _filter: &str) {}
     /// 資料變更事件(本程式的寫入或外部寫入)廣播給所有控制器。
     fn on_data_changed(&self, _ui: &MainWindow, _domain: Domain) {}
+    /// 閘道狀態改變時廣播給所有控制器(狀態列與系統匣標題由外殼更新)。
+    fn on_gateway_status(&self, _ui: &MainWindow, _status: &GatewayStatus) {}
 }
 
 /// 固定的九項註冊表,順序同 [`PageId::ALL`]。
@@ -150,6 +160,12 @@ impl Pages {
     pub fn data_changed(&self, ui: &MainWindow, domain: Domain) {
         for c in &self.list {
             c.on_data_changed(ui, domain);
+        }
+    }
+
+    pub fn gateway_status(&self, ui: &MainWindow, status: &GatewayStatus) {
+        for c in &self.list {
+            c.on_gateway_status(ui, status);
         }
     }
 

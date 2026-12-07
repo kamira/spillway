@@ -4,7 +4,8 @@
 
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -12,6 +13,7 @@ use crate::view::GatewayStatus;
 
 pub const GRACE: Duration = Duration::from_secs(30);
 
+#[derive(Clone)]
 pub struct GatewayConfig {
     pub db_path: PathBuf,
     pub data_dir: PathBuf,
@@ -59,6 +61,53 @@ impl Drop for Gateway {
     }
 }
 
+/// 桌面程式的閘道控制(CHG-20261204-01 驗收 F3):分頁經 `PageContext::gateway` 重新啟動閘道(D-6 改埠號),
+/// 外殼在「結束」時關閉。方法可在 GUI 執行緒呼叫,除 [`shutdown`](Self::shutdown) 外不阻塞。
+/// 狀態變化經 `notify` 送出,外殼轉給 `PageController::on_gateway_status`。「暫停閘道」的語意尚未定義(spec 10.7.3),不提供。
+#[derive(Clone)]
+pub struct GatewayHost {
+    cfg: GatewayConfig,
+    notify: Notify,
+    slot: Arc<Mutex<Option<Gateway>>>,
+    /// 最近一次要求的埠號。
+    port: Arc<AtomicU16>,
+    closed: Arc<AtomicBool>,
+}
+
+impl GatewayHost {
+    pub fn start(cfg: GatewayConfig, notify: Notify) -> GatewayHost {
+        let gw = Gateway::start(cfg.clone(), notify.clone());
+        let port = Arc::new(AtomicU16::new(cfg.port));
+        GatewayHost { cfg, notify, port, slot: Arc::new(Mutex::new(Some(gw))), closed: Arc::default() }
+    }
+
+    /// 在背景正常關閉目前的閘道(至多 grace),再以 `port` 啟動;不寫 `desktop.json`(由呼叫端經 `PageContext::prefs` 存)。
+    /// 連續呼叫時最後停在最近一次要求的埠號;已關閉後呼叫無作用。
+    pub fn restart(&self, port: u16) {
+        self.port.store(port, Ordering::SeqCst);
+        let h = self.clone();
+        std::thread::spawn(move || {
+            let mut slot = h.slot.lock().unwrap();
+            if let Some(gw) = slot.take() {
+                gw.shutdown();
+            }
+            if !h.closed.load(Ordering::SeqCst) {
+                let port = h.port.load(Ordering::SeqCst);
+                *slot = Some(Gateway::start(GatewayConfig { port, ..h.cfg.clone() }, h.notify.clone()));
+            }
+        });
+    }
+
+    /// 正常關閉並等待(至多 grace 再加收尾時間);進行中的 `restart` 不會再啟動新的閘道。重複呼叫無害。
+    pub fn shutdown(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        let gw = self.slot.lock().unwrap().take();
+        if let Some(gw) = gw {
+            gw.shutdown();
+        }
+    }
+}
+
 fn run(cfg: GatewayConfig, notify: Notify, stop: tokio::sync::oneshot::Receiver<()>) {
     notify(GatewayStatus::Starting);
     let rt = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
@@ -69,7 +118,7 @@ fn run(cfg: GatewayConfig, notify: Notify, stop: tokio::sync::oneshot::Receiver<
         }
     };
     let inner_notify = notify.clone();
-    rt.block_on(async move {
+    let served = rt.block_on(async move {
         let notify = inner_notify;
         let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, cfg.port);
         let listener = match tokio::net::TcpListener::bind(addr).await {
@@ -81,7 +130,7 @@ fn run(cfg: GatewayConfig, notify: Notify, stop: tokio::sync::oneshot::Receiver<
                     format!("無法監聽 {addr}({e})")
                 };
                 notify(GatewayStatus::Failed(reason));
-                return;
+                return false;
             }
         };
         let bound = match listener.local_addr() {
@@ -109,9 +158,13 @@ fn run(cfg: GatewayConfig, notify: Notify, stop: tokio::sync::oneshot::Receiver<
                 }
             }
         }
+        true
     });
     rt.shutdown_timeout(Duration::from_secs(1));
-    notify(GatewayStatus::Stopped);
+    // 沒有開始監聽時,最後的狀態停在 Failed(原因要留在狀態列,系統匣的「結束」也要能按)
+    if served {
+        notify(GatewayStatus::Stopped);
+    }
 }
 
 #[cfg(test)]
@@ -179,7 +232,36 @@ mod tests {
         let (gw, seen, d) = start("busy", port, GRACE);
         drop(gw);
         let s = seen.lock().unwrap().clone();
-        assert!(s.iter().any(|x| matches!(x, GatewayStatus::Failed(r) if r.contains(&port.to_string()))), "{s:?}");
+        assert!(matches!(s.last(), Some(GatewayStatus::Failed(r)) if r.contains(&port.to_string())), "{s:?}");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// D-6 改埠號:舊閘道正常關閉、新閘道在新埠回應;關閉後的 restart 不再啟動。
+    #[test]
+    fn host_restarts_on_new_port_and_stays_closed_after_shutdown() {
+        let d = home("host");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let s = seen.clone();
+        let host = GatewayHost::start(
+            GatewayConfig { db_path: d.join(spillway_core::db::DB_FILENAME), data_dir: d.clone(), port: 0, grace: GRACE },
+            Arc::new(move |st| s.lock().unwrap().push(st)),
+        );
+        let first = wait_running(&seen);
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        host.restart(port);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !matches!(seen.lock().unwrap().last(), Some(GatewayStatus::Running { addr }) if addr.port() == port) {
+            assert!(Instant::now() < deadline, "{:?}", seen.lock().unwrap());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(get(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port), "/api/settings/context").starts_with("HTTP/1.1 200"));
+        assert!(std::net::TcpStream::connect(first).is_err(), "舊埠不應再監聽");
+        host.shutdown();
+        host.shutdown();
+        let n = seen.lock().unwrap().len();
+        host.restart(port);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(seen.lock().unwrap().len(), n, "關閉後不得再啟動");
         std::fs::remove_dir_all(&d).ok();
     }
 

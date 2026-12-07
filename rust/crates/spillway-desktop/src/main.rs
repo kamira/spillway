@@ -10,7 +10,7 @@
 //! `--test-exit-on-stdin-eof`(L4 測試專用結束通道:照常顯示視窗,stdin 關閉時走與「結束」相同的正常關閉)。
 //! 本筆不簽發存取 token(由 D-6 / 首次設定精靈,GUI CHG;或 `spillway-rs init`)。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::{Read, Write};
 use std::rc::Rc;
 use std::sync::{Arc, mpsc};
@@ -19,7 +19,8 @@ use slint::ComponentHandle;
 use spillway_core::dirs::{DirInputs, data_dir};
 use spillway_core::{LockError, db, lock_data_dir};
 use spillway_desktop::data::{DataService, event_loop_dispatch};
-use spillway_desktop::gateway::{GRACE, Gateway, GatewayConfig, Notify};
+use spillway_desktop::gateway::{GRACE, Gateway, GatewayConfig, GatewayHost, Notify};
+use spillway_desktop::pages::{PageContext, Pages};
 use spillway_desktop::settings::SettingsFile;
 use spillway_desktop::view::GatewayStatus;
 use spillway_desktop::{DesktopTray, MainWindow, apply_status, apply_tray, pages, tray_image, wire_full};
@@ -158,12 +159,13 @@ fn gui(
     autostart: bool,
     exit_on_stdin_eof: bool,
 ) -> Result<(), slint::PlatformError> {
-    let close_to_tray = prefs.values.close_to_tray;
+    let prefs = Rc::new(RefCell::new(prefs));
     let ui = MainWindow::new()?;
     let tray = DesktopTray::new()?;
-    // 資料服務(CHG-20261204-01 T4):開不起來時分頁以空狀態顯示,不阻擋外殼與閘道
-    let data = DataService::start(&cfg.db_path, event_loop_dispatch()).ok();
-    wire_full(&ui, dir, Rc::new(RefCell::new(prefs)), data.clone(), Some(tray.as_weak()), pages::registry());
+    // 資料服務(CHG-20261204-01 T4):開不起來時告知原因,分頁以空狀態顯示,不阻擋外殼與閘道
+    let data = DataService::start(&cfg.db_path, event_loop_dispatch())
+        .map_err(|e| report(false, &format!("資料服務未啟動,各頁無法顯示資料:{e}")))
+        .ok();
     tray.set_tray_image(tray_image());
     apply_tray(&tray, &GatewayStatus::Starting);
 
@@ -178,17 +180,30 @@ fn gui(
             if let Some(tray) = t.upgrade() {
                 apply_tray(&tray, &s);
             }
+            if let (Some(ui), Some(pg)) = (u.upgrade(), Pages::current()) {
+                pg.gateway_status(&ui, &s);
+            }
         });
     });
-    let gateway = Rc::new(RefCell::new(Some(Gateway::start(cfg, notify))));
+    let gateway = GatewayHost::start(cfg, notify);
+    let ctx = PageContext {
+        data: data.clone(),
+        data_dir: dir.to_path_buf(),
+        prefs: prefs.clone(),
+        gateway: Some(gateway.clone()),
+        tray: Some(tray.as_weak()),
+    };
+    wire_full(&ui, ctx, pages::registry());
 
-    // 結束:正常關閉閘道(背景執行緒等待,至多 30 秒),完成後才離開事件迴圈
+    // 結束:正常關閉閘道(背景執行緒等待,至多 30 秒),完成後才離開事件迴圈;等待中再按一次「結束」立即離開
+    let quitting = Rc::new(Cell::new(false));
     let quit: Rc<dyn Fn()> = {
-        let gateway = gateway.clone();
-        let data = data.clone();
-        Rc::new(move || match gateway.borrow_mut().take() {
-            Some(gw) => {
-                let data = data.clone();
+        let (gateway, data, quitting) = (gateway.clone(), data.clone(), quitting.clone());
+        Rc::new(move || {
+            if quitting.replace(true) {
+                let _ = slint::quit_event_loop();
+            } else {
+                let (gw, data) = (gateway.clone(), data.clone());
                 std::thread::spawn(move || {
                     if let Some(d) = data {
                         d.shutdown();
@@ -198,9 +213,6 @@ fn gui(
                         let _ = slint::quit_event_loop();
                     });
                 });
-            }
-            None => {
-                let _ = slint::quit_event_loop();
             }
         })
     };
@@ -234,7 +246,7 @@ fn gui(
     });
     let q = quit;
     ui.window().on_close_requested(move || {
-        if !close_to_tray {
+        if !prefs.borrow().values.close_to_tray {
             q();
         }
         slint::CloseRequestResponse::HideWindow
@@ -245,7 +257,9 @@ fn gui(
         ui.show()?;
     }
     slint::run_event_loop_until_quit()?;
-    // 正常路徑下閘道已在「結束」時關閉;其他路徑(例如事件迴圈異常結束)由 Drop 收尾
-    drop(gateway);
+    // 正常路徑下閘道已在「結束」時關閉;其他路徑(例如事件迴圈自行結束)在此收尾
+    if !quitting.get() {
+        gateway.shutdown();
+    }
     Ok(())
 }

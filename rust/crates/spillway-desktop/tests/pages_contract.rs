@@ -8,13 +8,22 @@ use std::rc::Rc;
 
 use i_slint_backend_testing::ElementHandle;
 use slint::platform::PointerEventButton;
-use slint::{ComponentHandle, LogicalSize, Model};
+use slint::{ComponentHandle, LogicalSize};
 use spillway_desktop::data::Domain;
-use spillway_desktop::pages::{self, PageController, PageId};
+use spillway_desktop::pages::{self, PageContext, PageController, PageId};
 use spillway_desktop::settings::SettingsFile;
+use spillway_desktop::view::GatewayStatus;
 use spillway_desktop::{MainWindow, wire, wire_full};
 
 const NAV: [&str; 7] = ["總覽", "成員", "Route 與群組", "MCP 設定", "帳本", "日誌", "設定"];
+
+/// 各掛點的元件型別名(`ui/main.slint`)。契約測試只認元件型別,不看頁面內容:分頁 CHG 換掉佔位內容不影響本檔。
+const PAGE_TYPES: [&str; 7] = ["OverviewPage", "MembersPage", "RoutesPage", "McpPage", "LedgerPage", "LogsPage", "SettingsPage"];
+
+fn ctx(d: &std::path::Path) -> PageContext {
+    let prefs = Rc::new(RefCell::new(SettingsFile::load(d)));
+    PageContext { data: None, data_dir: d.to_path_buf(), prefs, gateway: None, tray: None }
+}
 
 fn home(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("spillway-desktop-pages-{tag}-{}", std::process::id()));
@@ -33,7 +42,7 @@ impl PageController for Recorder {
     fn id(&self) -> PageId {
         self.id
     }
-    fn attach(&self, _ui: &MainWindow, _ctx: &pages::PageContext) {
+    fn attach(&self, _ui: &MainWindow, _ctx: &PageContext) {
         self.log.borrow_mut().push(format!("attach {:?}", self.id));
     }
     fn on_shown(&self, _ui: &MainWindow) {
@@ -44,6 +53,9 @@ impl PageController for Recorder {
     }
     fn on_data_changed(&self, _ui: &MainWindow, domain: Domain) {
         self.log.borrow_mut().push(format!("data {:?} {domain:?}", self.id));
+    }
+    fn on_gateway_status(&self, _ui: &MainWindow, status: &GatewayStatus) {
+        self.log.borrow_mut().push(format!("gateway {:?} {status:?}", self.id));
     }
 }
 
@@ -72,13 +84,12 @@ fn each_nav_item_shows_only_its_own_page() {
     ui.window().set_size(LogicalSize::new(1040.0, 680.0));
     wire(&ui, &d, Rc::new(RefCell::new(SettingsFile::load(&d))));
     ui.show().unwrap();
-    let notes: Vec<String> = (0..NAV.len()).map(|i| ui.get_pages().row_data(i).unwrap().note.to_string()).collect();
     for (i, title) in NAV.iter().enumerate() {
         find(&ui, title).mock_single_click(PointerEventButton::Left);
         assert_eq!(ui.get_page(), i as i32);
-        for (j, note) in notes.iter().enumerate() {
-            let n = ElementHandle::find_by_accessible_label(&ui, note).count();
-            assert_eq!(n, usize::from(i == j), "選「{title}」時第 {j} 頁說明出現 {n} 次");
+        for (j, ty) in PAGE_TYPES.iter().enumerate() {
+            let n = ElementHandle::find_by_element_type_name(&ui, ty).count();
+            assert_eq!(n, usize::from(i == j), "選「{title}」時 {ty} 出現 {n} 次");
         }
     }
     std::fs::remove_dir_all(&d).ok();
@@ -90,7 +101,7 @@ fn shown_navigate_and_data_changed_reach_the_right_controllers() {
     let d = home("dispatch");
     let ui = MainWindow::new().unwrap();
     let log = Rc::new(RefCell::new(Vec::new()));
-    let pages = wire_full(&ui, &d, Rc::new(RefCell::new(SettingsFile::load(&d))), None, None, recorders(&log));
+    let pages = wire_full(&ui, ctx(&d), recorders(&log));
 
     // 啟動:九個都 attach,還原的那頁(預設總覽)on_shown
     let start: Vec<String> = log.borrow_mut().drain(..).collect();
@@ -114,6 +125,12 @@ fn shown_navigate_and_data_changed_reach_the_right_controllers() {
     let got: Vec<String> = log.borrow_mut().drain(..).collect();
     let want: Vec<String> = PageId::ALL.iter().map(|p| format!("data {p:?} Ledger")).collect();
     assert_eq!(got, want);
+
+    // 閘道狀態:廣播給全部九個
+    pages.gateway_status(&ui, &GatewayStatus::Stopped);
+    let got: Vec<String> = log.borrow_mut().drain(..).collect();
+    let want: Vec<String> = PageId::ALL.iter().map(|p| format!("gateway {p:?} Stopped")).collect();
+    assert_eq!(got, want);
     std::fs::remove_dir_all(&d).ok();
 }
 
@@ -131,7 +148,7 @@ fn data_service_events_are_dispatched_to_controllers() {
     let data = DataService::start(&d.join("spillway.db"), Arc::new(move |job| q.lock().unwrap().push(job))).unwrap();
     let ui = MainWindow::new().unwrap();
     let log = Rc::new(RefCell::new(Vec::new()));
-    wire_full(&ui, &d, Rc::new(RefCell::new(SettingsFile::load(&d))), Some(data.clone()), None, recorders(&log));
+    wire_full(&ui, PageContext { data: Some(data.clone()), ..ctx(&d) }, recorders(&log));
     log.borrow_mut().clear();
 
     let (tx, rx) = std::sync::mpsc::channel();
@@ -154,5 +171,41 @@ fn data_service_events_are_dispatched_to_controllers() {
     let want: Vec<String> = PageId::ALL.iter().map(|p| format!("data {p:?} Routes")).collect();
     assert_eq!(*log.borrow(), want);
     data.shutdown();
+    std::fs::remove_dir_all(&d).ok();
+}
+
+/// 設定頁的替身:保存 `attach` 拿到的 context。
+struct Holder(Rc<RefCell<Option<PageContext>>>);
+
+impl PageController for Holder {
+    fn id(&self) -> PageId {
+        PageId::Settings
+    }
+    fn attach(&self, _ui: &MainWindow, ctx: &PageContext) {
+        *self.0.borrow_mut() = Some(ctx.clone());
+    }
+}
+
+/// 驗收 F3:設定頁經 `PageContext::prefs` 存的值,外殼之後存檔(切頁、摺疊側欄)不得蓋掉。
+#[test]
+fn settings_saved_through_context_survive_shell_saves() {
+    i_slint_backend_testing::init_no_event_loop();
+    let d = home("prefs");
+    let ui = MainWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(1040.0, 680.0));
+    let held = Rc::new(RefCell::new(None));
+    wire_full(&ui, ctx(&d), vec![Rc::new(Holder(held.clone()))]);
+    ui.show().unwrap();
+    let c: PageContext = held.borrow_mut().take().unwrap();
+    {
+        let mut p = c.prefs.borrow_mut();
+        p.values.close_to_tray = false;
+        p.values.port = 9999;
+        p.save().unwrap();
+    }
+    find(&ui, "帳本").mock_single_click(PointerEventButton::Left);
+    find(&ui, "展開側欄").mock_single_click(PointerEventButton::Left);
+    let v = SettingsFile::load(&d).values;
+    assert_eq!((v.close_to_tray, v.port, v.last_page.as_str(), v.sidebar_collapsed), (false, 9999, "ledger", false));
     std::fs::remove_dir_all(&d).ok();
 }
