@@ -643,3 +643,287 @@ impl LogWriter {
 fn now_ms() -> i64 {
     i64::try_from(OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).unwrap_or(0)
 }
+
+// ── 讀取 ────────────────────────────────────────────────
+
+const BLOCK: u64 = 64 * 1024;
+/// 超過這個長度的行不解析,算無法解讀。
+const MAX_LINE: usize = 64 * 1024;
+/// 增量讀取的上限;落後更多時改為重讀。
+const MAX_INCREMENT: u64 = 1024 * 1024;
+
+/// 篩選條件;預設為全部。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogFilter {
+    pub min_level: Level,
+    pub component: Option<Component>,
+    /// 訊息包含的文字(不分大小寫、去頭尾空白;空白為不限)。
+    pub text: String,
+    pub ledger_id: Option<i64>,
+}
+
+impl Default for LogFilter {
+    fn default() -> Self {
+        LogFilter { min_level: Level::Info, component: None, text: String::new(), ledger_id: None }
+    }
+}
+
+impl LogFilter {
+    /// 判斷一筆事件是否符合的函式(搜尋文字只轉換一次)。
+    pub fn matcher(&self) -> impl Fn(&LogEntry) -> bool + use<> {
+        let (min, component, ledger_id) = (self.min_level, self.component, self.ledger_id);
+        let needle = self.text.trim().to_lowercase();
+        move |e| {
+            e.level >= min
+                && component.is_none_or(|c| c == e.component)
+                && (ledger_id.is_none() || ledger_id == e.ledger_id)
+                && (needle.is_empty() || e.message.to_lowercase().contains(&needle))
+        }
+    }
+}
+
+/// 已讀到的位置:最新的檔案與其最後一個完整行的結尾。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Cursor {
+    file: Option<FileId>,
+    offset: u64,
+}
+
+/// 一次讀取的結果;`entries` 新到舊。
+#[derive(Debug, Default)]
+pub struct LogPage {
+    pub entries: Vec<LogEntry>,
+    /// 還有更舊的符合事件沒有列出。
+    pub more: bool,
+    /// 讀過的範圍內無法解讀的行數。
+    pub unreadable: usize,
+    pub cursor: Cursor,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub total: usize,
+    pub warning: usize,
+    pub error: usize,
+}
+
+impl Counts {
+    pub fn add(&mut self, e: &LogEntry) {
+        self.total += 1;
+        self.warning += usize::from(e.level == Level::Warning);
+        self.error += usize::from(e.level == Level::Error);
+    }
+}
+
+/// 開啟日誌檔並取得目前大小;檔案剛被刪除時為 `None`。大小取自開啟的檔案:Windows 上寫入中的檔案,目錄列舉的大小會落後。
+fn open_file(data_dir: &Path, id: FileId) -> io::Result<Option<(File, u64)>> {
+    match File::open(logs_dir(data_dir).join(id.name())) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        r => {
+            let f = r?;
+            let len = f.metadata()?.len();
+            Ok(Some((f, len)))
+        }
+    }
+}
+
+/// 由後往前分塊讀 `[0, len)` 的完整行,逐行呼叫 `f`(過長的行為 `None`;空行略過),`f` 回 `false` 時停止。
+/// 結尾沒有換行的半行不算。回傳最後一個完整行的結尾位置。
+fn lines_rev(file: &mut File, len: u64, cancel: &dyn Fn() -> bool, f: &mut dyn FnMut(Option<&[u8]>) -> bool) -> io::Result<u64> {
+    let (mut pos, mut end) = (len, None);
+    // `tail`:從 `pos` 開始、還沒找到行首的內容;`long`:這一行已超過上限,內容不留
+    let (mut tail, mut long) = (Vec::new(), false);
+    let mut emit = |head: &[u8], tail: &[u8], long: bool| {
+        if long || head.len() + tail.len() > MAX_LINE {
+            f(None)
+        } else if head.is_empty() && tail.is_empty() {
+            true
+        } else if tail.is_empty() {
+            f(Some(head))
+        } else {
+            f(Some(&[head, tail].concat()))
+        }
+    };
+    while pos > 0 {
+        if cancel() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let n = BLOCK.min(pos);
+        pos -= n;
+        let mut block = vec![0; n as usize];
+        file.seek(SeekFrom::Start(pos))?;
+        file.read_exact(&mut block)?;
+        while let Some(nl) = block.iter().rposition(|b| *b == b'\n') {
+            match end {
+                None => end = Some(pos + nl as u64 + 1),
+                Some(end) if !emit(&block[nl + 1..], &tail, long) => return Ok(end),
+                Some(_) => {}
+            }
+            block.truncate(nl);
+            tail.clear();
+            long = false;
+        }
+        if end.is_some() {
+            long |= block.len() + tail.len() > MAX_LINE;
+            if long {
+                tail.clear();
+            } else {
+                block.append(&mut tail);
+                tail = block;
+            }
+        }
+    }
+    if end.is_some() {
+        emit(&[], &tail, long);
+    }
+    Ok(end.unwrap_or(0))
+}
+
+fn parse_bytes(line: Option<&[u8]>) -> Option<LogEntry> {
+    parse_line(std::str::from_utf8(line?).ok()?)
+}
+
+/// 最新的 `limit` 筆符合事件,新到舊。`cancel` 回 `true` 時盡快以 `Interrupted` 結束。
+pub fn read_latest(data_dir: &Path, filter: &LogFilter, limit: usize, cancel: &dyn Fn() -> bool) -> io::Result<LogPage> {
+    let matches = filter.matcher();
+    let mut page = LogPage::default();
+    for id in list_files(data_dir)?.into_iter().rev() {
+        let Some((mut file, len)) = open_file(data_dir, id)? else { continue };
+        let end = lines_rev(&mut file, len, cancel, &mut |line| {
+            match parse_bytes(line) {
+                None => page.unreadable += 1,
+                Some(e) if matches(&e) => {
+                    page.more = page.entries.len() >= limit;
+                    if page.more {
+                        return false;
+                    }
+                    page.entries.push(e);
+                }
+                Some(_) => {}
+            }
+            true
+        })?;
+        if page.cursor.file.is_none() {
+            page.cursor = Cursor { file: Some(id), offset: end };
+        }
+        if page.more {
+            break;
+        }
+    }
+    Ok(page)
+}
+
+/// `cursor` 之後新增的全部事件(不套篩選),新到舊。檔案消失、變短或落後超過 1 MB 時為 `None`,呼叫端應重讀。
+pub fn read_since(data_dir: &Path, cursor: &Cursor) -> io::Result<Option<LogPage>> {
+    let files = list_files(data_dir)?;
+    if cursor.file.is_some_and(|id| !files.contains(&id)) {
+        return Ok(None);
+    }
+    let mut page = LogPage { cursor: cursor.clone(), ..LogPage::default() };
+    let mut budget = MAX_INCREMENT;
+    for id in files.into_iter().filter(|id| cursor.file.is_none_or(|c| *id >= c)) {
+        let from = if cursor.file == Some(id) { cursor.offset } else { 0 };
+        let Some((mut file, len)) = open_file(data_dir, id)? else { return Ok(None) };
+        if len < from || len - from > budget {
+            return Ok(None);
+        }
+        budget -= len - from;
+        let mut buf = vec![0; (len - from) as usize];
+        file.seek(SeekFrom::Start(from))?;
+        file.read_exact(&mut buf)?;
+        let complete = buf.iter().rposition(|b| *b == b'\n').map_or(0, |p| p + 1);
+        for line in buf[..complete].split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+            match parse_bytes((line.len() <= MAX_LINE).then_some(line)) {
+                Some(e) => page.entries.push(e),
+                None => page.unreadable += 1,
+            }
+        }
+        page.cursor = Cursor { file: Some(id), offset: from + complete as u64 };
+    }
+    page.entries.reverse();
+    Ok(Some(page))
+}
+
+/// 時間在 `since_ms` 之後、位置在 `upto` 之前的事件數(今日筆數;之後的由 [`read_since`] 累加)。
+pub fn count_since(data_dir: &Path, since_ms: i64, upto: &Cursor, cancel: &dyn Fn() -> bool) -> io::Result<Counts> {
+    let mut counts = Counts::default();
+    let Some(last) = upto.file else { return Ok(counts) };
+    for id in list_files(data_dir)?.into_iter().filter(|id| id.date >= date_of(since_ms) && *id <= last) {
+        let Some((mut file, len)) = open_file(data_dir, id)? else { continue };
+        let len = if id == last { len.min(upto.offset) } else { len };
+        lines_rev(&mut file, len, cancel, &mut |line| {
+            if let Some(e) = parse_bytes(line).filter(|e| e.ts_ms >= since_ms) {
+                counts.add(&e);
+            }
+            true
+        })?;
+    }
+    Ok(counts)
+}
+
+/// 帶該帳本列 id 的事件數(D-5、D-9 的「相關日誌(n)」)。讀取全部日誌檔:在背景執行緒呼叫。
+pub fn count_by_ledger_id(data_dir: &Path, ledger_id: i64) -> io::Result<usize> {
+    let filter = LogFilter { ledger_id: Some(ledger_id), ..LogFilter::default() };
+    Ok(read_latest(data_dir, &filter, usize::MAX, &|| false)?.entries.len())
+}
+
+/// 把全部符合的事件原樣寫到 `dest`(舊到新;已存在則取代),回傳筆數。先寫暫存檔再改名,失敗不留下半個檔案。
+pub fn export(data_dir: &Path, filter: &LogFilter, dest: &Path) -> io::Result<usize> {
+    let mut tmp = dest.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    let r = write_matches(data_dir, filter, &tmp).and_then(|n| fs::rename(&tmp, dest).map(|()| n));
+    if r.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    r
+}
+
+fn write_matches(data_dir: &Path, filter: &LogFilter, dest: &Path) -> io::Result<usize> {
+    let matches = filter.matcher();
+    let mut out = io::BufWriter::new(File::create(dest)?);
+    let mut n = 0;
+    for id in list_files(data_dir)? {
+        let Some((mut file, _)) = open_file(data_dir, id)? else { continue };
+        let mut buf = Vec::new();
+        file.read_to_end(&mut buf)?;
+        for line in buf.split_inclusive(|b| *b == b'\n') {
+            let Some(body) = line.strip_suffix(b"\n").filter(|b| b.len() <= MAX_LINE) else { continue };
+            if parse_bytes(Some(body)).is_some_and(|e| matches(&e)) {
+                out.write_all(line)?;
+                n += 1;
+            }
+        }
+    }
+    out.flush()?;
+    Ok(n)
+}
+
+/// 本機時區換算:用記憶體內的 SQLite(`localtime`),逐筆處理日光節約時間;`time` crate 沒有開 `local-offset`。
+pub struct LocalClock(rusqlite::Connection);
+
+impl LocalClock {
+    pub fn new() -> rusqlite::Result<LocalClock> {
+        rusqlite::Connection::open_in_memory().map(LocalClock)
+    }
+
+    /// `YYYY-MM-DD HH:MM:SS.mmm`(本機時間)。
+    pub fn text(&self, ms: i64) -> rusqlite::Result<String> {
+        let s: String = self.0.query_row(
+            "SELECT strftime('%Y-%m-%d %H:%M:%S', ?1, 'unixepoch', 'localtime')",
+            [ms.div_euclid(1000)],
+            |r| r.get(0),
+        )?;
+        Ok(format!("{s}.{:03}", ms.rem_euclid(1000)))
+    }
+
+    /// `ms` 所在的本機日期的零時(Unix 毫秒)。
+    pub fn day_start(&self, ms: i64) -> rusqlite::Result<i64> {
+        let s: i64 = self.0.query_row(
+            "SELECT unixepoch(?1, 'unixepoch', 'localtime', 'start of day', 'utc')",
+            [ms.div_euclid(1000)],
+            |r| r.get(0),
+        )?;
+        Ok(s * 1000)
+    }
+}

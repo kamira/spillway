@@ -1,8 +1,8 @@
 //! CHG-20261207-06:`store::logs`(日誌檔格式、遮罩、寫入、輪替、保存、讀取)。一律用暫存目錄,不碰真實資料目錄。
 
 use spillway_core::store::logs::{
-    Component, GatewayFailure, ImportMode, Level, LogEntry, LogEvent, LogPolicy, LogWriter, MASK, SkipReason, UpstreamFailure, Weight, encode, logs_dir,
-    parse_line, redact,
+    Component, Counts, GatewayFailure, ImportMode, Level, LocalClock, LogEntry, LogEvent, LogFilter, LogPolicy, LogWriter, MASK, SkipReason,
+    UpstreamFailure, Weight, count_by_ledger_id, count_since, encode, export, logs_dir, parse_line, read_latest, read_since, redact,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -351,4 +351,213 @@ fn prune_deletes_only_expired_log_files() {
     w.set_policy(LogPolicy { retention_days: 0, max_file_bytes: 1 << 20 });
     w.prune().unwrap();
     assert!(names(&d.0).contains(&"spillway-20261202-001.jsonl".to_owned()), "0 天視為 1 天:當日的檔案不刪");
+}
+
+// ── T3:讀取、增量、計數、匯出 ─────────────────────────────
+
+fn never() -> bool {
+    false
+}
+
+fn all(data_dir: &Path, filter: &LogFilter) -> Vec<String> {
+    read_latest(data_dir, filter, usize::MAX, &never).unwrap().entries.into_iter().map(|e| e.message).collect()
+}
+
+fn cli(member: &str, code: i32, ledger_id: i64) -> LogEvent {
+    LogEvent::CliExited { member: member.into(), exit_code: Some(code), duration_ms: 1500, timed_out: code == 9, ledger_id: Some(ledger_id) }
+}
+
+#[test]
+fn missing_directory_reads_as_empty() {
+    let d = Tmp::new("none");
+    let p = read_latest(&d.0, &LogFilter::default(), 10, &never).unwrap();
+    assert!(p.entries.is_empty() && !p.more && p.unreadable == 0);
+    assert_eq!(count_by_ledger_id(&d.0, 1).unwrap(), 0);
+    assert!(!logs_dir(&d.0).exists(), "讀取不建立目錄");
+    // 空的游標之後出現檔案:從頭讀
+    let (w, _) = writer(&d.0, LogPolicy::default());
+    w.write(&closed(0), &[]).unwrap();
+    assert_eq!(read_since(&d.0, &p.cursor).unwrap().unwrap().entries.len(), 1);
+}
+
+#[test]
+fn filters_combine_and_newest_comes_first() {
+    let d = Tmp::new("filter");
+    let (w, _) = writer(&d.0, LogPolicy::default());
+    for e in [cli("Alpha", 0, 1), cli("alpha", 1, 2), cli("beta", 9, 2), closed(1), LogEvent::TokenRotated] {
+        w.write(&e, &[]).unwrap();
+    }
+    let f = LogFilter::default();
+    let n = |f: &LogFilter| all(&d.0, f).len();
+    assert_eq!(all(&d.0, &f)[0], "存取 token 已重新產生");
+    assert_eq!((n(&f), n(&LogFilter { min_level: Level::Warning, ..f.clone() }), n(&LogFilter { min_level: Level::Error, ..f.clone() })), (5, 3, 1));
+    for (c, want) in [
+        (Component::Cli, 3),
+        (Component::Mcp, 1),
+        (Component::Config, 1),
+        (Component::Gateway, 0),
+        (Component::Router, 0),
+        (Component::Database, 0),
+    ] {
+        assert_eq!(n(&LogFilter { component: Some(c), ..f.clone() }), want, "{c:?}");
+    }
+    assert_eq!(n(&LogFilter { text: " ALPHA ".into(), ..f.clone() }), 2, "不分大小寫、去頭尾空白");
+    assert_eq!(n(&LogFilter { ledger_id: Some(2), ..f.clone() }), 2);
+    assert_eq!(n(&LogFilter { ledger_id: Some(2), text: "alpha".into(), min_level: Level::Warning, component: Some(Component::Cli) }), 1);
+    assert_eq!(count_by_ledger_id(&d.0, 2).unwrap(), 2);
+    assert_eq!(count_by_ledger_id(&d.0, 20).unwrap(), 0, "#2 不等於 #20");
+}
+
+#[test]
+fn limit_spans_files_and_reports_more() {
+    let d = Tmp::new("limit");
+    let (w, _) = writer(&d.0, LogPolicy { retention_days: 14, max_file_bytes: 2000 });
+    (0..100).for_each(|i| w.write(&closed(i), &[]).unwrap());
+    assert!(names(&d.0).len() > 5);
+    let p = read_latest(&d.0, &LogFilter::default(), 60, &never).unwrap();
+    assert!(p.more);
+    let got: Vec<String> = p.entries.into_iter().map(|e| e.message).collect();
+    assert_eq!(got, (40..100).rev().map(|i| format!("session 關閉:g{i}")).collect::<Vec<_>>());
+    assert!(!read_latest(&d.0, &LogFilter::default(), 100, &never).unwrap().more, "剛好等於上限");
+}
+
+#[test]
+fn reverse_reading_handles_block_edges_long_lines_and_garbage() {
+    let d = Tmp::new("blocks");
+    let (w, _) = writer(&d.0, LogPolicy::default());
+    // 約 600 KB,多位元組文字跨過 64 KB 的分塊邊界
+    let name = "界".repeat(120);
+    (0..1000).for_each(|i| w.write(&LogEvent::McpSessionClosed { group: format!("{i}{name}") }, &[]).unwrap());
+    let f = logs_dir(&d.0).join("spillway-20261202-001.jsonl");
+    let mut bytes = std::fs::read(&f).unwrap();
+    let mut head = b"garbage\n\xff\xfe\n".to_vec();
+    head.extend(encode(TS, &closed(1), &[]).into_bytes());
+    head.extend(std::iter::repeat_n(b'x', 300_000));
+    head.push(b'\n');
+    head.append(&mut bytes);
+    head.extend_from_slice(b"{\"v\":1,\"half");
+    std::fs::write(&f, head).unwrap();
+    let p = read_latest(&d.0, &LogFilter::default(), usize::MAX, &never).unwrap();
+    assert_eq!(p.entries.len(), 1001);
+    assert_eq!(p.unreadable, 3, "兩行垃圾與一行過長;最後的半行不算");
+    for (i, e) in p.entries[..1000].iter().enumerate() {
+        assert!(e.message.starts_with(&format!("session 關閉:{}界", 999 - i)), "{i}");
+    }
+}
+
+#[test]
+fn incremental_reads_equal_a_full_read() {
+    let d = Tmp::new("since");
+    let (w, now) = writer(&d.0, LogPolicy { retention_days: 14, max_file_bytes: 700 });
+    let f = LogFilter::default();
+    w.write(&closed(0), &[]).unwrap();
+    let p = read_latest(&d.0, &f, usize::MAX, &never).unwrap();
+    let (mut cursor, mut got) = (p.cursor, p.entries);
+    let same = read_since(&d.0, &cursor).unwrap().unwrap();
+    assert!(same.entries.is_empty(), "沒有新事件");
+    for round in 0..4 {
+        (1..6).for_each(|i| w.write(&closed(round * 10 + i), &[]).unwrap());
+        if round == 2 {
+            now.fetch_add(DAY, Ordering::SeqCst);
+        }
+        // 寫入端仍開著檔案(Windows 的目錄列舉大小會落後)
+        let mut p = read_since(&d.0, &cursor).unwrap().unwrap();
+        assert_eq!(p.entries.len(), 5, "第 {round} 輪");
+        p.entries.append(&mut got);
+        (cursor, got) = (p.cursor, p.entries);
+    }
+    assert_eq!(got, read_latest(&d.0, &f, usize::MAX, &never).unwrap().entries);
+}
+
+#[test]
+fn half_line_is_read_once_completed() {
+    let d = Tmp::new("half");
+    let (w, _) = writer(&d.0, LogPolicy::default());
+    w.write(&closed(0), &[]).unwrap();
+    let cursor = read_latest(&d.0, &LogFilter::default(), 9, &never).unwrap().cursor;
+    let f = logs_dir(&d.0).join("spillway-20261202-001.jsonl");
+    let line = encode(TS, &closed(1), &[]);
+    let append = |s: &str| {
+        let mut b = std::fs::read(&f).unwrap();
+        b.extend_from_slice(s.as_bytes());
+        std::fs::write(&f, b).unwrap();
+    };
+    append(&line[..30]);
+    let p = read_since(&d.0, &cursor).unwrap().unwrap();
+    assert_eq!((p.entries.len(), p.unreadable), (0, 0));
+    append(&line[30..]);
+    assert_eq!(read_since(&d.0, &p.cursor).unwrap().unwrap().entries.len(), 1);
+}
+
+#[test]
+fn cursor_is_rejected_when_its_file_is_gone_shorter_or_far_behind() {
+    let d = Tmp::new("stale");
+    let (w, _) = writer(&d.0, LogPolicy::default());
+    w.write(&closed(0), &[]).unwrap();
+    let start = read_latest(&d.0, &LogFilter::default(), 9, &never).unwrap().cursor;
+    (0..20_000).for_each(|i| w.write(&closed(i), &[]).unwrap());
+    assert!(read_since(&d.0, &start).unwrap().is_none(), "落後超過 1 MB:重讀");
+    let end = read_latest(&d.0, &LogFilter::default(), 9, &never).unwrap().cursor;
+    drop(w);
+    let f = logs_dir(&d.0).join("spillway-20261202-001.jsonl");
+    std::fs::write(&f, encode(TS, &closed(7), &[])).unwrap();
+    assert!(read_since(&d.0, &end).unwrap().is_none(), "變短");
+    std::fs::remove_file(&f).unwrap();
+    assert!(read_since(&d.0, &end).unwrap().is_none(), "消失");
+}
+
+#[test]
+fn reading_can_be_cancelled() {
+    let d = Tmp::new("cancel");
+    let (w, _) = writer(&d.0, LogPolicy::default());
+    w.write(&closed(0), &[]).unwrap();
+    let e = read_latest(&d.0, &LogFilter::default(), 9, &|| true).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::Interrupted);
+}
+
+#[test]
+fn counts_cover_the_period_up_to_the_cursor() {
+    let d = Tmp::new("counts");
+    let (w, now) = writer(&d.0, LogPolicy { retention_days: 14, max_file_bytes: 500 });
+    w.write(&cli("old", 9, 1), &[]).unwrap();
+    now.fetch_add(DAY, Ordering::SeqCst);
+    for e in [cli("a", 0, 1), cli("a", 1, 1), cli("a", 9, 1), cli("b", 1, 1)] {
+        w.write(&e, &[]).unwrap();
+    }
+    let cursor = read_latest(&d.0, &LogFilter::default(), 9, &never).unwrap().cursor;
+    w.write(&cli("later", 9, 1), &[]).unwrap();
+    assert_eq!(count_since(&d.0, TS + DAY, &cursor, &never).unwrap(), Counts { total: 4, warning: 2, error: 1 });
+    assert_eq!(count_since(&d.0, 0, &cursor, &never).unwrap().total, 5);
+}
+
+#[test]
+fn export_writes_every_match_oldest_first() {
+    let d = Tmp::new("export");
+    let (w, _) = writer(&d.0, LogPolicy { retention_days: 14, max_file_bytes: 5000 });
+    (0..3000).for_each(|i| w.write(&if i % 2 == 0 { closed(i) } else { cli("sk-test-0000", 1, i as i64) }, &[]).unwrap());
+    let dest = d.0.join("out.jsonl");
+    std::fs::write(&dest, "舊內容").unwrap();
+    let f = LogFilter { min_level: Level::Warning, ..LogFilter::default() };
+    assert_eq!(export(&d.0, &f, &dest).unwrap(), 1500);
+    let text = std::fs::read_to_string(&dest).unwrap();
+    let ids: Vec<i64> = text.lines().map(|l| parse_line(l).unwrap().ledger_id.unwrap()).collect();
+    assert_eq!(ids, (0..3000).filter(|i| i % 2 == 1).collect::<Vec<_>>());
+    assert!(!text.contains("test-0000"));
+    let left: Vec<_> = std::fs::read_dir(&d.0).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(left.len(), 2, "沒有殘留暫存檔:{left:?}");
+    assert!(export(&d.0, &f, &d.0.join("no-dir").join("x")).is_err());
+}
+
+#[test]
+fn local_clock_converts_both_ways() {
+    let c = LocalClock::new().unwrap();
+    let text = c.text(TS).unwrap();
+    assert_eq!(text.len(), "2026-12-02 12:41:07.912".len(), "{text}");
+    assert!(text.ends_with(":07.912"), "{text}");
+    let start = c.day_start(TS).unwrap();
+    assert!(start <= TS && TS - start < DAY + 3_600_000);
+    let st = c.text(start).unwrap();
+    assert_eq!((&st[..10], &st[10..]), (&text[..10], " 00:00:00.000"));
+    let before = c.text(start - 1).unwrap();
+    assert!(before.ends_with(" 23:59:59.999") && before[..10] != text[..10], "{before}");
 }
