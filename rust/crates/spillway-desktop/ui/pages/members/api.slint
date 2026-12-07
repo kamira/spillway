@@ -1,0 +1,122 @@
+// D-2 成員頁的狀態與 callback(CHG-20261207-01)。歸屬:D-2 成員的分頁 CHG。
+// 金鑰的值不在這裡:只在金鑰輸入框與 apply() 的參數中出現。
+import { BadgeKind } from "../../widgets/badge.slint";
+import { ViewState } from "../../widgets/empty_state.slint";
+import { MembersOption } from "parts.slint";
+
+export struct MembersItem {
+    id: string,
+    note: string,
+    // 0 正常、1 冷卻、2 停用
+    state: int,
+}
+
+export struct MembersGroup {
+    title: string,
+    items: [MembersItem],
+}
+
+// 表單的可編輯內容;「有沒有未套用的變更」= 與載入時的這份是否相同
+export struct MembersForm {
+    // 0 cli、1 api、2 local
+    kind: int,
+    provider: string,
+    lite-provider: string,
+    // 選單值;"__other__" 為手動輸入(內容在 model-text)
+    model: string,
+    model-text: string,
+    id: string,
+    model-name: string,
+    upstream: string,
+    ctx: string,
+    tools: bool,
+    vision: bool,
+    effort-none: bool,
+    effort-low: bool,
+    effort-medium: bool,
+    effort-high: bool,
+    effort-max: bool,
+    // 0 不設額度、1 美元、2 點數池
+    budget-type: int,
+    // 0 每月、1 每週、2 每日、3 不重置
+    window: int,
+    limit: string,
+    anchor: string,
+    tags: string,
+    extra-args: string,
+    effort-args: string,
+    timeout: string,
+    concurrency: string,
+    // 0 認證管理員、1 環境變數、2 不使用;-1 既有參照格式無效
+    cred-mode: int,
+    env-name: string,
+    advanced: string,
+}
+
+export enum MembersDialogKind { none, discard, delete }
+
+export global MembersApi {
+    // 清單
+    in property <ViewState> list-state: ViewState.loading;
+    in property <string> list-message;
+    in property <[MembersGroup]> groups;
+    in property <string> summary;
+    in-out property <string> search;
+    in property <string> selected;
+
+    // 表單
+    in-out property <MembersForm> form;
+    in property <bool> form-open;
+    in property <bool> is-new;
+    // false:資料庫中的 JSON 損壞,只能檢視、停用、刪除
+    in property <bool> editable: true;
+    in property <bool> member-enabled: true;
+    in property <string> title;
+    in property <string> badge;
+    in property <BadgeKind> badge-kind;
+    in property <string> detail;
+    in property <[MembersOption]> provider-options;
+    in property <int> provider-index: -1;
+    in property <[MembersOption]> model-options;
+    in property <int> model-index: -1;
+    in property <bool> lite-visible;
+    in property <string> cred-ref;
+    in property <string> key-status;
+    in property <string> cred-note;
+    in-out property <bool> key-open;
+    // 每次開啟、關閉表單或換憑證方式時加一;金鑰輸入框據此清空
+    in property <int> key-round;
+    in property <string> message;
+    in property <bool> message-error;
+    in property <bool> busy;
+
+    // 對話框
+    in property <MembersDialogKind> dialog: MembersDialogKind.none;
+    in property <string> dialog-title;
+    in property <string> dialog-text;
+    in property <bool> delete-key-offered;
+    in-out property <bool> delete-key;
+
+    callback search-edited();
+    callback select(string);
+    callback move-selection(int);
+    callback add();
+    callback refresh();
+    callback toggle-enabled();
+    callback delete();
+    callback pick-kind(int);
+    callback pick-provider(int);
+    callback pick-model(int);
+    callback model-text-edited();
+    callback model-name-edited();
+    callback id-edited();
+    callback pick-cred(int);
+    callback env-edited();
+    // 金鑰輸入框有沒有內容(不傳內容)
+    callback key-edited(bool);
+    // 回傳 true 表示已送出,畫面隨即清空金鑰輸入框
+    callback apply(string) -> bool;
+    callback cancel();
+    callback dialog-confirm();
+    callback dialog-cancel();
+}

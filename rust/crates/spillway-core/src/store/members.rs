@@ -747,6 +747,11 @@ pub fn quota_rows(conn: &Connection, now: OffsetDateTime) -> rusqlite::Result<Ve
     Ok(out)
 }
 
+/// 同 [`quota_rows`],以目前時間計算(呼叫端不必相依 `time`)。
+pub fn quota_rows_now(conn: &Connection) -> rusqlite::Result<Vec<QuotaRow>> {
+    quota_rows(conn, OffsetDateTime::now_utc())
+}
+
 /// 各成員在期間內的 `cost_usd` 加總(不分 status,NULL 不計)。
 fn spend(conn: &Connection, range: Option<&(String, String)>) -> rusqlite::Result<BTreeMap<String, f64>> {
     let head = "SELECT deployment_id, TOTAL(cost_usd) FROM usage_ledger WHERE deployment_id IS NOT NULL";

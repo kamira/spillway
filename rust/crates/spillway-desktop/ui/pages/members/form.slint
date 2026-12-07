@@ -1,0 +1,543 @@
+// D-2 成員頁的編輯表單(CHG-20261207-01)。歸屬:D-2 成員的分頁 CHG。欄位依 CHG 的「畫面草稿」。
+import { Button, CheckBox, LineEdit, ScrollView, TextEdit } from "std-widgets.slint";
+import { Theme } from "../../theme.slint";
+import { Badge } from "../../widgets/badge.slint";
+import { Card } from "../../widgets/card.slint";
+import { FormRow } from "../../widgets/form_row.slint";
+import { MembersApi } from "api.slint";
+import { MembersKeyInput, MembersMenu, MembersRadio } from "parts.slint";
+
+component MembersSource inherits Card {
+    title: "來源(依序選取)";
+    FormRow {
+        label: "類型";
+        MembersMenu {
+            name: "類型";
+            options: [{ text: "cli" }, { text: "api" }, { text: "local" }];
+            index: MembersApi.form.kind;
+            enabled: MembersApi.editable;
+            picked(i) => {
+                MembersApi.pick-kind(i);
+            }
+        }
+    }
+
+    FormRow {
+        label: "供應商";
+        MembersMenu {
+            name: "供應商";
+            options: MembersApi.provider-options;
+            index: MembersApi.provider-index;
+            enabled: MembersApi.editable;
+            picked(i) => {
+                MembersApi.pick-provider(i);
+            }
+        }
+    }
+
+    if MembersApi.lite-visible: FormRow {
+        label: "LiteLLM provider";
+        LineEdit {
+            accessible-label: "LiteLLM provider";
+            placeholder-text: "例:deepseek、gemini、ollama、hosted_vllm";
+            enabled: MembersApi.editable;
+            text <=> MembersApi.form.lite-provider;
+        }
+    }
+
+    FormRow {
+        label: "模型";
+        MembersMenu {
+            name: "模型";
+            options: MembersApi.model-options;
+            index: MembersApi.model-index;
+            enabled: MembersApi.editable;
+            picked(i) => {
+                MembersApi.pick-model(i);
+            }
+        }
+    }
+
+    if MembersApi.form.model == "__other__": FormRow {
+        label: "模型 id";
+        LineEdit {
+            accessible-label: "模型 id";
+            placeholder-text: "手動輸入";
+            enabled: MembersApi.editable;
+            text <=> MembersApi.form.model-text;
+            edited => {
+                MembersApi.model-text-edited();
+            }
+        }
+    }
+
+    FormRow {
+        label: "名稱";
+        LineEdit {
+            accessible-label: "名稱";
+            placeholder-text: "建立後不可改";
+            enabled: MembersApi.is-new;
+            text <=> MembersApi.form.id;
+            edited => {
+                MembersApi.id-edited();
+            }
+        }
+    }
+
+    FormRow {
+        label: "對外模型名";
+        LineEdit {
+            accessible-label: "對外模型名";
+            placeholder-text: "呼叫端在 model 欄位使用的名稱";
+            enabled: MembersApi.editable;
+            text <=> MembersApi.form.model-name;
+            edited => {
+                MembersApi.model-name-edited();
+            }
+        }
+    }
+
+    if MembersApi.form.kind != 0: FormRow {
+        label: "上游網址";
+        LineEdit {
+            accessible-label: "上游網址";
+            placeholder-text: MembersApi.form.kind == 2 ? "必填,例:http://127.0.0.1:11434/v1" : "留空使用供應商預設端點";
+            enabled: MembersApi.editable;
+            text <=> MembersApi.form.upstream;
+        }
+    }
+}
+
+component MembersCapabilities inherits Card {
+    title: "能力(由模型帶入,可修改)";
+    FormRow {
+        label: "Context 長度";
+        LineEdit {
+            accessible-label: "Context 長度";
+            enabled: MembersApi.editable;
+            text <=> MembersApi.form.ctx;
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 16px;
+        alignment: start;
+        CheckBox {
+            text: "工具呼叫";
+            enabled: MembersApi.editable;
+            checked <=> MembersApi.form.tools;
+        }
+
+        CheckBox {
+            text: "影像輸入";
+            enabled: MembersApi.editable;
+            checked <=> MembersApi.form.vision;
+        }
+    }
+
+    Text {
+        text: "Effort 等級";
+        color: Theme.ink;
+    }
+
+    HorizontalLayout {
+        spacing: 12px;
+        alignment: start;
+        CheckBox {
+            text: "none";
+            enabled: MembersApi.editable;
+            checked <=> MembersApi.form.effort-none;
+        }
+
+        CheckBox {
+            text: "low";
+            enabled: MembersApi.editable;
+            checked <=> MembersApi.form.effort-low;
+        }
+
+        CheckBox {
+            text: "medium";
+            enabled: MembersApi.editable;
+            checked <=> MembersApi.form.effort-medium;
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 12px;
+        alignment: start;
+        CheckBox {
+            text: "high";
+            enabled: MembersApi.editable;
+            checked <=> MembersApi.form.effort-high;
+        }
+
+        CheckBox {
+            text: "max";
+            enabled: MembersApi.editable;
+            checked <=> MembersApi.form.effort-max;
+        }
+    }
+
+    Rectangle {
+        vertical-stretch: 1;
+    }
+}
+
+component MembersBudget inherits Card {
+    title: "額度";
+    FormRow {
+        label: "額度類型";
+        MembersMenu {
+            name: "額度類型";
+            options: [{ text: "不設額度" }, { text: "美元" }, { text: "點數池(美元)" }];
+            index: MembersApi.form.budget-type;
+            enabled: MembersApi.editable;
+            picked(i) => {
+                MembersApi.form.budget-type = i;
+            }
+        }
+    }
+
+    if MembersApi.form.budget-type != 0: FormRow {
+        label: "計算期間";
+        MembersMenu {
+            name: "計算期間";
+            options: [{ text: "每月" }, { text: "每週" }, { text: "每日" }, { text: "不重置" }];
+            index: MembersApi.form.window;
+            enabled: MembersApi.editable;
+            picked(i) => {
+                MembersApi.form.window = i;
+            }
+        }
+    }
+
+    if MembersApi.form.budget-type != 0: FormRow {
+        label: "上限(美元)";
+        LineEdit {
+            accessible-label: "上限(美元)";
+            placeholder-text: "空白表示無上限";
+            enabled: MembersApi.editable;
+            text <=> MembersApi.form.limit;
+        }
+    }
+
+    if MembersApi.form.budget-type != 0 && MembersApi.form.window == 0: FormRow {
+        label: "重置日";
+        LineEdit {
+            accessible-label: "重置日";
+            placeholder-text: "1–28,空白為 1";
+            enabled: MembersApi.editable;
+            text <=> MembersApi.form.anchor;
+        }
+    }
+
+    FormRow {
+        label: "Tag";
+        LineEdit {
+            accessible-label: "Tag";
+            placeholder-text: "以逗號分隔";
+            enabled: MembersApi.editable;
+            text <=> MembersApi.form.tags;
+        }
+    }
+
+    Rectangle {
+        vertical-stretch: 1;
+    }
+}
+
+component MembersCli inherits Card {
+    title: "CLI 參數";
+    FormRow {
+        label: "附加參數";
+        TextEdit {
+            accessible-label: "附加參數";
+            placeholder-text: "每行一個";
+            height: 72px;
+            wrap: no-wrap;
+            enabled: MembersApi.editable;
+            text <=> MembersApi.form.extra-args;
+        }
+    }
+
+    FormRow {
+        label: "Effort 參數";
+        TextEdit {
+            accessible-label: "Effort 參數";
+            placeholder-text: "每行一個;{effort} 代入等級";
+            height: 72px;
+            wrap: no-wrap;
+            enabled: MembersApi.editable;
+            text <=> MembersApi.form.effort-args;
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 16px;
+        FormRow {
+            label: "逾時(秒)";
+            LineEdit {
+                accessible-label: "逾時(秒)";
+                enabled: MembersApi.editable;
+                text <=> MembersApi.form.timeout;
+            }
+        }
+
+        FormRow {
+            label: "同時執行上限";
+            LineEdit {
+                accessible-label: "同時執行上限";
+                enabled: MembersApi.editable;
+                text <=> MembersApi.form.concurrency;
+            }
+        }
+    }
+}
+
+component MembersCredential inherits Card {
+    // 金鑰輸入框的內容只在表單元件與 apply() 的參數中;不進 MembersApi
+    in-out property <string> key-text;
+    callback submit;
+    title: "憑證(資料庫只存參照)";
+    Rectangle {
+        accessible-role: radio-group;
+        accessible-label: "憑證存放方式";
+        HorizontalLayout {
+            spacing: 16px;
+            alignment: start;
+            MembersRadio {
+                text: "Windows 認證管理員";
+                checked: MembersApi.form.cred-mode == 0;
+                enabled: MembersApi.editable;
+                picked => {
+                    MembersApi.pick-cred(0);
+                }
+            }
+
+            MembersRadio {
+                text: "環境變數";
+                checked: MembersApi.form.cred-mode == 1;
+                enabled: MembersApi.editable;
+                picked => {
+                    MembersApi.pick-cred(1);
+                }
+            }
+
+            MembersRadio {
+                text: "不使用";
+                checked: MembersApi.form.cred-mode == 2;
+                enabled: MembersApi.editable;
+                picked => {
+                    MembersApi.pick-cred(2);
+                }
+            }
+        }
+    }
+
+    if MembersApi.form.cred-mode == 0: FormRow {
+        label: "參照";
+        Text {
+            text: MembersApi.cred-ref;
+            color: Theme.muted;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+            accessible-role: text;
+            accessible-label: self.text;
+        }
+    }
+
+    if MembersApi.form.cred-mode == 1: FormRow {
+        label: "變數名稱";
+        LineEdit {
+            accessible-label: "變數名稱";
+            placeholder-text: "例:OPENAI_API_KEY(不要填金鑰本身)";
+            enabled: MembersApi.editable;
+            text <=> MembersApi.form.env-name;
+            edited => {
+                MembersApi.env-edited();
+            }
+        }
+    }
+
+    if MembersApi.form.cred-mode == 0 || MembersApi.form.cred-mode == 1: FormRow {
+        label: MembersApi.form.cred-mode == 0 ? "金鑰" : "狀態";
+        Text {
+            text: MembersApi.key-status;
+            color: Theme.ink;
+            vertical-alignment: center;
+            accessible-role: text;
+            accessible-label: self.text;
+        }
+
+        if MembersApi.form.cred-mode == 0 && MembersApi.key-open: MembersKeyInput {
+            name: "新金鑰";
+            placeholder: "貼上金鑰;按「套用」後儲存";
+            text <=> root.key-text;
+            edited => {
+                MembersApi.key-edited(root.key-text != "");
+            }
+            accepted => {
+                root.submit();
+            }
+        }
+
+        if MembersApi.form.cred-mode == 0 && !MembersApi.key-open: Button {
+            text: "更換…";
+            enabled: MembersApi.editable;
+            clicked => {
+                root.key-text = "";
+                MembersApi.key-edited(false);
+                MembersApi.key-open = true;
+            }
+        }
+
+        if !(MembersApi.form.cred-mode == 0 && MembersApi.key-open): Rectangle {
+            horizontal-stretch: 1;
+        }
+    }
+
+    if MembersApi.cred-note != "": Text {
+        text: MembersApi.cred-note;
+        font-size: 12px;
+        color: Theme.warning-ink;
+        wrap: word-wrap;
+        accessible-role: text;
+        accessible-label: self.text;
+    }
+}
+
+export component MembersEditor inherits Rectangle {
+    property <string> key-text;
+    property <bool> advanced-open;
+    // 表單元件在切換成員時不重建,輸入到一半的金鑰要主動清掉
+    property <int> key-round: MembersApi.key-round;
+    changed key-round => {
+        root.key-text = "";
+    }
+    function submit() {
+        if MembersApi.apply(root.key-text) {
+            root.key-text = "";
+        }
+    }
+    VerticalLayout {
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+                alignment: start;
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+                    Text {
+                        text: MembersApi.title;
+                        font-size: 18px;
+                        font-weight: 600;
+                        color: Theme.ink;
+                        max-width: 420px;
+                        overflow: elide;
+                        vertical-alignment: center;
+                        accessible-role: text;
+                        accessible-label: self.text;
+                    }
+
+                    if MembersApi.badge != "": Badge {
+                        text: MembersApi.badge;
+                        kind: MembersApi.badge-kind;
+                    }
+
+                    Text {
+                        text: MembersApi.detail;
+                        font-size: 12px;
+                        color: Theme.muted;
+                        vertical-alignment: center;
+                        accessible-role: text;
+                        accessible-label: self.text;
+                    }
+                }
+
+                MembersSource { }
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    MembersCapabilities {
+                        horizontal-stretch: 1;
+                        preferred-width: 0;
+                    }
+
+                    MembersBudget {
+                        horizontal-stretch: 1;
+                        preferred-width: 0;
+                    }
+                }
+
+                if MembersApi.form.kind == 0: MembersCli { }
+
+                MembersCredential {
+                    key-text <=> root.key-text;
+                    submit => {
+                        root.submit();
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: start;
+                    Button {
+                        text: root.advanced-open ? "▾ 進階 params(JSON)" : "▸ 進階 params(JSON)";
+                        clicked => {
+                            root.advanced-open = !root.advanced-open;
+                        }
+                    }
+                }
+
+                if root.advanced-open: TextEdit {
+                    accessible-label: "進階 params(JSON)";
+                    height: 160px;
+                    wrap: no-wrap;
+                    enabled: MembersApi.editable;
+                    text <=> MembersApi.form.advanced;
+                }
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: Theme.line;
+        }
+
+        HorizontalLayout {
+            padding: 10px;
+            padding-left: 16px;
+            padding-right: 16px;
+            spacing: 8px;
+            Text {
+                text: MembersApi.message;
+                color: MembersApi.message-error ? Theme.danger : Theme.success-ink;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                accessible-role: text;
+                accessible-label: self.text;
+            }
+
+            Button {
+                text: "取消";
+                enabled: !MembersApi.busy;
+                clicked => {
+                    root.key-text = "";
+                    MembersApi.cancel();
+                }
+            }
+
+            Button {
+                text: "套用";
+                primary: true;
+                enabled: !MembersApi.busy && MembersApi.editable;
+                clicked => {
+                    root.submit();
+                }
+            }
+        }
+    }
+}
