@@ -3,18 +3,23 @@
 //! 一條專用執行緒擁有一個 SQLite 連線(與閘道同一個 `spillway.db`,WAL);GUI 執行緒從不碰 SQLite。
 //! 分頁控制器以閉包送出查詢或寫入,結果經 [`Dispatch`](正式程式為 `slint::invoke_from_event_loop`)回到 GUI 執行緒。
 //!
-//! - 唯讀查詢用 [`DataService::query`]。
-//! - 寫入用 [`DataService::write`]:`BEGIN IMMEDIATE` 交易;成功提交後對所有訂閱者發 [`Domain`] 變更事件,失敗不發。
-//! - 外部寫入(閘道寫帳本、冷卻等)以每 [`POLL_INTERVAL`] 一次的 `PRAGMA data_version` 偵測,發 `Ledger` 與 `Members`。
-//! - 關閉用 [`DataService::shutdown`]:在正常關閉流程內結束執行緒;之後的呼叫立即以 [`DataError::Closed`] 回覆,不 panic。
+//! - 唯讀查詢用 [`DataService::query`];執行期間開 `PRAGMA query_only`,查詢閉包內的寫入會失敗。
+//! - 寫入用 [`DataService::write`]:`BEGIN IMMEDIATE` 交易;成功提交後對所有訂閱者發 [`Domain`] 變更事件(可一次多個領域),失敗不發。
+//! - 外部寫入(閘道寫帳本、冷卻等)以每 [`POLL_INTERVAL`] 一次的 `PRAGMA data_version` 偵測,發 `Ledger` 與 `Members`;
+//!   偵測依固定期限進行,不受查詢頻率影響。其他領域的外部寫入不發事件,分頁應在 `on_shown` 重新查詢。
+//! - 關閉用 [`DataService::shutdown`]:執行中的工作做完;排隊中的寫入照樣執行(使用者已按下儲存),排隊中的查詢回
+//!   [`DataError::Closed`];之後的呼叫立即回 `Closed`,不 panic。
+//! - 分頁閉包 panic 只影響該次呼叫(回 [`DataError::Panicked`];寫入交易回滾),資料執行緒繼續服務其他分頁。
 //!
 //! 錯誤訊息不含 SQL 參數值(只有 SQLite 的錯誤種類與訊息),秘密不會經由錯誤字串外流。
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use spillway_core::db;
 use spillway_core::rusqlite::{Connection, Transaction, TransactionBehavior};
@@ -33,6 +38,13 @@ pub enum Domain {
     Settings,
 }
 
+/// 讓 [`DataService::write`] 可直接收單一領域,也可收陣列(例如 YAML 匯入同時改成員與 route)。
+impl AsRef<[Domain]> for Domain {
+    fn as_ref(&self) -> &[Domain] {
+        std::slice::from_ref(self)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DataError {
     /// 資料服務已關閉(或啟動失敗)。
@@ -41,6 +53,8 @@ pub enum DataError {
     Sql(String),
     /// 分頁自己的驗證或邏輯錯誤(由分頁的閉包回傳)。
     Invalid(String),
+    /// 分頁的閉包 panic(程式錯誤);不帶 panic 訊息,避免把資料內容帶到畫面。
+    Panicked,
 }
 
 impl std::fmt::Display for DataError {
@@ -49,6 +63,7 @@ impl std::fmt::Display for DataError {
             DataError::Closed => f.write_str("資料服務已關閉"),
             DataError::Sql(m) => write!(f, "資料庫錯誤:{m}"),
             DataError::Invalid(m) => f.write_str(m),
+            DataError::Panicked => f.write_str("內部錯誤:資料處理中斷"),
         }
     }
 }
@@ -79,7 +94,8 @@ type Job = Box<dyn FnOnce(Option<&mut Connection>) + Send>;
 type Listener = Arc<dyn Fn(Domain) + Send + Sync>;
 
 enum Msg {
-    Job(Job),
+    /// `write`:關閉時仍要執行(排隊中的查詢則回 `Closed`)。
+    Job { write: bool, job: Job },
     Stop,
 }
 
@@ -90,10 +106,12 @@ pub struct DataService {
     listeners: Arc<Mutex<Vec<Listener>>>,
     dispatch: Dispatch,
     thread: Arc<Mutex<Option<JoinHandle<()>>>>,
+    closing: Arc<AtomicBool>,
 }
 
 impl DataService {
     /// 開啟 `db_path`(schema 由 `spillway_core::db::open` 檢查)並啟動執行緒。開啟失敗時回傳錯誤,不啟動。
+    /// 開啟在呼叫端執行緒進行(正式程式在事件迴圈開始之前呼叫),之後連線只在資料執行緒使用。
     pub fn start(db_path: &Path, dispatch: Dispatch) -> DataResult<DataService> {
         Self::start_with_interval(db_path, dispatch, POLL_INTERVAL)
     }
@@ -101,17 +119,21 @@ impl DataService {
     /// 同 [`start`](Self::start),可指定外部寫入的偵測間隔(測試用)。
     pub fn start_with_interval(db_path: &Path, dispatch: Dispatch, poll: Duration) -> DataResult<DataService> {
         let conn = db::open(db_path).map_err(|e| DataError::Sql(e.to_string()))?;
+        // 基準在回傳前取得:回傳後發生的外部寫入一定會被偵測到
+        let seen = data_version(&conn);
         let (tx, rx) = mpsc::channel();
+        let closing = Arc::new(AtomicBool::new(false));
         let listeners: Arc<Mutex<Vec<Listener>>> = Arc::default();
         let svc = DataService {
             tx: Arc::new(Mutex::new(Some(tx))),
             listeners: listeners.clone(),
             dispatch: dispatch.clone(),
             thread: Arc::default(),
+            closing: closing.clone(),
         };
         let handle = std::thread::Builder::new()
             .name("spillway-data".into())
-            .spawn(move || worker(conn, rx, poll, listeners, dispatch))
+            .spawn(move || worker(conn, seen, rx, poll, listeners, dispatch, closing))
             .map_err(|e| DataError::Sql(format!("無法建立資料執行緒:{e}")))?;
         *svc.thread.lock().unwrap() = Some(handle);
         Ok(svc)
@@ -122,51 +144,55 @@ impl DataService {
         self.listeners.lock().unwrap().push(Arc::new(f));
     }
 
-    /// 唯讀查詢。`done` 經 [`Dispatch`] 回到 GUI 執行緒。
+    /// 唯讀查詢(`PRAGMA query_only`)。`done` 經 [`Dispatch`] 回到 GUI 執行緒。
     pub fn query<T: Send + 'static>(
         &self,
         f: impl FnOnce(&Connection) -> DataResult<T> + Send + 'static,
         done: impl FnOnce(DataResult<T>) + Send + 'static,
     ) {
         let dispatch = self.dispatch.clone();
-        self.send(Box::new(move |conn: Option<&mut Connection>| {
+        self.send(false, Box::new(move |conn: Option<&mut Connection>| {
             let r = match conn {
-                Some(c) => f(c),
+                Some(c) => read_only(c, f),
                 None => Err(DataError::Closed),
             };
             dispatch(Box::new(move || done(r)));
         }));
     }
 
-    /// 寫入:`BEGIN IMMEDIATE` 交易內執行 `f`,`Ok` 才提交;提交成功後對訂閱者發 `domain`。
+    /// 寫入:`BEGIN IMMEDIATE` 交易內執行 `f`,`Ok` 才提交;提交成功後對訂閱者逐一發 `domains`
+    /// (單一 `Domain` 或陣列,例如 `[Domain::Members, Domain::Routes]`)。
     pub fn write<T: Send + 'static>(
         &self,
-        domain: Domain,
+        domains: impl AsRef<[Domain]> + Send + 'static,
         f: impl FnOnce(&Transaction) -> DataResult<T> + Send + 'static,
         done: impl FnOnce(DataResult<T>) + Send + 'static,
     ) {
         let dispatch = self.dispatch.clone();
         let listeners = self.listeners.clone();
-        self.send(Box::new(move |conn: Option<&mut Connection>| {
+        self.send(true, Box::new(move |conn: Option<&mut Connection>| {
             let r = match conn {
-                Some(c) => (|| {
+                // panic 時交易在展開途中 drop,自動回滾
+                Some(c) => guarded(|| {
                     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
                     let v = f(&tx)?;
                     tx.commit()?;
                     Ok(v)
-                })(),
+                }),
                 None => Err(DataError::Closed),
             };
             let ok = r.is_ok();
             dispatch(Box::new(move || done(r)));
             if ok {
-                notify(&listeners, &dispatch, &[domain]);
+                notify(&listeners, &dispatch, domains.as_ref());
             }
         }));
     }
 
-    /// 結束執行緒並等待(正常關閉流程內呼叫)。重複呼叫無害。
+    /// 結束執行緒並等待(正常關閉流程內呼叫,不在 GUI 執行緒)。重複呼叫無害。
+    /// 等待的是執行中的工作與排隊中的寫入;排隊中的查詢回 `Closed`。
     pub fn shutdown(&self) {
+        self.closing.store(true, Ordering::SeqCst);
         if let Some(tx) = self.tx.lock().unwrap().take() {
             let _ = tx.send(Msg::Stop);
         }
@@ -175,11 +201,11 @@ impl DataService {
         }
     }
 
-    fn send(&self, job: Job) {
+    fn send(&self, write: bool, job: Job) {
         let guard = self.tx.lock().unwrap();
         let rejected = match guard.as_ref() {
-            Some(tx) => tx.send(Msg::Job(job)).err().map(|e| match e.0 {
-                Msg::Job(j) => j,
+            Some(tx) => tx.send(Msg::Job { write, job }).err().map(|e| match e.0 {
+                Msg::Job { job, .. } => job,
                 Msg::Stop => unreachable!("send 只送 Job"),
             }),
             None => Some(job),
@@ -205,27 +231,45 @@ fn data_version(conn: &Connection) -> Option<i64> {
     conn.query_row("PRAGMA data_version", [], |r| r.get(0)).ok()
 }
 
-fn worker(mut conn: Connection, rx: Receiver<Msg>, poll: Duration, listeners: Arc<Mutex<Vec<Listener>>>, dispatch: Dispatch) {
-    let mut seen = data_version(&conn);
+/// 執行分頁的閉包,panic 轉成 [`DataError::Panicked`]。
+fn guarded<T>(f: impl FnOnce() -> DataResult<T>) -> DataResult<T> {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or(Err(DataError::Panicked))
+}
+
+fn read_only<T>(conn: &Connection, f: impl FnOnce(&Connection) -> DataResult<T>) -> DataResult<T> {
+    conn.pragma_update(None, "query_only", true)?;
+    let r = guarded(|| f(conn));
+    conn.pragma_update(None, "query_only", false)?;
+    r
+}
+
+fn worker(
+    mut conn: Connection,
+    mut seen: Option<i64>,
+    rx: Receiver<Msg>,
+    poll: Duration,
+    listeners: Arc<Mutex<Vec<Listener>>>,
+    dispatch: Dispatch,
+    closing: Arc<AtomicBool>,
+) {
+    let mut next_poll = Instant::now() + poll;
     loop {
-        match rx.recv_timeout(poll) {
-            Ok(Msg::Job(job)) => {
-                job(Some(&mut conn));
-                // 本連線自己的寫入不改變本連線看到的 data_version;仍更新基準,避免誤判
-                seen = data_version(&conn).or(seen);
+        // 固定期限:工作再密集也會輪到偵測。本連線自己的提交不改變本連線看到的 data_version,所以不會誤判
+        if Instant::now() >= next_poll {
+            let now = data_version(&conn);
+            if now.is_some() && now != seen {
+                seen = now;
+                notify(&listeners, &dispatch, &[Domain::Ledger, Domain::Members]);
+            }
+            next_poll = Instant::now() + poll;
+        }
+        match rx.recv_timeout(next_poll.saturating_duration_since(Instant::now())) {
+            Ok(Msg::Job { write, job }) => {
+                let run = write || !closing.load(Ordering::SeqCst);
+                job(run.then_some(&mut conn));
             }
             Ok(Msg::Stop) | Err(RecvTimeoutError::Disconnected) => break,
-            Err(RecvTimeoutError::Timeout) => {
-                let now = data_version(&conn);
-                if now.is_some() && now != seen {
-                    seen = now;
-                    notify(&listeners, &dispatch, &[Domain::Ledger, Domain::Members]);
-                }
-            }
+            Err(RecvTimeoutError::Timeout) => {}
         }
-    }
-    // 關閉時仍在佇列中的工作:回覆 Closed
-    while let Ok(Msg::Job(job)) = rx.try_recv() {
-        job(None);
     }
 }

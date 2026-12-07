@@ -43,12 +43,8 @@ fn every_nav_item_selects_its_page_and_persists() {
     for (i, title) in ["總覽", "成員", "Route 與群組", "MCP 設定", "帳本", "日誌", "設定"].iter().enumerate() {
         find(&ui, title).mock_single_click(PointerEventButton::Left);
         assert_eq!(ui.get_page(), i as i32, "{title}");
-        // 頁面標題(內容區的大標)與所選導覽項一致;佔位說明帶該頁的畫面代號
-        let entry = ui.get_pages().row_data(i).unwrap();
-        assert_eq!(entry.title.as_str(), *title);
-        assert!(entry.note.contains("GUI CHG"));
-        let titles = ElementHandle::find_by_accessible_label(&ui, title).count();
-        assert!(titles >= 2, "「{title}」應同時是導覽項與頁面標題(找到 {titles} 個)");
+        // 只驗外殼給的標題;頁面內容屬於各分頁 CHG,不在這裡驗(哪一頁被掛上見 pages_contract.rs)
+        assert_eq!(ui.get_pages().row_data(i).unwrap().title.as_str(), *title);
     }
     assert_eq!(prefs.borrow().values.last_page, "settings");
     let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(d.join("desktop.json")).unwrap()).unwrap();
