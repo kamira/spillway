@@ -272,3 +272,117 @@ fn aggregates_follow_the_python_rules() {
         "起含、訖不含"
     );
 }
+
+const CSV_HEADER: &str = "\u{feff}id,ts,route_name,deployment_id,effort,tokens_in,tokens_out,cost_usd,status,slot,fallback_depth,latency_ms,\
+                          est_tokens_in,est_tokens_out_p50,est_tokens_out_p90,est_cost_usd_p90,error\r\n";
+
+fn csv(c: &Connection, f: &LedgerFilter) -> (i64, String) {
+    let mut out = Vec::new();
+    let n = ledger::write_csv(c, f, &mut out).unwrap();
+    (n, String::from_utf8(out).unwrap())
+}
+
+#[test]
+fn csv_has_bom_header_and_blank_for_null() {
+    let d = fresh("csv-basic");
+    assert_eq!(csv(&d, &LedgerFilter::default()), (0, CSV_HEADER.to_owned()));
+    add(&d, 1, "2026-12-07T10:00:00Z", None, None, "ok", 0);
+    d.execute_batch(
+        "INSERT INTO usage_ledger VALUES (7, '2026-12-07T11:00:00Z', 'r', 'dep', 'high', 10, 20, 0.5, 'error', 2, 1, 1500, 11, 12, 13, 0.75, 'boom')",
+    )
+    .unwrap();
+    let want = format!(
+        "{CSV_HEADER}7,2026-12-07T11:00:00Z,r,dep,high,10,20,0.5,error,2,1,1500,11,12,13,0.75,boom\r\n1,2026-12-07T10:00:00Z,,,,,,,ok,,0,,,,,,\r\n"
+    );
+    assert_eq!(csv(&d, &LedgerFilter::default()), (2, want), "新到舊");
+    assert_eq!(csv(&d, &LedgerFilter { status: s("ok"), ..Default::default() }).0, 1, "套用篩選");
+}
+
+#[test]
+fn csv_quotes_and_guards_formulas() {
+    let d = fresh("csv-text");
+    for (text, cell) in [
+        ("a,b", "\"a,b\""),
+        ("say \"hi\"", "\"say \"\"hi\"\"\""),
+        ("two\nlines", "\"two\nlines\""),
+        ("cr\rhere", "\"cr\rhere\""),
+        (" space ", " space "),
+        ("", ""),
+        ("=1+1", "'=1+1"),
+        ("+1", "'+1"),
+        ("-1", "'-1"),
+        ("@x", "'@x"),
+        ("\ttab", "'\ttab"),
+        ("\rcr", "\"'\rcr\""),
+        ("=a,\"b\"", "\"'=a,\"\"b\"\"\""),
+        ("中文;分號", "中文;分號"),
+    ] {
+        d.execute("DELETE FROM usage_ledger", []).unwrap();
+        d.execute("INSERT INTO usage_ledger (id, ts, status, error) VALUES (1, '2026-12-07T10:00:00Z', 'ok', ?1)", [text]).unwrap();
+        assert_eq!(csv(&d, &LedgerFilter::default()).1, format!("{CSV_HEADER}1,2026-12-07T10:00:00Z,,,,,,,ok,,0,,,,,,{cell}\r\n"), "{text:?}");
+    }
+}
+
+#[test]
+fn csv_numbers_are_written_like_python_repr() {
+    let d = fresh("csv-float");
+    for (v, cell) in [
+        (0.0, "0.0"),
+        (1.0, "1.0"),
+        (0.1, "0.1"),
+        (0.0001, "0.0001"),
+        (0.00001, "1e-05"),
+        (0.0000123, "1.23e-05"),
+        (1e-100, "1e-100"),
+        (-0.5, "-0.5"),
+        (123456789.125, "123456789.125"),
+        (1e15, "1000000000000000.0"),
+        (1e16, "1e+16"),
+        (1.5e22, "1.5e+22"),
+        (0.1 + 0.2, "0.30000000000000004"),
+    ] {
+        d.execute("DELETE FROM usage_ledger", []).unwrap();
+        d.execute("INSERT INTO usage_ledger (id, ts, status, cost_usd) VALUES (1, '2026-12-07T10:00:00Z', 'ok', ?1)", [v]).unwrap();
+        assert_eq!(csv(&d, &LedgerFilter::default()).1, format!("{CSV_HEADER}1,2026-12-07T10:00:00Z,,,,,,{cell},ok,,0,,,,,,\r\n"));
+    }
+}
+
+#[test]
+fn csv_refuses_more_than_the_limit_without_writing() {
+    let d = fresh("csv-limit");
+    d.execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100001)
+         INSERT INTO usage_ledger (id, ts, status) SELECT i, '2026-12-07T10:00:00Z', iif(i = 1, 'error', 'ok') FROM n",
+    )
+    .unwrap();
+    let mut out = Vec::new();
+    assert!(matches!(ledger::write_csv(&d, &LedgerFilter::default(), &mut out), Err(ledger::CsvError::TooMany(100_001))));
+    assert!(out.is_empty());
+    let ok = LedgerFilter { status: s("ok"), ..Default::default() };
+    let t = std::time::Instant::now();
+    assert_eq!(ledger::write_csv(&d, &ok, &mut out).unwrap(), 100_000);
+    println!("匯出 100,000 列:{:?}", t.elapsed());
+    assert_eq!(out.iter().filter(|b| **b == b'\n').count(), 100_001);
+    assert!(d.is_autocommit(), "讀交易必須結束");
+}
+
+#[test]
+fn csv_write_failure_is_reported_and_releases_the_transaction() {
+    struct Full;
+    impl std::io::Write for Full {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("disk full"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let d = sample("csv-io");
+    assert!(matches!(ledger::write_csv(&d, &LedgerFilter::default(), &mut Full), Err(ledger::CsvError::Io(_))));
+    assert!(d.is_autocommit());
+}
+
+#[test]
+fn csv_filename_carries_the_utc_time() {
+    assert_eq!(ledger::csv_filename(NOW), "spillway-ledger-20261207T120000Z.csv");
+}

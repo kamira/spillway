@@ -7,6 +7,7 @@
 //! 本機時間由 SQLite 的 `'localtime'` 換算(不需要時區 crate)。
 
 use std::collections::BTreeMap;
+use std::io::{self, BufWriter, Write};
 
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, params_from_iter};
@@ -332,4 +333,119 @@ pub fn recent_activity(conn: &Connection, since_24h: &str, since_7d: &str) -> ru
          COALESCE(SUM(cost_usd), 0.0) FROM usage_ledger WHERE ts >= ?2 GROUP BY deployment_id",
     )?;
     st.query_map([since_24h, since_7d], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?.collect()
+}
+
+/// 匯出的列數上限(spec 9.2.6)。
+pub const CSV_MAX_ROWS: i64 = 100_000;
+
+#[derive(Debug)]
+pub enum CsvError {
+    /// 符合的列數超過 [`CSV_MAX_ROWS`];什麼都沒寫。
+    TooMany(i64),
+    Sql(rusqlite::Error),
+    Io(io::Error),
+}
+
+impl std::fmt::Display for CsvError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CsvError::TooMany(n) => write!(f, "符合條件的帳本列有 {n} 列,超過上限 {CSV_MAX_ROWS} 列,請縮小範圍"),
+            CsvError::Sql(e) => write!(f, "資料庫錯誤:{e}"),
+            CsvError::Io(e) => write!(f, "無法寫入檔案:{e}"),
+        }
+    }
+}
+
+impl std::error::Error for CsvError {}
+
+impl From<rusqlite::Error> for CsvError {
+    fn from(e: rusqlite::Error) -> Self {
+        CsvError::Sql(e)
+    }
+}
+
+impl From<io::Error> for CsvError {
+    fn from(e: io::Error) -> Self {
+        CsvError::Io(e)
+    }
+}
+
+/// 匯出的預設檔名 `spillway-ledger-<UTC yyyymmddThhmmssZ>.csv`(同 Python 版)。
+pub fn csv_filename(now: i64) -> String {
+    format!("spillway-ledger-{}.csv", utc(now).replace(['-', ':'], ""))
+}
+
+const CSV_HEADER: &str = "\u{feff}id,ts,route_name,deployment_id,effort,tokens_in,tokens_out,cost_usd,status,slot,fallback_depth,latency_ms,\
+                          est_tokens_in,est_tokens_out_p50,est_tokens_out_p90,est_cost_usd_p90,error\r\n";
+
+/// 把符合條件的列寫成 CSV,新到舊,回傳列數。內容與 Python 版 `GET /api/ledger/export.csv` 逐位元組相同(spec 9.2.6)。
+/// 計數與讀取在同一個讀交易內;超過上限時不寫任何內容。
+pub fn write_csv(conn: &Connection, filter: &LedgerFilter, out: &mut impl Write) -> Result<i64, CsvError> {
+    let tx = conn.unchecked_transaction()?; // 只讀;離開時回滾
+    let total = count(&tx, filter)?;
+    if total > CSV_MAX_ROWS {
+        return Err(CsvError::TooMany(total));
+    }
+    let mut out = BufWriter::new(out);
+    out.write_all(CSV_HEADER.as_bytes())?;
+    let (cond, args) = filter.clause();
+    let mut st = tx.prepare(&format!("SELECT {COLUMNS} FROM usage_ledger WHERE {cond} ORDER BY {}", LedgerOrder::NewestFirst.by()))?;
+    let mut line = String::new();
+    for r in st.query_map(params_from_iter(args), row)? {
+        line.clear();
+        csv_line(&r?, &mut line);
+        out.write_all(line.as_bytes())?;
+    }
+    out.flush()?;
+    Ok(total)
+}
+
+fn csv_line(r: &LedgerRow, out: &mut String) {
+    let int = |v: Option<i64>| v.map_or(String::new(), |v| v.to_string());
+    let float = |v: Option<f64>| v.map_or(String::new(), python_repr);
+    let text = |v: &Option<String>| v.as_deref().map_or(String::new(), csv_text);
+    let cells = [
+        r.id.to_string(),
+        csv_text(&r.ts),
+        text(&r.route_name),
+        text(&r.deployment_id),
+        text(&r.effort),
+        int(r.tokens_in),
+        int(r.tokens_out),
+        float(r.cost_usd),
+        csv_text(&r.status),
+        int(r.slot),
+        r.fallback_depth.to_string(),
+        int(r.latency_ms),
+        int(r.est_tokens_in),
+        int(r.est_tokens_out_p50),
+        int(r.est_tokens_out_p90),
+        float(r.est_cost_usd_p90),
+        text(&r.error),
+    ];
+    out.push_str(&cells.join(","));
+    out.push_str("\r\n");
+}
+
+/// 公式開頭前置 `'`(試算表公式注入),再依 Python `csv.writer` 的 QUOTE_MINIMAL 加引號。
+fn csv_text(s: &str) -> String {
+    let guard = if s.starts_with(['=', '+', '-', '@', '\t', '\r']) { "'" } else { "" };
+    if s.contains([',', '"', '\r', '\n']) {
+        format!("\"{guard}{}\"", s.replace('"', "\"\""))
+    } else {
+        format!("{guard}{s}")
+    }
+}
+
+/// Python `repr(float)`:十進位指數小於 -4 或大於等於 16 時用科學記號(指數至少兩位),否則一定帶小數點。
+fn python_repr(v: f64) -> String {
+    let sci = format!("{v:e}");
+    let Some((digits, exp)) = sci.split_once('e') else { return sci }; // inf、nan
+    let exp: i32 = exp.parse().unwrap_or(0);
+    if v != 0.0 && !(-4..16).contains(&exp) {
+        let sign = if exp < 0 { '-' } else { '+' };
+        return format!("{digits}e{sign}{:02}", exp.abs());
+    }
+    let plain = v.to_string();
+    if plain.contains('.') { plain } else { plain + ".0" }
 }
