@@ -57,6 +57,8 @@ export global LedgerApi {
     in property <bool> truncated;
     in-out property <string> request;
     in-out property <string> response;
+    in property <bool> can-export;
+    callback export-csv();
     callback open-window();
     callback related-logs();
 }
@@ -115,6 +117,15 @@ export component LedgerPage inherits Rectangle {
                 }
 
                 ToolbarSeparator { }
+
+                ToolbarButton {
+                    glyph: "\u{E896}";
+                    text: "匯出 CSV";
+                    enabled: LedgerApi.can-export;
+                    clicked => {
+                        LedgerApi.export-csv();
+                    }
+                }
 
                 ToolbarButton {
                     glyph: "\u{E8A7}";

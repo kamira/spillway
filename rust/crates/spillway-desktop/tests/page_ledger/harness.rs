@@ -14,7 +14,7 @@ use spillway_core::db;
 use spillway_core::rusqlite::Connection;
 use spillway_desktop::data::DataService;
 use spillway_desktop::pages::context_window::ContextWindowController;
-use spillway_desktop::pages::ledger::LedgerController;
+use spillway_desktop::pages::ledger::{LedgerController, SaveDialog};
 use spillway_desktop::pages::{PageContext, PageController, PageId};
 use spillway_desktop::settings::SettingsFile;
 use spillway_desktop::{LedgerApi, MainWindow, wire_full};
@@ -72,6 +72,10 @@ impl Drop for App {
 impl App {
     /// `seed` 在畫面啟動前寫入資料;啟動後切到帳本頁並等第一次載入。
     pub fn start(tag: &str, seed: impl FnOnce(&Connection)) -> App {
+        Self::start_with(tag, Rc::new(|_, _| panic!("本測試不開存檔對話框")), seed)
+    }
+
+    pub fn start_with(tag: &str, save: SaveDialog, seed: impl FnOnce(&Connection)) -> App {
         i_slint_backend_testing::init_no_event_loop();
         let dir = std::env::temp_dir().join(format!("spillway-page-ledger-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -92,7 +96,7 @@ impl App {
             &ui,
             ctx,
             vec![
-                Rc::new(LedgerController::with_clock(|| NOW)),
+                Rc::new(LedgerController::with(|| NOW, save)),
                 Rc::new(ContextWindowController::default()),
                 Rc::new(LogsRecorder(logs.clone())),
             ],
