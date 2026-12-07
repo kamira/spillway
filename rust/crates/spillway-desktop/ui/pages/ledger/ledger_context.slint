@@ -1,0 +1,134 @@
+// D-5 的 Context 窗格與共用的文字框(CHG-20261207-04 決策 11–13;D-9 也使用 LedgerText、LedgerTexts)。
+// 請求與回應一律是純文字(spec 10.6.2):唯讀 TextEdit 不解讀標記。
+import { Button, TextEdit } from "std-widgets.slint";
+import { Theme } from "../../theme.slint";
+import { Badge, BadgeKind } from "../../widgets/badge.slint";
+import { Card } from "../../widgets/card.slint";
+
+export component LedgerText inherits VerticalLayout {
+    in property <string> title;
+    in property <bool> wrapped: true;
+    in-out property <string> text <=> edit.text;
+    spacing: 6px;
+    // 左右兩欄等寬,不隨內容改變
+    preferred-width: 0px;
+    horizontal-stretch: 1;
+    HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: root.title;
+            font-weight: 600;
+            color: Theme.ink;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+
+        Button {
+            text: "複製";
+            accessible-label: "複製" + root.title;
+            enabled: root.text != "";
+            clicked => {
+                edit.select-all();
+                edit.copy();
+                edit.clear-selection();
+            }
+        }
+    }
+
+    edit := TextEdit {
+        accessible-label: root.title;
+        read-only: true;
+        wrap: root.wrapped ? TextWrap.word-wrap : TextWrap.no-wrap;
+        font-family: "Consolas";
+        font-size: 12px;
+        min-height: 60px;
+        vertical-stretch: 1;
+    }
+}
+
+// 請求與回應並列;換筆時捲回開頭由 TextEdit 自行處理。
+export component LedgerTexts inherits HorizontalLayout {
+    in-out property <string> request <=> req.text;
+    in-out property <string> response <=> resp.text;
+    in property <bool> wrapped: true;
+    spacing: 12px;
+    req := LedgerText {
+        title: "請求";
+        wrapped: root.wrapped;
+    }
+
+    resp := LedgerText {
+        title: "回應";
+        wrapped: root.wrapped;
+    }
+}
+
+// 細節一行、錯誤一行(有才顯示)。待決 B1。
+export component LedgerDetails inherits VerticalLayout {
+    in property <string> details;
+    in property <string> error;
+    in property <bool> redacted;
+    in property <bool> truncated;
+    spacing: 4px;
+    HorizontalLayout {
+        spacing: 8px;
+        min-height: 22px;
+        Text {
+            text: root.details;
+            color: Theme.muted;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+
+        if root.redacted: Badge {
+            text: "已遮罩";
+            kind: BadgeKind.info;
+        }
+        if root.truncated: Badge {
+            text: "已截斷";
+            kind: BadgeKind.warning;
+        }
+    }
+
+    if root.error != "": Text {
+        text: "錯誤:" + root.error;
+        color: Theme.danger;
+        wrap: word-wrap;
+        max-height: 54px;
+        overflow: elide;
+    }
+}
+
+export component LedgerContext inherits Card {
+    in property <bool> has-row;
+    in property <bool> has-content;
+    in property <string> message;
+    in property <string> details;
+    in property <string> error;
+    in property <bool> redacted;
+    in property <bool> truncated;
+    in-out property <string> request;
+    in-out property <string> response;
+    if root.has-row: LedgerDetails {
+        vertical-stretch: 0;
+        details: root.details;
+        error: root.error;
+        redacted: root.redacted;
+        truncated: root.truncated;
+    }
+    if root.has-content: LedgerTexts {
+        vertical-stretch: 1;
+        request <=> root.request;
+        response <=> root.response;
+    }
+    if !root.has-content: Text {
+        vertical-stretch: 1;
+        min-height: 60px;
+        text: root.message;
+        color: Theme.muted;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        wrap: word-wrap;
+    }
+}

@@ -1,16 +1,297 @@
-// D-5 帳本(CHG-20261204-01 T1 建立的佔位)。歸屬:D-5 帳本 + D-9 Context 視窗 的分頁 CHG——只有該 CHG 修改本檔與 ui/pages/ledger/**。
-// 契約(design D48):本檔匯出 `LedgerPage`(由外殼掛載,外殼只傳 title、note)與 `LedgerApi`(本頁的狀態與 callback,
-// Rust 控制器以 `ui.global::<LedgerApi>()` 存取)。外殼與 widgets 凍結;需要改共用檔時停下交協調 session。
-import { PagePlaceholder } from "../widgets/placeholder.slint";
+// D-5 帳本(CHG-20261207-04)。歸屬:D-5 帳本 + D-9 Context 視窗 的分頁 CHG——只有該 CHG 修改本檔與 ui/pages/ledger/**。
+// 契約(design D48):本檔匯出 `LedgerPage`(由外殼掛載)與 `LedgerApi`(狀態與 callback;控制器 src/pages/ledger.rs)。
+// mockup:docs/ui/desktop/Ledger.dc.html。
+import { Button, CheckBox, ComboBox } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { EmptyState, ViewState } from "../widgets/empty_state.slint";
+import { Toolbar, ToolbarButton, ToolbarSeparator } from "../widgets/toolbar.slint";
+import { LedgerTable, LedgerRowView } from "ledger/ledger_table.slint";
+import { LedgerContext } from "ledger/ledger_context.slint";
 
 export global LedgerApi {
+    // 篩選列:各選單的項目與目前項目
+    in property <[string]> members: ["全部"];
+    in property <[string]> routes: ["全部"];
+    in property <[string]> statuses: ["全部"];
+    in property <[string]> periods: ["近 24 小時"];
+    in-out property <int> member;
+    in-out property <int> route;
+    in-out property <int> status;
+    in-out property <int> period;
+    in-out property <bool> fallback-only;
+    callback member-picked(int);
+    callback route-picked(int);
+    callback status-picked(int);
+    callback period-picked(int);
+    callback fallback-toggled(bool);
+
+    // 清單
+    in property <[LedgerRowView]> rows;
+    in property <int> selected: -1;
+    in property <bool> oldest-first;
+    in property <int> reveal-row;
+    in property <int> reveal-seq;
+    in property <ViewState> list-state: ViewState.loading;
+    in property <string> list-message;
+    in property <string> range-text;
+    in property <bool> has-prev;
+    in property <bool> has-next;
+    callback row-clicked(int);
+    callback sort-clicked();
+    callback page-step(int);
+    callback refresh();
+
+    // 訊息(套用篩選失敗、匯出結果等)
+    in property <string> notice;
+    in property <bool> notice-error;
+
+    // Context 窗格
+    in property <string> context-title: "Context";
+    in property <string> retention-text;
+    in property <bool> has-row;
+    in property <bool> has-content;
+    in property <string> context-message;
+    in property <string> details;
+    in property <string> error;
+    in property <bool> redacted;
+    in property <bool> truncated;
+    in-out property <string> request;
+    in-out property <string> response;
+    callback related-logs();
+}
+
+component LedgerFilter inherits HorizontalLayout {
+    in property <string> label;
+    in property <[string]> options;
+    in-out property <int> index;
+    callback picked(int);
+    spacing: 8px;
+    horizontal-stretch: 1;
+    Text {
+        text: root.label;
+        color: Theme.ink;
+        vertical-alignment: center;
+    }
+
+    box := ComboBox {
+        accessible-label: root.label;
+        min-width: 90px;
+        model: root.options;
+        current-index <=> root.index;
+        selected => {
+            root.picked(self.current-index);
+        }
+    }
 }
 
 export component LedgerPage inherits Rectangle {
     in property <string> title;
     in property <string> note;
-    PagePlaceholder {
-        title: root.title;
-        note: root.note;
+    background: Theme.surface;
+
+    keys := FocusScope {
+        init => {
+            self.focus();
+        }
+        key-pressed(e) => {
+            if e.text == Key.F5 {
+                LedgerApi.refresh();
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            Toolbar {
+                z: 1;
+                name: "帳本工具列";
+                ToolbarButton {
+                    glyph: "\u{E72C}";
+                    name: "重新整理";
+                    tip: "重新整理(F5)";
+                    clicked => {
+                        LedgerApi.refresh();
+                    }
+                }
+
+                ToolbarSeparator { }
+
+                ToolbarButton {
+                    glyph: "\u{E9D9}";
+                    text: "相關日誌";
+                    enabled: LedgerApi.has-row;
+                    clicked => {
+                        LedgerApi.related-logs();
+                    }
+                }
+            }
+
+            VerticalLayout {
+                padding: 16px;
+                padding-left: 20px;
+                padding-right: 20px;
+                spacing: 10px;
+                HorizontalLayout {
+                    spacing: 16px;
+                    Text {
+                        text: root.title;
+                        font-size: 20px;
+                        font-weight: 600;
+                        color: Theme.ink;
+                    }
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: LedgerApi.notice;
+                        color: LedgerApi.notice-error ? Theme.danger : Theme.success-ink;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    LedgerFilter {
+                        label: "成員";
+                        options: LedgerApi.members;
+                        index <=> LedgerApi.member;
+                        picked(i) => {
+                            LedgerApi.member-picked(i);
+                        }
+                    }
+
+                    LedgerFilter {
+                        label: "Route";
+                        options: LedgerApi.routes;
+                        index <=> LedgerApi.route;
+                        picked(i) => {
+                            LedgerApi.route-picked(i);
+                        }
+                    }
+
+                    LedgerFilter {
+                        label: "結果";
+                        options: LedgerApi.statuses;
+                        index <=> LedgerApi.status;
+                        picked(i) => {
+                            LedgerApi.status-picked(i);
+                        }
+                    }
+
+                    LedgerFilter {
+                        label: "期間";
+                        options: LedgerApi.periods;
+                        index <=> LedgerApi.period;
+                        picked(i) => {
+                            LedgerApi.period-picked(i);
+                        }
+                    }
+
+                    CheckBox {
+                        horizontal-stretch: 0;
+                        text: "只看 fallback";
+                        checked <=> LedgerApi.fallback-only;
+                        toggled => {
+                            LedgerApi.fallback-toggled(self.checked);
+                        }
+                    }
+                }
+
+                Rectangle {
+                    vertical-stretch: 3;
+                    min-height: 120px;
+                    preferred-height: 240px;
+                    LedgerTable {
+                        width: 100%;
+                        height: 100%;
+                        rows: LedgerApi.rows;
+                        selected: LedgerApi.selected;
+                        oldest-first: LedgerApi.oldest-first;
+                        reveal-row: LedgerApi.reveal-row;
+                        reveal-seq: LedgerApi.reveal-seq;
+                        row-clicked(i) => {
+                            LedgerApi.row-clicked(i);
+                        }
+                        sort-clicked => {
+                            LedgerApi.sort-clicked();
+                        }
+                    }
+
+                    if LedgerApi.list-state != ViewState.ready: EmptyState {
+                        y: 33px;
+                        width: 100%;
+                        height: parent.height - 33px;
+                        state: LedgerApi.list-state;
+                        message: LedgerApi.list-message;
+                        retry => {
+                            LedgerApi.refresh();
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    vertical-stretch: 0;
+                    spacing: 8px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: LedgerApi.range-text;
+                        color: Theme.muted;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+
+                    Button {
+                        text: "上一頁";
+                        enabled: LedgerApi.has-prev;
+                        clicked => {
+                            LedgerApi.page-step(-1);
+                        }
+                    }
+
+                    Button {
+                        text: "下一頁";
+                        enabled: LedgerApi.has-next;
+                        clicked => {
+                            LedgerApi.page-step(1);
+                        }
+                    }
+                }
+
+                Rectangle {
+                    vertical-stretch: 2;
+                    min-height: 130px;
+                    preferred-height: 180px;
+                    LedgerContext {
+                        width: 100%;
+                        height: 100%;
+                        title: LedgerApi.context-title;
+                        has-row: LedgerApi.has-row;
+                        has-content: LedgerApi.has-content;
+                        message: LedgerApi.context-message;
+                        details: LedgerApi.details;
+                        error: LedgerApi.error;
+                        redacted: LedgerApi.redacted;
+                        truncated: LedgerApi.truncated;
+                        request <=> LedgerApi.request;
+                        response <=> LedgerApi.response;
+                    }
+
+                    // 待決 C1:保存天數放在窗格右上,壓在框線上(與左側標題同高)
+                    if LedgerApi.retention-text != "": Rectangle {
+                        x: parent.width - self.width - 10px;
+                        y: 0;
+                        width: keep.preferred-width + 12px;
+                        height: 18px;
+                        background: Theme.surface;
+                        keep := Text {
+                            text: LedgerApi.retention-text;
+                            font-size: 12px;
+                            color: Theme.muted;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
     }
 }
