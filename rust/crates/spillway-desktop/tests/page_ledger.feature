@@ -39,7 +39,7 @@ Feature: 桌面程式的帳本分頁與 Context 視窗
 
   Scenario: 其他頁帶帳本列 id 切到帳本
     Given 該列不在第一頁
-    When 其他頁以 {"id":7} 切到帳本
+    When 其他頁以 {"ledger_id":7} 切到帳本
     Then 篩選清為全部,顯示該列所在的那一頁並選取該列
 
   Scenario: 不合格的篩選條件不改變畫面
