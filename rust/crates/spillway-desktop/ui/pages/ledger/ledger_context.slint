@@ -35,6 +35,12 @@ export component LedgerText inherits VerticalLayout {
         }
     }
 
+    // 換一筆時回到開頭(TextEdit 會停在上一筆的捲動位置)
+    changed text => {
+        edit.content-x = 0;
+        edit.content-y = 0;
+    }
+
     edit := TextEdit {
         accessible-label: root.title;
         read-only: true;
@@ -46,7 +52,7 @@ export component LedgerText inherits VerticalLayout {
     }
 }
 
-// 請求與回應並列;換筆時捲回開頭由 TextEdit 自行處理。
+// 請求與回應並列。
 export component LedgerTexts inherits HorizontalLayout {
     in-out property <string> request <=> req.text;
     in-out property <string> response <=> resp.text;

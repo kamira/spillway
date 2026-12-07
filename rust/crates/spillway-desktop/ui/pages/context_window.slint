@@ -1,16 +1,267 @@
-// D-9 Context 視窗(CHG-20261204-01 T1 建立的佔位;本筆不開啟)。歸屬:D-5 帳本 + D-9 Context 視窗 的分頁 CHG。
-// 契約(design D48):本檔匯出 `ContextWindow`(獨立視窗,由該分頁的控制器建立與顯示)與 `ContextWindowApi`。
-import { PagePlaceholder } from "../widgets/placeholder.slint";
+// D-9 Context 視窗(CHG-20261207-04)。歸屬:D-5 帳本 + D-9 Context 視窗 的分頁 CHG。
+// 契約(design D48):本檔匯出 `ContextWindow`(獨立視窗,可同時開多個)與 `ContextWindowApi`(每個視窗各一份)。
+// mockup:docs/ui/desktop/Context.dc.html。控制器:src/pages/context_window.rs。
+import { Theme } from "../theme.slint";
+import { Card } from "../widgets/card.slint";
+import { Toolbar, ToolbarButton, ToolbarSeparator } from "../widgets/toolbar.slint";
+import { LedgerDetails, LedgerTexts } from "ledger/ledger_context.slint";
 
 export global ContextWindowApi {
+    in property <string> window-title: "Context — Spillway";
+    in property <string> position-text;
+    in property <bool> has-prev;
+    in property <bool> has-next;
+    in property <bool> has-row;
+    in property <string> route;
+    in property <string> member;
+    in property <string> status;
+    // 同 LedgerRowView.kind
+    in property <int> kind;
+    in property <string> tokens;
+    in property <string> cost;
+    in property <string> latency;
+    in property <string> details;
+    in property <string> error;
+    in property <bool> truncated;
+    in property <bool> has-content;
+    in property <string> message: "載入中…";
+    in-out property <string> request;
+    in-out property <string> response;
+    in property <string> time-text;
+    in property <string> redaction-text;
+    // -1 上一筆、1 下一筆
+    callback step(int);
+    callback related-logs();
+}
+
+component ContextWindowField inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <color> ink: Theme.ink;
+    spacing: 6px;
+    horizontal-stretch: 1;
+    preferred-width: 0px;
+    Text {
+        text: root.label;
+        color: Theme.muted;
+    }
+
+    Text {
+        text: root.value;
+        color: root.ink;
+        overflow: elide;
+        horizontal-stretch: 1;
+    }
 }
 
 export component ContextWindow inherits Window {
-    title: "Context — Spillway";
-    preferred-width: 720px;
-    preferred-height: 520px;
-    PagePlaceholder {
-        title: "Context";
-        note: "此畫面將於 GUI CHG 實作(D-9)。設計稿:docs/ui/desktop/";
+    title: ContextWindowApi.window-title;
+    preferred-width: 900px;
+    preferred-height: 640px;
+    min-width: 560px;
+    min-height: 400px;
+    background: Theme.surface;
+    default-font-family: "Microsoft JhengHei UI";
+    property <bool> wrapped: true;
+
+    forward-focus: keys;
+    keys := FocusScope {
+        // 先於文字框處理,否則 Alt+方向鍵會被文字框拿去移動游標
+        capture-key-pressed(e) => {
+            if e.modifiers.alt && e.text == Key.LeftArrow {
+                ContextWindowApi.step(-1);
+                return accept;
+            }
+            if e.modifiers.alt && e.text == Key.RightArrow {
+                ContextWindowApi.step(1);
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            Toolbar {
+                z: 1;
+                name: "Context 工具列";
+                ToolbarButton {
+                    glyph: "\u{E76B}";
+                    name: "上一筆";
+                    tip: "上一筆(Alt+←)";
+                    enabled: ContextWindowApi.has-prev;
+                    clicked => {
+                        ContextWindowApi.step(-1);
+                    }
+                }
+
+                ToolbarButton {
+                    glyph: "\u{E76C}";
+                    name: "下一筆";
+                    tip: "下一筆(Alt+→)";
+                    enabled: ContextWindowApi.has-next;
+                    clicked => {
+                        ContextWindowApi.step(1);
+                    }
+                }
+
+                ToolbarSeparator { }
+
+                // 切換鈕:共用的 ToolbarButton 沒有按下狀態,底色畫在外框
+                Rectangle {
+                    border-radius: 4px;
+                    background: root.wrapped ? Theme.selected : transparent;
+                    accessible-role: checkbox;
+                    accessible-label: "自動換行";
+                    accessible-checkable: true;
+                    accessible-checked: root.wrapped;
+                    accessible-action-default => {
+                        root.wrapped = !root.wrapped;
+                    }
+                    HorizontalLayout {
+                        ToolbarButton {
+                            glyph: "\u{E751}";
+                            text: "自動換行";
+                            accessible-role: none;
+                            clicked => {
+                                root.wrapped = !root.wrapped;
+                            }
+                        }
+                    }
+                }
+            }
+
+            VerticalLayout {
+                padding: 14px;
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 12px;
+                if ContextWindowApi.has-row: Card {
+                    vertical-stretch: 0;
+                    title: "摘要";
+                    HorizontalLayout {
+                        spacing: 16px;
+                        ContextWindowField {
+                            label: "Route";
+                            value: ContextWindowApi.route;
+                        }
+
+                        ContextWindowField {
+                            label: "成員";
+                            value: ContextWindowApi.member;
+                        }
+
+                        ContextWindowField {
+                            label: "結果";
+                            value: ContextWindowApi.status;
+                            ink: ContextWindowApi.kind == 0 ? Theme.success : ContextWindowApi.kind == 1 ? Theme.muted : Theme.danger;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 16px;
+                        ContextWindowField {
+                            label: "token";
+                            value: ContextWindowApi.tokens;
+                        }
+
+                        ContextWindowField {
+                            label: "花費";
+                            value: ContextWindowApi.cost;
+                        }
+
+                        ContextWindowField {
+                            label: "耗時";
+                            value: ContextWindowApi.latency;
+                        }
+                    }
+
+                    LedgerDetails {
+                        details: ContextWindowApi.details;
+                        error: ContextWindowApi.error;
+                        truncated: ContextWindowApi.truncated;
+                    }
+                }
+                if ContextWindowApi.has-content: LedgerTexts {
+                    vertical-stretch: 1;
+                    wrapped: root.wrapped;
+                    request <=> ContextWindowApi.request;
+                    response <=> ContextWindowApi.response;
+                }
+                if !ContextWindowApi.has-content: Text {
+                    vertical-stretch: 1;
+                    text: ContextWindowApi.message;
+                    color: Theme.muted;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+
+            Rectangle {
+                height: 26px;
+                background: Theme.chrome;
+                Rectangle {
+                    y: 0;
+                    height: 1px;
+                    background: Theme.line;
+                }
+
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    spacing: 10px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: ContextWindowApi.time-text;
+                        color: Theme.neutral-ink;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+
+                    Rectangle {
+                        width: 1px;
+                        background: Theme.control-line;
+                    }
+
+                    link := Text {
+                        text: "相關日誌";
+                        color: !ContextWindowApi.has-row ? Theme.muted : lta.has-hover ? Theme.accent-dark : Theme.accent;
+                        vertical-alignment: center;
+                        accessible-role: button;
+                        accessible-label: self.text;
+                        accessible-enabled: ContextWindowApi.has-row;
+                        accessible-action-default => {
+                            ContextWindowApi.related-logs();
+                        }
+                        lta := TouchArea {
+                            enabled: ContextWindowApi.has-row;
+                            mouse-cursor: pointer;
+                            clicked => {
+                                ContextWindowApi.related-logs();
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        width: 1px;
+                        background: Theme.control-line;
+                    }
+
+                    Text {
+                        text: ContextWindowApi.redaction-text;
+                        color: Theme.neutral-ink;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+
+    // 位置文字靠右;共用的 Toolbar 只能靠左排
+    Text {
+        x: parent.width - self.width - 14px;
+        y: 0;
+        height: 44px;
+        text: ContextWindowApi.position-text;
+        color: Theme.muted;
+        vertical-alignment: center;
     }
 }

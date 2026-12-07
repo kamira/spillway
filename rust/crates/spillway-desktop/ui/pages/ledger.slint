@@ -57,6 +57,7 @@ export global LedgerApi {
     in property <bool> truncated;
     in-out property <string> request;
     in-out property <string> response;
+    callback open-window();
     callback related-logs();
 }
 
@@ -114,6 +115,15 @@ export component LedgerPage inherits Rectangle {
                 }
 
                 ToolbarSeparator { }
+
+                ToolbarButton {
+                    glyph: "\u{E8A7}";
+                    text: "在新視窗開啟";
+                    enabled: LedgerApi.has-row;
+                    clicked => {
+                        LedgerApi.open-window();
+                    }
+                }
 
                 ToolbarButton {
                     glyph: "\u{E9D9}";
