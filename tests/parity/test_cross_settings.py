@@ -7,9 +7,13 @@
 """
 from __future__ import annotations
 
+import json
 import os
+import random
 import shutil
+import sqlite3
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -60,3 +64,166 @@ def test_python_accepts_the_token_rotated_by_rust(tmp_path: Path) -> None:
         old = s.auth_headers()
         run_rust("cross_rotated_token_is_accepted_by_python", db=s.db_path, port=s.port)
         assert s.request("POST", "/mcp/all", headers=old, json={}).status_code == 401, "舊 token 應立即失效"
+
+
+# 需要引號、跳脫、複合鍵(`? `)或特殊浮點數格式的值;放進 `params` 後由兩邊各自匯出。
+TRICKY_STRINGS = [
+    "", " ", "a ", " a", "true", "Yes", "on", "OFF", "y", "n", "null", "Null", "~", "=", "<<", "!x", "&x", "*x", "%x", "@x", "`x`",
+    "0", "-1", "+1", "007", "0b101", "0x1F", "1_000", "1:30", "1:99", "190:20:30.15", "1.", "1.5", ".5", "1e5", "1.0e+5", "1.0e5", ".inf",
+    "-.INF", ".nan", "-", "- a", "-a", "?", "? a", "?a", ":", ": a", ":a", "a:", "a: b", "a:b", "#", "a#b", "a #b", "---", "--- x", "...", "....",
+    "2026-12-07", "2026-1-7", "2026-12-07 01:02:03", "2026-12-07T01:02:03.5+08:00", "[a]", "{a}", "a,b", "a]", "|", ">", "'", "''", '"', "it's", "\\", "C:\\x y",
+    "a\nb", "a\n\nb", "\na", "a\n", "a \nb", "a\n b", "it's\nok", "a\tb", "\t", "a\r\nb", "\x00", "\x07\x1b\x7f", "\x85", "a\u2028b", "\u2029", "\xa0", "\ufeffa",
+    "\U0010ffff", "\U0001f600", "中文", "中文:全形", "é\nü", "\ufffe", "\ue000", "長" * 200, "word " * 60 + "end",
+]
+TRICKY_NUMBERS = [0, -1, 2**63, -(2**70), 0.0, -0.0, 1.0, 0.1, 1 / 3, 1e-4, 1e-5, 1.5e-7, 123456789.125, 1e15, 1e16, 1.7976931348623157e308, 5e-324, 2.0**60]
+
+
+def _export_both(s: Serve, tmp_path: Path) -> tuple[bytes, bytes]:
+    r = s.request("GET", "/api/config/export")
+    assert r.status_code == 200, r.text
+    out = tmp_path / "rust.yaml"
+    run_rust("cross_export", db=s.db_path, out=out)
+    return r.content, out.read_bytes()
+
+
+def test_export_is_byte_identical(tmp_path: Path) -> None:
+    api = {"kind": "api", "provider": "openai", "model": "x"}
+    with Serve(tmp_path / "home", cmd=python_cmd(), control=False) as s:
+        python, rust = _export_both(s, tmp_path)
+        assert rust == python, "空資料庫"
+
+        def add(path: str, body: dict) -> None:
+            r = s.request("POST", path, json=body)
+            assert r.status_code == 201, r.text
+
+        keys = {k: i for i, k in enumerate(TRICKY_STRINGS)} | {"k" * 122: 1, "k" * 123: {"a": [1]}, "q" * 130: "v", "z\nz": [1, [2]]}
+        add("/api/deployments", {"id": "strings", "model_name": "m", **api, "params": {"v": TRICKY_STRINGS, "n": [[], {}, [[]], [{}], None, True]},
+                                 "budget": {"type": "usd", "limit_amount": 0.1, "window": "monthly", "reset_anchor": 28}})
+        add("/api/deployments", {"id": "keys", "model_name": "yes", **api, "tags": ["on"], "params": {"deep": {"keys": keys}, "l": [{"a": 1, "b": [2]}]}})
+        add("/api/deployments", {"id": "numbers", "model_name": "1.0", **api, "tags": ["on"], "params": {"v": TRICKY_NUMBERS}, "enabled": False,
+                                 "capabilities": {"ctx": 1, "efforts": [], "x": {"y": None}}, "budget": {"type": "credit_pool", "limit_amount": 1e16}})
+        add("/api/deployments", {"id": "true", "model_name": "m", **api, "tags": ["on", "#x", "中 文", "a"], "credential_ref": "env:X_KEY",
+                                 "budget": {"type": "none", "window": "none"}})
+        add("/api/groups", {"name": "123", "selector": {"all": ["on"], "any": [], "none": ["'"]}})
+        add("/api/groups", {"name": "群組", "selector": {"all": [], "any": [], "none": []}})
+        add("/api/routes", {"name": "null", "target": {"group": "123"}, "mode": "task", "tags": ["b", "a", "b"], "record_context": False,
+                            "budget_precheck": True})
+        add("/api/routes", {"name": "r", "target": {"tags": {"all": ["on"]}}, "record_context": True})
+        order = {"slots": [[{"deployment": "true", "effort": "none"}, {"deployment": "keys", "weight": "low"}], [{"deployment": "numbers"}]]}
+        assert s.request("PUT", "/api/routes/r/order", json=order).status_code == 200
+        assert s.request("PUT", "/api/settings/context", json={"context_retention_days": 0}).status_code == 200
+        python, rust = _export_both(s, tmp_path)
+        assert rust == python
+
+
+def test_both_refuse_to_export_suspected_secrets(tmp_path: Path) -> None:
+    """管理 API 擋下新寫入的疑似憑證;舊列直接寫入資料庫模擬。"""
+    cases = ['{"api_key": "v"}', '{"X-Api-Key": "v"}', '{"a": [{"db.password": 1}]}', '{"k": "sk-abcd"}', '{"k": "task-abcd1234"}', '{"k": "%3Dsk-abcd"}',
+             '{"k": "BEARER:abc"}', '{"k": "bearer [REDACTED]"}', '{"k": "bearer:=[REDACTED]"}', '{"k": "bearer [redacted]"}', '{"k": "xbearer abc"}', '{"max_tokens": 1}',
+             '{"cache_key": "v"}', '{"k": "\\\\nsk-abcd"}', '{"k": "sk-abc"}', '{"k": "bearer\\u00a0x"}', '{"k": "bearer \\""}']
+    want: list[bytes] = []
+    with Serve(tmp_path / "home", cmd=python_cmd(), control=False) as s:
+        for i, case in enumerate(cases):
+            conn = sqlite3.connect(s.db_path)
+            conn.execute("INSERT OR REPLACE INTO deployments (id, model_name, kind, provider, model, params) VALUES ('a','m','api','p','x',?)", (case,))
+            conn.commit()
+            copy = sqlite3.connect(tmp_path / f"{i}.db")
+            conn.backup(copy)
+            copy.close()
+            conn.close()
+            r = s.request("GET", "/api/config/export")
+            assert r.status_code in (200, 422), r.text
+            want.append(r.content if r.status_code == 200 else b"REFUSED\n")
+    assert 0 < want.count(b"REFUSED\n") < len(cases)
+    run_rust("cross_export", db="\n".join(str(tmp_path / f"{i}.db") for i in range(len(cases))),
+             out="\n".join(str(tmp_path / f"{i}.yaml") for i in range(len(cases))))
+    got = [(tmp_path / f"{i}.yaml").read_bytes() for i in range(len(cases))]
+    assert dict(zip(cases, got)) == dict(zip(cases, want))
+
+
+# ================================================================ 嚴格解析(T3)
+
+# 在另一個 Python 行程執行 `configio.load_yaml`(本檔不 import spillway);輸入 JSON `{名稱: 文字}`,輸出 `{名稱: 表示或 null}`。
+_LOAD = r"""
+import json, struct, sys
+from spillway import configio
+
+def canon(v):
+    if v is None: return "~"
+    if v is True or v is False: return f"b{int(v)}"
+    if isinstance(v, int): return f"i{v}"
+    if isinstance(v, float): return "fnan" if v != v else "f" + struct.pack(">d", v).hex()
+    if isinstance(v, str): return "s" + v.encode().hex()
+    if isinstance(v, list): return "[" + ",".join(map(canon, v)) + "]"
+    return "{" + ",".join(f"{k.encode().hex()}={canon(x)}" for k, x in v.items()) + "}"
+
+out = {}
+for name, text in json.load(open(sys.argv[1], encoding="utf-8")).items():
+    try:
+        out[name] = canon(configio.load_yaml(text))
+    except configio.ConfigSyntaxError:
+        out[name] = None
+json.dump(out, open(sys.argv[2], "w", encoding="utf-8"))
+"""
+
+# Rust 版比 Python 版嚴的項目,只有這兩種;以 Rust 錯誤的原因辨認。
+STRICTER_REASONS = {"不支援 % 指示詞", "數字超出範圍"}
+
+HAND_WRITTEN = [
+    "%YAML 1.1\n---\nversion: 1\n", "---\nversion: 1\n...\n", "--- {version: 1}\n", "version: 1\n...\n...\n", "version: 1\n--- \n", "...\nversion: 1\n",
+    "version: 1\nv: 999999999999999999999999999999999999999999\n", "version: 0x1\n", "version: 1\nv: 1:2:3.5\n", "version: 1\nv: [0b11, -0x_f, 0_7, 190:20:30, +1., 1._5]\n",
+    "version: 1\nv: [a:b, a: b, 'x':1, \"y\":2, ?z, ? k : w, -]\n", "version: 1\nv: {a, b: , 'c':1, ? d, : e}\n", "version: 1\nv: {\n a: 1\n,b: 2}\n",
+    "version: 1\nv: a\n b\n\n c\n", "version: 1\nv: a #x\n b\n", "version: 1\nv:\n- a\n- b\nw: 1\n", "version: 1\nv:\n  - a\n - b\n", "version: 1\nv:\n  -\n  - \n    x: 1\n",
+    "version: 1\nv: |\n\n   a\n  b\n", "version: 1\nv: >\n  a\n   b\n  c\n\n  d\n", "version: 1\nv: |+\n  a\n\nw: 1\n", "version: 1\nv: >-2 # c\n    a\n  b\n", "version: 1\nv: |0\n  a\n",
+    "version: 1\nv: |\na\n", "version: 1\nv: |\n", "version: 1\nv: \"a \\\n   b\\  c\\\t\"\n", "version: 1\nv: \"\\U0001F600\\/\\_\\N\\L\\P\\e\"\n", "version: 1\nv: \"\\ud83d\\ude00\"\n",
+    "version: 1\nv: \"\\U00110000\"\n", "version: 1\nv: 'a\n---\n b'\n", "version: 1\nv: a\n---\n", "version: 1\nv: a\u2028b\n", "version: 1\nv: 'a\u2028 b\x85 c'\n", "version: 1\r\nv: a\rw: b\r\n",
+    "\ufeffversion: 1\n", "version: 1\nv: \ufeffx\n", "version: 1\n\"v\n w\": 1\n", "version: 1\n" + "k" * 1024 + ": 1\n", "version: 1\n" + "k" * 1025 + ": 1\n", "version: 1\n? " + "k" * 1025 + "\n: 1\n",
+    "version: 1\nv: @a\n", "version: 1\nv: `a\n", "version: 1\nv: %a\n", "version: 1\nv: -a\n", "version: 1\nv: ?a\n", "version: 1\nv: :a\n", "version: 1\nv: - a\n", "version: 1\nv: ? a\n",
+    "version: 1\nv:\ta\n", "version: 1\nv: a\tb\t#c\n", "version: 1\nv: [a,\tb]\n", "version: 1\n<<: {a: 1}\n", "version: 1\n=: 1\n", "version: 1\non: 1\n", "version: 1\n? a\nb: 1\n", "version: 1\n: a\n",
+]
+
+
+def _mutants(bases: list[str], count: int) -> list[str]:
+    """固定種子:在合法文件上插入、刪除、取代或搬移片段,多數結果仍接近合法。"""
+    rng = random.Random(20261207)
+    pieces = [" ", "  ", "\n", "\n  ", "\n- ", "- ", ": ", ":", ", ", ",", "[", "]", "{", "}", "? ", "# ", "#", "'", '"', "\\", "|", "|-", ">", ">+", "|2", "&a ", "*a", "!x ", "~",
+              "=", "<<", "---", "\n---\n", "\n...\n", "%", "@", "\t", "\r", "\x85", "\u2028", "\ufeff", "0", "1", "0x1", "1:2", ".", "1.5", "-", "+", "_", "true", "null", "\\x41", "\\n", "中"]
+    out = []
+    for _ in range(count):
+        text = rng.choice(bases)
+        for _ in range(rng.choice([1, 1, 1, 2, 4])):
+            i = rng.randrange(len(text) + 1)
+            j = min(len(text), i + rng.randint(0, 6))
+            text = {0: text[:i] + rng.choice(pieces) + text[i:], 1: text[:i] + text[j:], 2: text[:i] + rng.choice(pieces) + text[j:],
+                    3: text[:i] + text[j:] + text[i:j]}[rng.randrange(4)]
+        out.append(text)
+    return out
+
+
+def test_parser_agrees_with_python(tmp_path: Path) -> None:
+    """兩邊都接受時值相同;Python 拒絕時 Rust 必須拒絕;Rust 較嚴的原因只能是 `STRICTER_REASONS`。"""
+    spec = (REPO / "docs" / "spec.md").read_text(encoding="utf-8").split("### 3.2 範例", 1)[1].split("```yaml\n", 1)[1].split("\n```", 1)[0] + "\n"
+    golden = (REPO / "tests" / "unit" / "data" / "config_golden.yaml").read_text(encoding="utf-8")
+    small = ["version: 1\nv:\n  - a: b\n    c: [d, {e: f}]\n  - 'g h'\n", "version: 1\nv: |\n  a\n  b\nw: >-\n   c\n    d\n\n   e\nx: \"q\\n r\"\n",
+             "version: 1\nv: {a: 1, 'b': [x, y: z], \"c\": ~}\nw:\n- 1\n- 2.5\n? k\n: - l\n", "version: 1\nv: plain text\n  more: no\nw: 'a\n  b'\n"]
+    texts = [spec, golden, *small, *HAND_WRITTEN, *_mutants([spec, golden], 1500), *_mutants(small, 6000), *_mutants(HAND_WRITTEN, 6000)]
+    docs = {str(i): t for i, t in enumerate(texts)}
+    src, py_out, rust_out = tmp_path / "docs.json", tmp_path / "python.json", tmp_path / "rust.json"
+    src.write_text(json.dumps(docs), encoding="utf-8")
+    subprocess.run([sys.executable, "-c", _LOAD, str(src), str(py_out)], check=True, timeout=900, env={**os.environ, "SPILLWAY_HOME": str(tmp_path / "home")})
+    run_rust("cross_parse", docs=src, out=rust_out)
+    python = json.loads(py_out.read_text(encoding="utf-8"))
+    rust = json.loads(rust_out.read_text(encoding="utf-8"))
+    both = stricter = refused = 0
+    for name, text in docs.items():
+        want, got = python[name], rust[name]
+        if want is None:
+            assert "error" in got, f"Python 拒絕、Rust 接受:{text!r}"
+            refused += 1
+        elif "error" in got:
+            assert got["error"] in STRICTER_REASONS, f"Rust 多拒絕({got['error']}):{text!r}"
+            stricter += 1
+        else:
+            assert got["ok"] == want, f"值不同:{text!r}"
+            both += 1
+    assert both > 2000 and refused > 2000 and stricter >= 2, (both, refused, stricter)

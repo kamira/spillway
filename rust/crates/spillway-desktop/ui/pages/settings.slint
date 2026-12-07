@@ -1,16 +1,343 @@
-// D-6 設定(CHG-20261204-01 T1 建立的佔位)。歸屬:D-6 設定 + D-7 系統匣 的分頁 CHG——只有該 CHG 修改本檔與 ui/pages/settings/**。
-// 契約(design D48):本檔匯出 `SettingsPage`(由外殼掛載,外殼只傳 title、note)與 `SettingsApi`(本頁的狀態與 callback,
-// Rust 控制器以 `ui.global::<SettingsApi>()` 存取)。外殼與 widgets 凍結;需要改共用檔時停下交協調 session。
-import { PagePlaceholder } from "../widgets/placeholder.slint";
+// D-6 設定(CHG-20261207-05)。歸屬:D-6 設定 + D-7 系統匣 的分頁 CHG——只有該 CHG 修改本檔與 ui/pages/settings/**。
+// mockup:docs/ui/desktop/Settings.dc.html。控制器:src/pages/settings.rs。
+// 控制項直接綁定 `SettingsApi.form`(草稿);`base` 是目前生效的值,兩者不同即為有變更。
+import { Button, CheckBox, ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { Card } from "../widgets/card.slint";
+import { FormRow } from "../widgets/form_row.slint";
+import { Toolbar, ToolbarButton } from "../widgets/toolbar.slint";
+
+export struct SettingsForm {
+    port: string,
+    autostart: bool,
+    close-to-tray: bool,
+    record-context: bool,
+    retention-days: string,
+    // `max-bytes-options` 的索引
+    max-bytes: int,
+    log-days: string,
+    log-mb: string,
+}
 
 export global SettingsApi {
+    in-out property <SettingsForm> form;
+    in property <SettingsForm> base;
+    in property <[string]> max-bytes-options;
+    // 埠號已存檔但閘道尚未以新埠啟動(前一次套用在中途失敗)
+    in property <bool> restart-pending;
+    out property <bool> dirty: root.form != root.base || root.restart-pending;
+    out property <bool> port-changed: root.form.port != root.base.port;
+
+    // 0 綠、1 黃、2 紅、3 灰(同狀態列)
+    in property <int> gateway-dot: 1;
+    in property <string> gateway-text;
+    in property <string> token-text;
+    in property <string> data-dir;
+    // 為 false 時停用對應的欄位
+    in property <bool> prefs-ok: true;
+    in property <bool> context-ok;
+    in property <bool> autostart-ok;
+    in property <string> context-note;
+    in property <string> autostart-note;
+    in property <bool> busy;
+    in property <string> message;
+    in property <bool> message-error;
+
+    callback apply();
+    callback cancel();
+    callback open-data-dir();
+}
+
+component SettingsNote inherits Text {
+    in property <bool> warning;
+    color: root.warning ? Theme.warning-ink : Theme.muted;
+    wrap: word-wrap;
+    accessible-role: AccessibleRole.text;
+    accessible-label: self.text;
+}
+
+component SettingsEdit inherits HorizontalLayout {
+    in property <string> name;
+    in property <bool> enabled: true;
+    in-out property <string> text <=> edit.text;
+    alignment: start;
+    edit := LineEdit {
+        width: 100px;
+        enabled: root.enabled;
+        accessible-label: root.name;
+    }
+    @children
 }
 
 export component SettingsPage inherits Rectangle {
     in property <string> title;
     in property <string> note;
-    PagePlaceholder {
-        title: root.title;
-        note: root.note;
+    private property <length> column: (scroll.visible-width - 56px) / 2;
+    background: Theme.surface;
+
+    VerticalLayout {
+        Toolbar {
+            name: "設定工具列";
+            ToolbarButton {
+                glyph: "\u{E8B7}";
+                text: "開啟資料目錄";
+                clicked => {
+                    SettingsApi.open-data-dir();
+                }
+            }
+        }
+
+        scroll := ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                width: scroll.visible-width;
+                padding: 16px;
+                padding-left: 20px;
+                padding-right: 20px;
+                spacing: 16px;
+                alignment: start;
+
+                Text {
+                    text: root.title;
+                    font-size: 20px;
+                    font-weight: 600;
+                    color: Theme.ink;
+                }
+
+                HorizontalLayout {
+                    spacing: 16px;
+                    Card {
+                        width: root.column;
+                        title: "閘道服務";
+                        FormRow {
+                            label: "狀態";
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Text {
+                                    text: "●";
+                                    color: SettingsApi.gateway-dot == 0 ? Theme.success
+                                        : SettingsApi.gateway-dot == 1 ? Theme.warning-ink
+                                        : SettingsApi.gateway-dot == 2 ? Theme.danger : Theme.muted;
+                                    vertical-alignment: center;
+                                    accessible-role: none;
+                                }
+
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: SettingsApi.gateway-text;
+                                    color: Theme.ink;
+                                    vertical-alignment: center;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        FormRow {
+                            label: "埠號";
+                            SettingsEdit {
+                                name: "埠號";
+                                enabled: SettingsApi.prefs-ok && !SettingsApi.busy;
+                                text <=> SettingsApi.form.port;
+                            }
+                        }
+
+                        if SettingsApi.port-changed: SettingsNote {
+                            warning: true;
+                            text: "套用後閘道會重新啟動,進行中的請求最多等 30 秒。已輸出的 MCP 設定要更新埠號。";
+                        }
+
+                        CheckBox {
+                            text: "登入 Windows 時自動啟動";
+                            enabled: SettingsApi.autostart-ok && !SettingsApi.busy;
+                            checked <=> SettingsApi.form.autostart;
+                        }
+
+                        if SettingsApi.autostart-note != "": SettingsNote {
+                            warning: true;
+                            text: SettingsApi.autostart-note;
+                        }
+
+                        CheckBox {
+                            text: "關閉視窗時縮到系統匣";
+                            enabled: SettingsApi.prefs-ok && !SettingsApi.busy;
+                            checked <=> SettingsApi.form.close-to-tray;
+                        }
+
+                        CheckBox {
+                            text: "成員額度偏低時通知(尚未提供)";
+                            enabled: false;
+                        }
+
+                        if !SettingsApi.prefs-ok: SettingsNote {
+                            warning: true;
+                            text: "desktop.json 無法讀取,埠號、系統匣與日誌設定暫停編輯;原檔不會被覆寫。修正或刪除該檔後重新啟動程式。";
+                        }
+                    }
+
+                    Card {
+                        width: root.column;
+                        title: "Context 記錄";
+                        CheckBox {
+                            text: "記錄請求與回應(預設)";
+                            enabled: SettingsApi.context-ok && !SettingsApi.busy;
+                            checked <=> SettingsApi.form.record-context;
+                        }
+
+                        FormRow {
+                            label: "保存天數";
+                            SettingsEdit {
+                                name: "Context 保存天數";
+                                enabled: SettingsApi.context-ok && !SettingsApi.busy;
+                                text <=> SettingsApi.form.retention-days;
+                            }
+                        }
+
+                        FormRow {
+                            label: "單筆上限";
+                            HorizontalLayout {
+                                alignment: start;
+                                ComboBox {
+                                    width: 160px;
+                                    accessible-label: "Context 單筆上限";
+                                    enabled: SettingsApi.context-ok && !SettingsApi.busy;
+                                    model: SettingsApi.max-bytes-options;
+                                    current-index <=> SettingsApi.form.max-bytes;
+                                }
+                            }
+                        }
+
+                        SettingsNote {
+                            text: "保存天數為 0 時不保存內容。金鑰格式的字串在儲存前一律遮罩。";
+                        }
+
+                        if SettingsApi.context-note != "": SettingsNote {
+                            warning: true;
+                            text: SettingsApi.context-note;
+                        }
+
+                        Rectangle {
+                            vertical-stretch: 1;
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 16px;
+                    Card {
+                        width: root.column;
+                        title: "存取 token";
+                        FormRow {
+                            label: "狀態";
+                            Text {
+                                horizontal-stretch: 1;
+                                text: SettingsApi.token-text;
+                                color: Theme.ink;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+
+                        Rectangle {
+                            vertical-stretch: 1;
+                        }
+                    }
+
+                    Card {
+                        width: root.column;
+                        title: "日誌";
+                        FormRow {
+                            label: "保存天數";
+                            SettingsEdit {
+                                name: "日誌保存天數";
+                                enabled: SettingsApi.prefs-ok && !SettingsApi.busy;
+                                text <=> SettingsApi.form.log-days;
+                            }
+                        }
+
+                        FormRow {
+                            label: "單檔大小";
+                            SettingsEdit {
+                                name: "日誌單檔大小";
+                                enabled: SettingsApi.prefs-ok && !SettingsApi.busy;
+                                text <=> SettingsApi.form.log-mb;
+                                spacing: 6px;
+                                Text {
+                                    text: "MB";
+                                    color: Theme.ink;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        SettingsNote {
+                            text: "日誌功能接上後生效。";
+                        }
+                    }
+                }
+
+                Card {
+                    title: "資料目錄";
+                    FormRow {
+                        label: "位置";
+                        LineEdit {
+                            horizontal-stretch: 1;
+                            text: SettingsApi.data-dir;
+                            read-only: true;
+                            accessible-label: "資料目錄位置";
+                        }
+
+                        Button {
+                            text: "開啟";
+                            clicked => {
+                                SettingsApi.open-data-dir();
+                            }
+                        }
+                    }
+
+                    SettingsNote {
+                        text: "同一資料目錄同時只能有一個 Spillway 執行。";
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: Theme.line;
+        }
+
+        HorizontalLayout {
+            padding: 10px;
+            padding-left: 20px;
+            padding-right: 20px;
+            spacing: 8px;
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0;
+                text: SettingsApi.message;
+                color: SettingsApi.message-error ? Theme.danger : Theme.success-ink;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
+            }
+
+            Button {
+                text: "取消";
+                enabled: SettingsApi.dirty && !SettingsApi.busy;
+                clicked => {
+                    SettingsApi.cancel();
+                }
+            }
+
+            Button {
+                text: "套用";
+                primary: true;
+                enabled: SettingsApi.dirty && !SettingsApi.busy;
+                clicked => {
+                    SettingsApi.apply();
+                }
+            }
+        }
     }
 }

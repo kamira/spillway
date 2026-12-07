@@ -3,6 +3,17 @@
 //! 對應 Python 版 `store/repo.py` 的 settings 段與 `api/admin/settings.py`。鍵名、文字格式與預設值是跨語言契約
 //! (data.md),由 `tests/parity/test_cross_settings.py` 比對。
 
+mod emit;
+mod export;
+mod node;
+mod scalar;
+mod secrets;
+mod yaml;
+
+pub use export::{ExportError, export, export_filename};
+pub use node::Node;
+pub use yaml::{ConfigError, parse};
+
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, params};
 use time::OffsetDateTime;
