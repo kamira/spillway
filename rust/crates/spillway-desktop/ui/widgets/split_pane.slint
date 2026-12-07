@@ -1,0 +1,28 @@
+// CHG-20261204-01 T5:左右分割的側窗格(協調檔,凍結)。mockup:Members.dc.html、Routes.dc.html 的清單區
+// (寬 240–280px、12px 內距、右框線)。用法:`HorizontalLayout { SidePane { … } <主內容> }`;側窗格內容放在子元素。
+import { Theme } from "../theme.slint";
+
+export component SidePane inherits Rectangle {
+    in property <string> name;
+    in property <length> pane-width: 260px;
+    width: root.pane-width;
+    accessible-role: groupbox;
+    accessible-label: root.name;
+    VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+        @children
+    }
+
+    Rectangle {
+        x: parent.width - 1px;
+        width: 1px;
+        background: Theme.line;
+    }
+}
+
+// 外框:左側窗格 + 右側主內容,水平排列、不留間距。
+export component SplitPane inherits HorizontalLayout {
+    spacing: 0;
+    @children
+}

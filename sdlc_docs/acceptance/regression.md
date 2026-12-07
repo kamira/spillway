@@ -8,7 +8,7 @@
 - 每次 ACC 收尾時,把該 ACC 可程式化的條件登記進來;不重複登記,範圍標籤用擴充的。
 - 執行指向以反引號包住;doc-integrity lint 會檢查反引號內的檔案路徑仍存在。被刪掉的測試等於靜默作廢的承諾,刪測試時必須同步更新本檔並說明理由。
 - 本檔只「指向」測試與指令,不重造測試框架。
-- 範圍標籤 `parity`:變更 `tests/parity/`、spec §15、對外行為或升級 litellm(決策 6)時適用。範圍標籤 `rust`:變更 `tests/parity/rust_gaps.toml`、`tests/parity/protected.toml`、`tests/blackbox/impl_dependent.toml` 或 Rust 程式時適用。兩者的指令都經本機閘腳本。
+- 範圍標籤 `parity`:變更 `tests/parity/`、spec §15、對外行為或升級 litellm(決策 6)時適用。範圍標籤 `rust`:變更 `tests/parity/rust_gaps.toml`、`tests/parity/protected.toml`、`tests/blackbox/impl_dependent.toml` 或 Rust 程式時適用。兩者的指令都經本機閘腳本;例外是 R73、R75(桌面程式不在本機閘內)。範圍標籤 `desktop`:變更 `rust/crates/spillway-desktop/`、`rust/crates/spillway-desktop-e2e/` 或它們依賴的 crate 時適用。
 - 執行環境:repo 根目錄、.venv 內的 Python;驗收時以 PYTHONPATH=src 執行,並設 LITELLM_LOCAL_MODEL_COST_MAP=True 以免連外網。自動測試只打本機假上游(Guideline Q1),不需要真實金鑰。
 
 ## 全套指令(M2 起)
@@ -91,6 +91,9 @@ R1 與 R2 合起來就是 CHG-20261030-02 的本機閘(`python -m pytest -q && p
 | R70 | `scripts/local_gate.sh` | exit 0;報告 artifacts/gate/(以 commit 雜湊命名的 JSON)的 result 為 pass、git_dirty 為 false、每一段 exit 0;skip 逐項列出,`tests/features` 依基準要求 0 skipped,其餘各段不要求 0;前景執行(含 SIGINT) | 本機閘:Python 全量閘四段與 `tests/parity` 兩段;目前沒有 Rust 版,報告明寫 rust_side.exists 為 false,兩側 id 比對未執行(id_differences.compared 為 false),跑兩側的閘接上後才生效 | ACC-20261108-01 | 測試基礎、parity、rust |
 | R71 | `scripts/local_gate.sh`(parity 段:`tests/parity/` 與 `tests/parity/features/parity.feature`) | 該兩段 exit 0;0 failed | spec §15 的比較與正規化規則、上游請求擷取、Python 對 Python 自我比對零差異、突變案例都被判不一致、報告與 junit 與記錄檔不含金鑰或 token | ACC-20261108-01 | parity、測試基礎、安全 |
 | R72 | `scripts/local_gate.sh`(差距機制:`tests/parity/test_gaps_file.py`) | 所屬段 exit 0;0 failed;差距條數與 `tests/parity/rust_gaps.toml` 相同 | 差距清單 strict 預期失敗、受保護清單與差距清單互斥、單向規則、`tests/parity/behave_gate.py` 的判定;Python 版不套用清單 | ACC-20261108-01 | rust、測試基礎 |
+| R73 | `cargo test --workspace --target x86_64-pc-windows-gnu --offline --locked`(在 `rust/`,WSL 交叉建置、Windows 執行) | exit 0;0 failed(ACC-20261204-01 時 101 passed、8 ignored) | 桌面 GUI 基礎的契約:分頁掛點、註冊表與事件分派、頁面型別前綴、偏好設定共用(`rust/crates/spillway-desktop/tests/pages_contract.rs`、`rust/crates/spillway-desktop/tests/gui.rs`);資料服務(`rust/crates/spillway-desktop/tests/data_service.rs`);共用元件(`rust/crates/spillway-desktop/tests/widgets.rs`);閘道重新啟動(`rust/crates/spillway-desktop/src/gateway.rs`);目錄查詢(`rust/crates/spillway-core/tests/store_catalog.rs`) | ACC-20261204-01 | rust、desktop |
+| R74 | `scripts/local_gate.sh`(pytest_cross 段:`tests/parity/test_cross_catalog.py`、`tests/parity/test_cross_open.py` 與之後新增的同前綴檔案) | 該段 exit 0;0 failed、0 skipped | Rust 讀出 Python 版建立的成員、群組、route;兩個實作開同一資料目錄 | ACC-20261204-01 | rust、parity、store |
+| R75 | `cargo test -p spillway-desktop -p spillway-desktop-e2e --target x86_64-pc-windows-gnu --offline --locked -- --ignored`(在 `rust/`;需要 Windows 互動式工作階段,會操作畫面,執行前先取得擁有者同意) | exit 0;`artifacts/m5-skel/desktop/` 的截圖與走訪紀錄非空 | 真實桌面程式的七個導覽、縮到系統匣、單一實例、正常結束(`rust/crates/spillway-desktop-e2e/tests/e2e.rs`) | ACC-20261204-01 | rust、desktop |
 
 ## Interaction spec(M2)
 

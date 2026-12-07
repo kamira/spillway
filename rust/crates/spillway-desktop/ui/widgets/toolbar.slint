@@ -1,0 +1,105 @@
+// CHG-20261204-01 T5:工具列與工具列按鈕(協調檔,凍結)。mockup:Members.dc.html、Ledger.dc.html 的 role="toolbar"
+// (#f7f7f7 底、下框線、36px 按鈕、只有圖示的按鈕帶提示文字、按鈕群之間的分隔線)。
+import { Theme } from "../theme.slint";
+
+export component Toolbar inherits Rectangle {
+    in property <string> name;
+    height: 44px;
+    background: Theme.chrome;
+    accessible-role: groupbox;
+    accessible-label: root.name;
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        padding-top: 4px;
+        padding-bottom: 4px;
+        spacing: 2px;
+        alignment: start;
+        @children
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.line;
+    }
+}
+
+// glyph:Segoe Fluent Icons 字元;text 空白時只顯示圖示,name(無障礙名稱與提示)必填。
+export component ToolbarButton inherits Rectangle {
+    in property <string> glyph;
+    in property <string> text;
+    in property <string> name: root.text;
+    in property <string> tip: root.name;
+    in property <bool> danger;
+    in property <bool> enabled: true;
+    callback clicked;
+    height: 36px;
+    min-width: 36px;
+    border-radius: 4px;
+    background: ta.has-hover && root.enabled ? Theme.hover : transparent;
+    opacity: root.enabled ? 1 : 0.45;
+    accessible-role: button;
+    accessible-label: root.name;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled {
+            root.clicked();
+        }
+    }
+    HorizontalLayout {
+        padding-left: root.text == "" ? 9px : 10px;
+        padding-right: root.text == "" ? 9px : 10px;
+        spacing: 6px;
+        Text {
+            text: root.glyph;
+            font-family: Theme.icons;
+            font-size: 16px;
+            color: root.danger ? Theme.danger : Theme.ink;
+            vertical-alignment: center;
+        }
+
+        if root.text != "": Text {
+            text: root.text;
+            color: Theme.ink;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    if ta.has-hover && root.text == "" && root.tip != "": Rectangle {
+        y: parent.height + 6px;
+        width: tipText.preferred-width + 18px;
+        height: 26px;
+        border-width: 1px;
+        border-color: Theme.line;
+        border-radius: 4px;
+        background: Theme.surface;
+        drop-shadow-blur: 12px;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-color: #00000024;
+        tipText := Text {
+            text: root.tip;
+            font-size: 12px;
+            color: Theme.ink;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component ToolbarSeparator inherits Rectangle {
+    width: 13px;
+    Rectangle {
+        x: 6px;
+        width: 1px;
+        height: 22px;
+        background: Theme.control-line;
+    }
+}

@@ -3,6 +3,7 @@
 
 pub mod db;
 pub mod dirs;
+pub mod store;
 pub mod token;
 
 /// 秘密型別定義在 `spillway-platform`(認證管理員需要回傳它,T11),此處重新匯出。
