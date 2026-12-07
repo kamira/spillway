@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use serde_json::{json, Value};
 use spillway_core::db;
 use spillway_core::rusqlite::Connection;
 use spillway_core::store::ledger::{self, LedgerFilter, LedgerOrder, Location, Payload, PayloadView, Period, Step};
@@ -385,4 +386,86 @@ fn csv_write_failure_is_reported_and_releases_the_transaction() {
 #[test]
 fn csv_filename_carries_the_utc_time() {
     assert_eq!(ledger::csv_filename(NOW), "spillway-ledger-20261207T120000Z.csv");
+}
+
+// ---- T3:讀 Python 版寫入的資料庫(由 tests/parity/test_cross_ledger.py 驅動)
+
+/// 浮點數寫成位元字串,與預期檔逐位元比對。
+fn bits(v: Option<f64>) -> Value {
+    v.map_or(Value::Null, |f| Value::String(format!("f64:{:016x}", f.to_bits())))
+}
+
+fn row_json(r: &ledger::LedgerRow) -> Value {
+    json!({
+        "id": r.id, "ts": r.ts, "route_name": r.route_name, "deployment_id": r.deployment_id, "effort": r.effort,
+        "tokens_in": r.tokens_in, "tokens_out": r.tokens_out, "cost_usd": bits(r.cost_usd), "status": r.status, "slot": r.slot,
+        "fallback_depth": r.fallback_depth, "latency_ms": r.latency_ms, "est_tokens_in": r.est_tokens_in,
+        "est_tokens_out_p50": r.est_tokens_out_p50, "est_tokens_out_p90": r.est_tokens_out_p90,
+        "est_cost_usd_p90": bits(r.est_cost_usd_p90), "error": r.error,
+    })
+}
+
+fn filter_of(v: &Value) -> LedgerFilter {
+    let text = |k: &str| v.get(k).map(|x| x.as_str().unwrap().to_owned());
+    LedgerFilter {
+        deployment: text("deployment"),
+        route: text("route"),
+        status: text("status"),
+        since: text("from"),
+        until: text("to"),
+        min_depth: v.get("min_depth").map(|x| x.as_i64().unwrap()),
+    }
+}
+
+/// `SPILLWAY_CROSS_DB` 是 Python 版的 `spillway.db`;`SPILLWAY_CROSS_EXPECT` 是 Python 版管理 API 回應整理成的 JSON。
+/// 單獨執行時沒有環境變數,直接通過。
+#[test]
+#[ignore = "由 tests/parity/test_cross_ledger.py 以環境變數驅動"]
+fn cross_reads_python_ledger() {
+    let (Some(db_path), Some(expect)) = (std::env::var_os("SPILLWAY_CROSS_DB"), std::env::var_os("SPILLWAY_CROSS_EXPECT"))
+    else {
+        return;
+    };
+    let conn = db::open(std::path::Path::new(&db_path)).unwrap();
+    let want: Value = serde_json::from_str(&std::fs::read_to_string(expect).unwrap()).unwrap();
+    let items = |k: &str| want[k].as_array().filter(|a| !a.is_empty()).unwrap_or_else(|| panic!("預期檔沒有 {k}"));
+    let now = want["now"].as_i64().unwrap();
+
+    for w in items("lists") {
+        let f = filter_of(&w["filter"]);
+        let got = ledger::list(&conn, &f, NEW, w["limit"].as_i64().unwrap(), w["offset"].as_i64().unwrap()).unwrap();
+        assert_eq!(Value::Array(got.iter().map(row_json).collect()), w["items"], "{f:?}");
+        assert_eq!(ledger::count(&conn, &f).unwrap(), w["total"].as_i64().unwrap(), "{f:?}");
+    }
+    for w in items("csvs") {
+        let mut got = Vec::new();
+        ledger::write_csv(&conn, &filter_of(&w["filter"]), &mut got).unwrap();
+        let python = std::fs::read(w["path"].as_str().unwrap()).unwrap();
+        assert!(got == python, "CSV 不同 {}:\n{}\n----\n{}", w["filter"], String::from_utf8_lossy(&got), String::from_utf8_lossy(&python));
+        assert_eq!(ledger::csv_filename(now), w["filename"].as_str().unwrap());
+    }
+    for w in items("payloads") {
+        let id = w["id"].as_i64().unwrap();
+        let (status, body) = match ledger::payload(&conn, id, now).unwrap() {
+            PayloadView::Ok(p) => (
+                200,
+                json!({"request_json": p.request_json, "response_text": p.response_text, "bytes": p.bytes,
+                       "truncated": p.truncated, "redacted": p.redacted}),
+            ),
+            PayloadView::Expired => (410, Value::Null),
+            PayloadView::NeverRecorded | PayloadView::NotFound => (404, Value::Null),
+        };
+        assert_eq!((status, &body), (w["status"].as_i64().unwrap(), &w["body"]), "內容 {id}");
+    }
+    let recent = ledger::recent_activity(&conn, &ledger::utc(now - DAY), &ledger::utc(now - 7 * DAY)).unwrap();
+    for w in items("activity") {
+        let (n, spend) = recent.get(&s(w["id"].as_str().unwrap())).copied().unwrap_or((0, 0.0));
+        assert_eq!((json!(n), bits(Some(spend / 7.0))), (w["requests_24h"].clone(), w["daily_spend_7d"].clone()), "{}", w["id"]);
+    }
+    for (id, local) in want["local_ts"].as_object().unwrap() {
+        let row = ledger::get(&conn, id.parse().unwrap()).unwrap().unwrap();
+        assert_eq!(row.local_ts, local.as_str().unwrap(), "{id}");
+    }
+    assert_eq!(ledger::period_since(&conn, now, Period::Last24Hours).unwrap(), want["since_24h"].as_str().unwrap());
+    assert_eq!(ledger::period_since(&conn, now, Period::Last7Days).unwrap(), want["since_7d"].as_str().unwrap());
 }
