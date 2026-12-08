@@ -53,6 +53,7 @@ component LogsDetailLine inherits HorizontalLayout {
 export component LogsPage inherits Rectangle {
     in property <string> title;
     in property <string> note;
+    background: Theme.surface;
     FocusScope {
         init => {
             self.focus();
