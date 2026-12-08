@@ -449,6 +449,7 @@ fn menus_and_buttons_do_the_same_and_save_writes_the_order() {
     assert_eq!(app.shape(), "anthropic-api,openai-api,claude-cli|qwen|codex-cli");
     app.pick("claude-cli effort", "high");
     app.pick("claude-cli 權重", "高");
+    assert!(app.sees("claude-cli 的權重已改為高。離開此頁前會提示。"));
     app.pick("記錄 context", "不記錄");
     app.get(AccessibleRole::Checkbox, "預估額度檢查").invoke_accessible_default_action();
     app.type_in("Route tag", " a,b ");
@@ -1153,6 +1154,36 @@ fn a_draft_survives_a_member_leaving_the_target() {
     assert!(app.api().get_dirty() && app.enabled("復原"));
 }
 
+#[test]
+fn results_and_messages_are_visible_in_a_small_window() {
+    let app = start("small");
+    app.ui.window().set_size(LogicalSize::new(1180.0, 700.0));
+    app.select("review");
+    let top = |e: &ElementHandle| e.absolute_position().y;
+    let bottom = |e: &ElementHandle| e.absolute_position().y + e.size().height;
+    let inside = |e: &ElementHandle| top(e) >= 0.0 && bottom(e) <= 674.0; // 下面是狀態列
+    // 捲出畫面的元件不在元件樹內
+    let shown = |a: &App, t: &str| a.find(AccessibleRole::Text, t).is_some_and(|e| inside(&e));
+    let try_run = |a: &App| {
+        a.press("試算(dry-run)");
+        a.find(AccessibleRole::Text, "第一順位"); // 真實視窗會先繪製;測試後端要走訪才建立新的列
+        a.wait_preview();
+    };
+    for _ in 0..2 {
+        try_run(&app);
+        assert!(shown(&app, "第一順位") && shown(&app, "未檢查"), "結果捲到畫面內");
+        // 捲回頂端後再按一次,一樣捲到結果
+        let position = LogicalPosition::new(700.0, 400.0);
+        app.ui.window().dispatch_event(WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: 5000.0 });
+        app.settle();
+        assert!(!shown(&app, "第一順位"), "已捲回頂端");
+    }
+    try_run(&app);
+    app.pick("qwen 權重", "低");
+    app.press("儲存");
+    assert!(shown(&app, "已儲存。"), "往下捲時訊息仍看得到");
+}
+
 /// T6 L4:真實的 `spillway-desktop.exe` 與暫存資料目錄。產物在 `artifacts/chg-20261207-02/`。
 /// 執行時會開啟視窗、移動滑鼠並截圖,執行前先確認畫面空閒。
 ///
@@ -1476,7 +1507,7 @@ switch ($Action) {
         let mut app = Exe::start(&scratch.0, &data);
         assert_eq!(app.cards()[0], "qwen");
         app.act(&["menu", TITLE, "codex-cli 權重", "低"]);
-        app.see("codex-cli 的權重已改為 low。");
+        app.see("codex-cli 的權重已改為低。");
         app.act(&["close", TITLE]);
         std::thread::sleep(Duration::from_secs(1));
         assert!(app.child.try_wait().unwrap().is_none(), "關閉視窗只縮到系統匣");
@@ -1494,7 +1525,7 @@ switch ($Action) {
         std::fs::write(&prefs, v.to_string()).unwrap();
         let mut app = Exe::start(&scratch.0, &data);
         app.act(&["menu", TITLE, "codex-cli 權重", "低"]);
-        app.see("codex-cli 的權重已改為 low。");
+        app.see("codex-cli 的權重已改為低。");
         app.act(&["close", TITLE]);
         app.see("要先儲存 route review 的變更嗎?");
         assert!(app.child.try_wait().unwrap().is_none());
