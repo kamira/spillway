@@ -1,7 +1,15 @@
-// D-7 系統匣選單(CHG-20261204-01 T1 自 main.slint 搬出,內容不變)。歸屬:D-6 設定 + D-7 系統匣 的分頁 CHG。
+// D-7 系統匣選單(CHG-20261207-05 T8;標題、開啟、結束自 CHG-20261204-01)。歸屬:D-6 設定 + D-7 系統匣 的分頁 CHG。
 
 // 分頁狀態與 callback 放這個 global;協調檔只負責匯出。
 export global TrayApi {
+    // 空字串與空清單不顯示對應的項目(沒有資料服務或尚未載入)
+    in property <string> spend-text;
+    // 每列一個成員:名稱、Tab、額度條或冷卻期限;Windows 選單把 Tab 之後的文字對齊成第二欄
+    in property <[string]> rows;
+    in property <string> note;
+    in property <bool> has-data;
+    in property <bool> can-clear;
+    callback clear-cooldowns();
 }
 
 export component DesktopTray inherits SystemTrayIcon {
@@ -24,6 +32,23 @@ export component DesktopTray inherits SystemTrayIcon {
             enabled: false;
         }
 
+        if TrayApi.spend-text != "": MenuItem {
+            title: TrayApi.spend-text;
+            enabled: false;
+        }
+
+        if TrayApi.note != "": MenuItem {
+            title: TrayApi.note;
+            enabled: false;
+        }
+
+        if TrayApi.rows.length > 0: MenuSeparator { }
+
+        for row in TrayApi.rows: MenuItem {
+            title: row;
+            enabled: false;
+        }
+
         MenuSeparator { }
 
         MenuItem {
@@ -31,6 +56,14 @@ export component DesktopTray inherits SystemTrayIcon {
             enabled: root.open-enabled;
             activated => {
                 root.open-main();
+            }
+        }
+
+        if TrayApi.has-data: MenuItem {
+            title: "清除所有冷卻";
+            enabled: TrayApi.can-clear;
+            activated => {
+                TrayApi.clear-cooldowns();
             }
         }
 

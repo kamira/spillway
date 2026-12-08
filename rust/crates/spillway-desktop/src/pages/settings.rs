@@ -1,4 +1,4 @@
-//! D-6 設定頁的控制器(CHG-20261207-05 T5、T6)。歸屬:D-6 設定 + D-7 系統匣 的分頁 CHG——只有該 CHG 修改本檔。
+//! D-6 設定頁的控制器(CHG-20261207-05 T5–T7)。歸屬:D-6 設定 + D-7 系統匣 的分頁 CHG——只有該 CHG 修改本檔。
 //!
 //! 畫面狀態在 `SettingsApi`:`form` 是草稿,`base` 是目前生效的值。外部變更只更新使用者沒動過的欄位(決策 1)。
 //! 套用依決策 2:驗證與試綁 → 資料庫 → `desktop.json` → 登入啟動 → 重新啟動閘道;某一步失敗就停下並列出未生效的項目。
@@ -7,6 +7,7 @@
 //! 檢查分頁與視窗,離開或隱藏時清空。
 
 use std::cell::{Cell, RefCell};
+use std::io::Write;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
@@ -15,19 +16,25 @@ use std::time::Duration;
 
 use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use spillway_core::store::settings::{self as store, ContextSettings, Overview};
+use spillway_core::time::OffsetDateTime;
 use spillway_core::token;
 use spillway_platform::Secret;
 use spillway_platform::autostart::{Autostart, AutostartState};
 
 use super::{PageContext, PageController, PageId};
 use crate::data::{DataError, DataResult, Domain};
+use crate::dialogs::{self, DialogResult};
 use crate::settings::{LOG_DAYS, LOG_FILE_MB, Origin};
 use crate::view::{self, GatewayStatus, Page};
 use crate::{MainWindow, SettingsApi, SettingsForm, SettingsTokenDialog};
 
+const YAML: dialogs::Filters = &[("YAML 檔案 (*.yaml)", "*.yaml")];
+
 /// 顯示 token 時檢查分頁與視窗的間隔。
 const TOKEN_CHECK: Duration = Duration::from_millis(250);
 
+/// 「另存新檔」:預設檔名與結果的接收者。
+type SaveFile = Box<dyn Fn(&str, Box<dyn FnOnce(DialogResult) + Send>)>;
 type OpenDir = Box<dyn Fn(&Path) -> std::io::Result<()>>;
 
 /// 可注入的外部動作;`None` 用正式實作。
@@ -38,6 +45,7 @@ pub struct Deps {
     /// 登入啟動要指向的執行檔;預設為目前的執行檔。
     pub exe: Option<PathBuf>,
     pub open_dir: Option<OpenDir>,
+    pub save_file: Option<SaveFile>,
 }
 
 #[derive(Default)]
@@ -68,6 +76,7 @@ impl PageController for SettingsController {
             autostart: deps.autostart.or_else(|| system_autostart(ctx)),
             exe: deps.exe.or_else(|| std::env::current_exe().ok()),
             open_dir: deps.open_dir.unwrap_or_else(|| Box::new(open_in_explorer)),
+            save_file: deps.save_file.unwrap_or_else(|| Box::new(|name, done| dialogs::save_file("匯出設定", name, YAML, done))),
             ctx: ctx.clone(),
             max_bytes: RefCell::new(MENU_BYTES.to_vec()),
             running: Cell::new(None),
@@ -78,6 +87,7 @@ impl PageController for SettingsController {
         let api = ui.global::<SettingsApi>();
         api.set_data_dir(ctx.data_dir.display().to_string().into());
         api.set_prefs_ok(ctx.prefs.borrow().origin != Origin::Corrupt);
+        api.set_data_ok(ctx.data.is_some());
         api.set_token_text("—".into());
         api.set_max_bytes_options(labels(&MENU_BYTES));
         if ctx.data.is_none() {
@@ -106,6 +116,12 @@ impl PageController for SettingsController {
         api.on_open_data_dir(move || {
             if let Some(s) = s.upgrade() {
                 s.open_data_dir();
+            }
+        });
+        let s = Rc::downgrade(&state);
+        api.on_export_config(move || {
+            if let Some(s) = s.upgrade() {
+                s.export();
             }
         });
         let s = Rc::downgrade(&state);
@@ -175,6 +191,7 @@ struct State {
     autostart: Option<Arc<dyn Autostart>>,
     exe: Option<PathBuf>,
     open_dir: OpenDir,
+    save_file: SaveFile,
     /// 「單筆上限」選單各項的位元組數,與 `max-bytes-options` 對齊。
     max_bytes: RefCell<Vec<i64>>,
     /// 閘道目前監聽的埠;不在執行中或正要重新啟動時為 `None`。
@@ -329,6 +346,59 @@ impl State {
         match (self.open_dir)(&self.ctx.data_dir) {
             Ok(()) => say(&api, "", false),
             Err(e) => say(&api, &format!("無法開啟資料目錄:{e}"), true),
+        }
+    }
+
+    // ------------------------------------------------------------ 匯出
+
+    fn export(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let api = ui.global::<SettingsApi>();
+        if api.get_export_busy() {
+            return;
+        }
+        api.set_export_busy(true);
+        let name = store::export_filename(OffsetDateTime::now_utc());
+        (self.save_file)(
+            &name,
+            Box::new(|r| {
+                if let Some(s) = current() {
+                    s.export_to(r);
+                }
+            }),
+        );
+    }
+
+    fn export_to(&self, picked: DialogResult) {
+        let file = match picked {
+            Ok(Some(f)) => f,
+            Ok(None) => return self.exported(None),
+            Err(e) => return self.exported(Some(Err(e.to_string()))),
+        };
+        let Some(data) = &self.ctx.data else { return self.exported(None) };
+        data.query(
+            move |c| {
+                let text = store::export(c).map_err(|e| DataError::Invalid(e.to_string()))?;
+                write_file(&file, text.as_bytes()).map_err(|e| DataError::Invalid(format!("無法寫入 {}:{e}", file.display())))?;
+                Ok(file)
+            },
+            |r| {
+                if let Some(s) = current() {
+                    s.exported(Some(r.map_err(|e| e.to_string())));
+                }
+            },
+        );
+    }
+
+    /// `None`:使用者取消,訊息不變。
+    fn exported(&self, r: Option<Result<PathBuf, String>>) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let api = ui.global::<SettingsApi>();
+        api.set_export_busy(false);
+        match r {
+            None => {}
+            Some(Ok(f)) => say(&api, &format!("已匯出到 {}。", f.display()), false),
+            Some(Err(e)) => say(&api, &format!("沒有匯出:{e}"), true),
         }
     }
 
@@ -561,6 +631,23 @@ impl State {
         api.set_busy(false);
         say(&api, &format!("{reason}。{applied}未生效:{}。", names(&rest)), true);
     }
+}
+
+/// 寫同目錄的暫存檔再改名:中途失敗時原檔不變,也不留暫存檔。
+fn write_file(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    let name = path.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let mut tmp = std::ffi::OsString::from(".");
+    tmp.push(name);
+    tmp.push(format!(".{}.tmp", std::process::id()));
+    let tmp = path.with_file_name(tmp);
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    let r = f.write_all(content).and_then(|()| f.sync_all());
+    drop(f);
+    let r = r.and_then(|()| std::fs::rename(&tmp, path));
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
 }
 
 // ---------------------------------------------------------------- 表單

@@ -18,6 +18,7 @@ use spillway_core::rusqlite::Connection;
 use spillway_core::store::settings::{self, ContextSettings};
 use spillway_core::token;
 use spillway_desktop::data::DataService;
+use spillway_desktop::dialogs::{DialogError, DialogResult};
 use spillway_desktop::gateway::{GatewayConfig, GatewayHost};
 use spillway_desktop::pages::settings::{Deps, SettingsController};
 use spillway_desktop::pages::{PageContext, PageController, Pages};
@@ -41,6 +42,9 @@ struct Page {
     status: Receiver<GatewayStatus>,
     jobs: Receiver<Job>,
     opened: Rc<RefCell<Vec<PathBuf>>>,
+    /// 「另存新檔」替身:下一次要回的結果,以及收到的預設檔名。
+    save_as: Rc<RefCell<DialogResult>>,
+    save_names: Rc<RefCell<Vec<String>>>,
     dir: PathBuf,
 }
 
@@ -92,7 +96,15 @@ impl Setup {
         let prefs = Rc::new(RefCell::new(SettingsFile::load(&self.dir)));
         let opened = Rc::new(RefCell::new(Vec::new()));
         let log = opened.clone();
+        let save_as = Rc::new(RefCell::new(Ok(None)));
+        let save_names = Rc::new(RefCell::new(Vec::new()));
+        let (answer, names) = (save_as.clone(), save_names.clone());
         let controller = SettingsController::new(Deps {
+            save_file: Some(Box::new(move |name: &str, done| {
+                names.borrow_mut().push(name.to_owned());
+                let r = answer.borrow().clone();
+                done(r);
+            })),
             autostart: Some(self.autostart),
             exe: Some(EXE.into()),
             open_dir: Some(Box::new(move |p: &Path| {
@@ -112,7 +124,7 @@ impl Setup {
         let pages = wire_full(&ui, ctx, vec![Rc::new(controller) as Rc<dyn PageController>]);
         ui.invoke_navigate(6, "".into());
         ui.show().unwrap();
-        let page = Page { ui, pages, prefs, data, gateway, status, jobs, opened, dir: self.dir };
+        let page = Page { ui, pages, prefs, data, gateway, status, jobs, opened, save_as, save_names, dir: self.dir };
         if page.gateway.is_some() {
             page.wait_running();
         }
@@ -617,4 +629,73 @@ fn the_token_is_never_written_to_the_data_directory() {
     }
     assert!(files >= 2);
     assert!(!p.api().get_message().contains(t.expose()));
+}
+
+// ---------------------------------------------------------------- 匯出(T7)
+
+impl Page {
+    fn export_to(&self, answer: DialogResult) -> String {
+        *self.save_as.borrow_mut() = answer;
+        self.click("匯出設定…");
+        self.pump_until("匯出", |p| !p.api().get_export_busy());
+        self.api().get_message().into()
+    }
+
+    fn add_member(&self, id: &str, params: &str) {
+        let sql = "INSERT INTO deployments (id, model_name, kind, provider, model, params) VALUES (?1, 'm', 'api', 'openai', 'x', ?2)";
+        self.conn().execute(sql, [id, params]).unwrap();
+    }
+
+    /// 匯出目錄(資料目錄之外)與其中的檔名。
+    fn out_dir(&self) -> PathBuf {
+        let d = self.dir.join("out");
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn export_writes_the_current_configuration_and_replaces_the_chosen_file() {
+    let p = setup("export").open();
+    p.add_member("a", "{}");
+    let out = p.out_dir();
+    let file = out.join("設定 1.yaml");
+    std::fs::write(&file, "舊內容".repeat(1000)).unwrap();
+    let m = p.export_to(Ok(Some(file.clone())));
+    assert!(m.contains(file.to_str().unwrap()) && !p.api().get_message_error(), "{m}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), settings::export(&p.conn()).unwrap());
+    assert_eq!(names(&out), ["設定 1.yaml"], "不留暫存檔");
+    let name = p.save_names.borrow()[0].clone();
+    assert!(name.starts_with("spillway-config-") && name.ends_with("Z.yaml"), "{name}");
+}
+
+#[test]
+fn cancelling_the_export_changes_nothing() {
+    let p = setup("export-cancel").open();
+    assert_eq!(p.export_to(Ok(None)), "");
+    assert!(p.export_to(Err(DialogError::Busy)).contains("已有對話框開啟"));
+}
+
+#[test]
+fn a_refused_or_failed_export_keeps_the_existing_file() {
+    let p = setup("export-refused").open();
+    let out = p.out_dir();
+    let missing = out.join("no-such-dir").join("a.yaml");
+    let m = p.export_to(Ok(Some(missing)));
+    assert!(m.contains("沒有匯出") && p.api().get_message_error(), "{m}");
+
+    // 舊列直接寫入資料庫:管理 API 會擋下這種值
+    p.add_member("bad", r#"{"h": "Bearer zzz-value"}"#);
+    let file = out.join("keep.yaml");
+    std::fs::write(&file, "原檔").unwrap();
+    let m = p.export_to(Ok(Some(file.clone())));
+    assert!(m.contains("bad") && !m.contains("zzz-value"), "{m}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "原檔");
+    assert_eq!(names(&out), ["keep.yaml"]);
 }
