@@ -399,7 +399,6 @@ fn same_page_is_not_asked() {
 }
 
 /// 提示的按鈕就是 Slint callback:在 callback 內呼叫 `resume` 不得 panic,也不得被忽略。
-/// 外層是主視窗自己的 `page-selected` 時(callback 執行中)也一樣。
 #[test]
 fn resume_works_from_inside_callbacks() {
     let g = Guarded::new("leave-callback");
@@ -417,6 +416,48 @@ fn resume_works_from_inside_callbacks() {
     ElementHandle::find_by_accessible_label(&prompt, "新增").next().unwrap().mock_single_click(PointerEventButton::Left);
     assert_eq!(g.take_log(), ["ask Overview", "navigate Members f", "shown Members"]);
     assert_eq!(g.ui.get_page(), 1);
+}
+
+/// 驗收 F4:主視窗自己的 `page-selected`、`navigate` 還在執行時呼叫 `resume` 也有效(Slint 會忽略執行中再觸發的同一個 callback)。
+#[test]
+fn resume_works_while_the_shell_callback_is_running() {
+    struct Immediate(Cell<bool>);
+    impl PageController for Immediate {
+        fn id(&self) -> PageId {
+            PageId::Overview
+        }
+        fn can_leave(&self, _ui: &MainWindow, resume: Rc<dyn Fn()>) -> bool {
+            if self.0.replace(false) {
+                resume();
+                return false;
+            }
+            true
+        }
+    }
+    i_slint_backend_testing::init_no_event_loop();
+    for (tag, switch) in [
+        ("leave-nested-select", &(|ui: &MainWindow| ui.invoke_page_selected(4)) as &dyn Fn(&MainWindow)),
+        ("leave-nested-navigate", &|ui: &MainWindow| ui.invoke_navigate(4, "f".into())),
+    ] {
+        let d = home(tag);
+        let ui = MainWindow::new().unwrap();
+        wire_full(&ui, ctx(&d), vec![Rc::new(Immediate(Cell::new(true)))]);
+        switch(&ui);
+        assert_eq!(ui.get_page(), 4, "{tag}");
+        std::fs::remove_dir_all(&d).ok();
+    }
+}
+
+/// 驗收 F1:最小化的視窗仍算「可見」,擋下結束時要還原,否則看不到提示。
+#[test]
+fn blocked_quit_restores_a_minimized_window() {
+    let g = Guarded::new("leave-minimized");
+    let quit = Quit::new(&g.ui, g.pages.clone(), || {}, || {});
+    g.ui.show().unwrap();
+    g.ui.window().set_minimized(true);
+    assert!(g.ui.window().is_minimized());
+    assert!(!quit.request());
+    assert!(g.ui.window().is_visible() && !g.ui.window().is_minimized());
 }
 
 /// 結束的判斷:擋下(主視窗隱藏時先顯示)、放行、進行中再按一次。

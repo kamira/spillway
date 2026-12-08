@@ -141,7 +141,7 @@ mod imp {
             nMaxFile: file.len() as u32,
             lpstrTitle: title.as_ptr(),
             lpstrDefExt: ext.map_or(null(), <[u16]>::as_ptr),
-            // NOCHANGEDIR:對話框不得改變本行程的目前目錄
+            // NOCHANGEDIR:另存新檔不改變本行程的目前目錄。對開啟舊檔可能無效,本程式不得依賴目前目錄
             Flags: OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_HIDEREADONLY | OFN_PATHMUSTEXIST | if save { OFN_OVERWRITEPROMPT } else { OFN_FILEMUSTEXIST },
             ..Default::default()
         };

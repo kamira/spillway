@@ -136,7 +136,7 @@ impl Quit {
         Rc::new(Quit { ui: ui.as_weak(), pages, started: Cell::new(false), begin: Box::new(begin), force: Box::new(force) })
     }
 
-    /// 要求結束。回 `false` 表示目前頁擋下(主視窗隱藏時先顯示,否則看不到提示);之後由該頁的 `resume` 重做。
+    /// 要求結束。回 `false` 表示目前頁擋下(主視窗隱藏或最小化時先顯示,否則看不到提示);之後由該頁的 `resume` 重做。
     pub fn request(self: &Rc<Self>) -> bool {
         if self.started.get() {
             (self.force)();
@@ -148,6 +148,10 @@ impl Quit {
                 q.request();
             });
             if !self.pages.can_leave(&ui, Page::from_index(ui.get_page()), resume) {
+                // 最小化的視窗仍算可見,show() 不會還原它
+                if ui.window().is_minimized() {
+                    ui.window().set_minimized(false);
+                }
                 if !ui.window().is_visible() {
                     let _ = ui.show();
                 }
