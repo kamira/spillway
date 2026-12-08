@@ -1,7 +1,7 @@
 //! D-4 MCP 設定的控制器(CHG-20261207-03 T5)。歸屬:D-4 MCP 設定 的分頁 CHG——只有該 CHG 修改本檔。
 //!
-//! 設定內容由 `spillway_core::store::mcp` 產生;群組名稱經資料服務查詢。系統對話框與專案資料夾的檔案讀寫都在背景
-//! 執行緒([`Runner`]),結果回到 GUI 執行緒後以 `with_current` 找到本控制器。寫入只有一條路:
+//! 設定內容由 `spillway_core::store::mcp` 產生;群組名稱經資料服務查詢。系統對話框與專案資料夾的檔案讀寫都不在
+//! GUI 執行緒([`crate::dialogs`]、[`Runner`]),結果回到 GUI 執行緒後以 `with_current` 找到本控制器。寫入只有一條路:
 //! 預覽(`replan`)→ 使用者按「寫入」→ [`mcp::apply`]。既有檔案的內容不進日誌。
 
 use std::cell::{Cell, RefCell};
@@ -16,9 +16,10 @@ use spillway_core::store::mcp::{self, DiffKind, Format, Severity, StdioCommand, 
 
 use super::{PageContext, PageController, PageId};
 use crate::data::{DataService, Domain};
+use crate::dialogs::{self, DialogResult, Filters};
 use crate::settings::SettingsFile;
 use crate::view::GatewayStatus;
-use crate::{MainWindow, McpApi, McpDiffLine, McpNote, ViewState};
+use crate::{MainWindow, McpApi, McpDiffLine, McpNote, McpReferenceApi, McpReferenceRow, McpReferenceWindow, ViewState};
 
 const NO_ENDPOINT: &str = "此版閘道尚未提供 MCP 端點,無法取得連線狀態";
 /// 單行差異的顯示上限(字元)。既有檔案可能是一整行 JSON,過長的文字會卡住排版。
@@ -28,21 +29,27 @@ const MAX_LINE: usize = 20_000;
 pub type Job = Box<dyn FnOnce() -> Box<dyn FnOnce() + Send> + Send>;
 pub type Runner = Rc<dyn Fn(Job)>;
 
-/// 系統的檔案對話框。在背景執行緒呼叫,可以阻塞;使用者取消時回 `None`。
-pub trait McpDialogs: Send + Sync {
-    fn pick_folder(&self, initial: Option<&Path>) -> std::io::Result<Option<PathBuf>>;
-    fn save_file(&self, default_name: &str) -> std::io::Result<Option<PathBuf>>;
+pub type Picked = Box<dyn FnOnce(DialogResult) + Send>;
+
+/// 系統的檔案對話框;立即返回,結果以 `done` 回到 GUI 執行緒(契約同 [`crate::dialogs`])。測試以假物件代替。
+pub trait McpDialogs {
+    fn pick_folder(&self, initial: Option<&Path>, done: Picked);
+    fn save_file(&self, default_name: &str, done: Picked);
 }
 
-/// T6 接上 `spillway-platform` 的系統對話框前的暫代實作:一律回報不支援。
-struct NoDialogs;
+struct SystemDialogs;
 
-impl McpDialogs for NoDialogs {
-    fn pick_folder(&self, _: Option<&Path>) -> std::io::Result<Option<PathBuf>> {
-        Err(std::io::ErrorKind::Unsupported.into())
+impl McpDialogs for SystemDialogs {
+    fn pick_folder(&self, initial: Option<&Path>, done: Picked) {
+        dialogs::pick_folder("選擇專案資料夾", initial, done);
     }
-    fn save_file(&self, _: &str) -> std::io::Result<Option<PathBuf>> {
-        Err(std::io::ErrorKind::Unsupported.into())
+    fn save_file(&self, default_name: &str, done: Picked) {
+        let filters: Filters = if default_name.ends_with(".toml") {
+            &[("TOML 檔案 (*.toml)", "*.toml"), ("所有檔案 (*.*)", "*.*")]
+        } else {
+            &[("JSON 檔案 (*.json)", "*.json"), ("所有檔案 (*.*)", "*.*")]
+        };
+        dialogs::save_file("另存 MCP 設定", default_name, filters, done);
     }
 }
 
@@ -63,7 +70,7 @@ fn bridge_command() -> StdioCommand {
 }
 
 struct Inner {
-    dialogs: Arc<dyn McpDialogs>,
+    dialogs: Rc<dyn McpDialogs>,
     run: Runner,
     stdio: StdioCommand,
     stdio_missing: bool,
@@ -78,6 +85,7 @@ struct Inner {
     plan: RefCell<Option<Arc<WritePlan>>>,
     /// 預覽的序號:只接受最後一次要求的結果。
     seq: Cell<u64>,
+    reference: RefCell<Reference>,
 }
 
 pub struct McpController {
@@ -102,13 +110,13 @@ fn with_current(f: impl FnOnce(&MainWindow, &Inner)) {
 
 impl Default for McpController {
     fn default() -> Self {
-        McpController::with_parts(Arc::new(NoDialogs), thread_runner(), bridge_command())
+        McpController::with_parts(Rc::new(SystemDialogs), thread_runner(), bridge_command())
     }
 }
 
 impl McpController {
     /// 測試以假的對話框與手動執行的背景工作建立。
-    pub fn with_parts(dialogs: Arc<dyn McpDialogs>, run: Runner, stdio: StdioCommand) -> McpController {
+    pub fn with_parts(dialogs: Rc<dyn McpDialogs>, run: Runner, stdio: StdioCommand) -> McpController {
         McpController {
             inner: Rc::new(Inner {
                 dialogs,
@@ -125,6 +133,7 @@ impl McpController {
                 folder: RefCell::default(),
                 plan: RefCell::default(),
                 seq: Cell::default(),
+                reference: RefCell::default(),
             }),
         }
     }
@@ -132,6 +141,11 @@ impl McpController {
     /// 開啟寫入對話框並預覽 `dir`。
     pub fn choose_folder(&self, ui: &MainWindow, dir: PathBuf) {
         self.inner.choose_folder(ui, dir);
+    }
+
+    /// 已建立的介面參考視窗。
+    pub fn reference_window(&self) -> Option<McpReferenceWindow> {
+        self.inner.reference_window()
     }
 }
 
@@ -160,6 +174,7 @@ impl PageController for McpController {
         api.on_variant_selected(|i| with_current(|ui, c| c.select_variant(ui, i)));
         api.on_save_as(|| with_current(|ui, c| c.save_as(ui)));
         api.on_write(|| with_current(|ui, c| c.write(ui)));
+        api.on_open_reference(|| with_current(|ui, c| c.open_reference(ui)));
         api.on_browse(|| with_current(|ui, c| c.pick_folder(ui)));
         api.on_confirm(|| with_current(|ui, c| c.confirm(ui)));
         api.on_cancel(|| with_current(|ui, c| c.close_dialog(ui)));
@@ -174,6 +189,7 @@ impl PageController for McpController {
     fn on_data_changed(&self, ui: &MainWindow, domain: Domain) {
         if domain == Domain::Routes {
             self.inner.load_groups(ui);
+            self.inner.load_reference();
         }
     }
 
@@ -184,6 +200,7 @@ impl PageController for McpController {
         };
         self.inner.running_port.set(port);
         self.inner.render(ui);
+        self.inner.load_reference();
     }
 }
 
@@ -315,20 +332,30 @@ impl Inner {
         if !self.begin_system_dialog(ui) {
             return;
         }
-        let dialogs = self.dialogs.clone();
+        self.dialogs.save_file(
+            name,
+            Box::new(move |picked| {
+                with_current(|ui, c| match picked {
+                    Ok(Some(path)) => c.save_to(path, v.content),
+                    Ok(None) => ui.global::<McpApi>().set_busy(false),
+                    Err(e) => {
+                        ui.global::<McpApi>().set_busy(false);
+                        c.say(ui, &format!("無法另存新檔:{e}"), true);
+                    }
+                });
+            }),
+        );
+    }
+
+    fn save_to(&self, path: PathBuf, content: String) {
         (self.run)(Box::new(move || {
-            let result = match dialogs.save_file(name) {
-                Ok(Some(path)) => mcp::save_copy(&path, &v.content).map(|()| Some(path)).map_err(|e| e.to_string()),
-                Ok(None) => Ok(None),
-                Err(e) => Err(format!("無法開啟另存新檔對話框:{e}")),
-            };
+            let result = mcp::save_copy(&path, &content);
             Box::new(move || {
                 with_current(|ui, c| {
                     ui.global::<McpApi>().set_busy(false);
                     match result {
-                        Ok(Some(path)) => c.say(ui, &format!("已儲存 {}", path.display()), false),
-                        Ok(None) => {}
-                        Err(e) => c.say(ui, &e, true),
+                        Ok(()) => c.say(ui, &format!("已儲存 {}", path.display()), false),
+                        Err(e) => c.say(ui, &e.to_string(), true),
                     }
                 });
             })
@@ -360,23 +387,23 @@ impl Inner {
         if !self.begin_system_dialog(ui) {
             return;
         }
-        let (dialogs, initial) = (self.dialogs.clone(), self.folder.borrow().clone());
+        let initial = self.folder.borrow().clone();
         // 從寫入對話框的「瀏覽…」開啟時,對話框若先被取消,選到的資料夾就不再使用
         let from_dialog = ui.global::<McpApi>().get_dialog_open();
-        (self.run)(Box::new(move || {
-            let result = dialogs.pick_folder(initial.as_deref());
-            Box::new(move || {
+        self.dialogs.pick_folder(
+            initial.as_deref(),
+            Box::new(move |picked| {
                 with_current(|ui, c| {
                     let api = ui.global::<McpApi>();
                     api.set_busy(false);
                     if from_dialog && !api.get_dialog_open() {
                         return;
                     }
-                    match result {
+                    match picked {
                         Ok(Some(dir)) => c.choose_folder(ui, dir),
                         Ok(None) => {}
                         Err(e) => {
-                            let text = format!("無法開啟選擇資料夾對話框:{e}");
+                            let text = format!("無法選擇資料夾:{e}");
                             if from_dialog {
                                 api.set_dialog_error(text.into());
                             } else {
@@ -385,8 +412,8 @@ impl Inner {
                         }
                     }
                 });
-            })
-        }));
+            }),
+        );
     }
 
     fn choose_folder(&self, ui: &MainWindow, dir: PathBuf) {
@@ -581,4 +608,186 @@ pub fn reference(catalog: &Value) -> Vec<RefCategory> {
         RefCategory { title: "通知", items: notifications.collect() },
         RefCategory { title: "錯誤碼", items: errors },
     ]
+}
+
+/// 介面參考視窗的狀態。視窗第一次開啟時建立,之後只顯示或隱藏,所以只會有一個。
+struct Reference {
+    window: Option<McpReferenceWindow>,
+    group: String,
+    categories: Vec<RefCategory>,
+    expanded: [bool; 4],
+    /// (分類, 項目)
+    selected: (usize, usize),
+}
+
+impl Default for Reference {
+    fn default() -> Self {
+        Reference {
+            window: None,
+            group: mcp::ALL_GROUP.to_owned(),
+            categories: vec![],
+            expanded: [true, true, false, false],
+            selected: (0, 0),
+        }
+    }
+}
+
+impl Inner {
+    fn reference_window(&self) -> Option<McpReferenceWindow> {
+        self.reference.borrow().window.as_ref().map(|w| w.clone_strong())
+    }
+
+    fn open_reference(&self, ui: &MainWindow) {
+        let w = match self.reference_window() {
+            Some(w) => w,
+            None => match McpReferenceWindow::new() {
+                Ok(w) => {
+                    self.wire_reference(&w);
+                    w
+                }
+                Err(e) => return self.say(ui, &format!("無法開啟介面參考:{e}"), true),
+            },
+        };
+        if !w.window().is_visible() {
+            self.reference.borrow_mut().group = self.group.borrow().clone();
+        }
+        if let Err(e) = w.show() {
+            return self.say(ui, &format!("無法開啟介面參考:{e}"), true);
+        }
+        w.window().set_minimized(false);
+        self.load_reference();
+    }
+
+    fn wire_reference(&self, w: &McpReferenceWindow) {
+        let api = w.global::<McpReferenceApi>();
+        api.on_group_selected(|i| {
+            with_current(|_, c| {
+                let Some(w) = c.reference_window() else { return };
+                let name = w.global::<McpReferenceApi>().get_groups().row_data(i.max(0) as usize);
+                if let Some(name) = name {
+                    c.reference.borrow_mut().group = name.into();
+                    c.load_reference();
+                }
+            });
+        });
+        api.on_row_clicked(|category, item| {
+            with_current(|_, c| {
+                let category = (category.max(0) as usize).min(3);
+                {
+                    let mut r = c.reference.borrow_mut();
+                    match usize::try_from(item) {
+                        Ok(i) => r.selected = (category, i),
+                        Err(_) => r.expanded[category] = !r.expanded[category],
+                    }
+                }
+                c.show_reference();
+            });
+        });
+        api.on_step(|delta| {
+            with_current(|_, c| {
+                c.reference.borrow_mut().step(delta);
+                c.show_reference();
+            });
+        });
+        api.on_retry(|| with_current(|_, c| c.load_reference()));
+        let weak = w.as_weak();
+        api.on_close(move || {
+            if let Some(w) = weak.upgrade() {
+                let _ = w.hide();
+            }
+        });
+        self.reference.borrow_mut().window = Some(w.clone_strong());
+    }
+
+    /// 視窗開著時重新查詢目錄;群組已刪除時改用 `all`。
+    fn load_reference(&self) {
+        let Some(w) = self.reference_window().filter(|w| w.window().is_visible()) else { return };
+        let Some(data) = self.data.borrow().clone() else {
+            w.global::<McpReferenceApi>().set_state(ViewState::Empty);
+            return;
+        };
+        let (group, port) = (self.reference.borrow().group.clone(), self.port());
+        data.query(
+            move |conn| {
+                let group = if mcp::group_exists(conn, &group)? { group } else { mcp::ALL_GROUP.to_owned() };
+                Ok((mcp::catalog(conn, &group, port, "spillway-rs")?, group))
+            },
+            |result| {
+                with_current(|_, c| {
+                    let Some(w) = c.reference_window() else { return };
+                    let api = w.global::<McpReferenceApi>();
+                    let (catalog, group) = match result {
+                        Ok(r) => r,
+                        Err(e) => {
+                            api.set_state(ViewState::Error);
+                            api.set_state_message(format!("讀取失敗:{e}").into());
+                            return;
+                        }
+                    };
+                    let names: Vec<SharedString> = catalog["connection"]["groups"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|g| g["name"].as_str().map(Into::into))
+                        .collect();
+                    let index = names.iter().position(|n| *n == group).unwrap_or(0);
+                    if !api.get_groups().iter().eq(names.iter().cloned()) {
+                        api.set_groups(strings(names.into_iter()));
+                    }
+                    api.set_group_index(index as i32);
+                    api.set_state(ViewState::Ready);
+                    {
+                        let mut r = c.reference.borrow_mut();
+                        r.group = group;
+                        r.categories = reference(&catalog);
+                    }
+                    c.show_reference();
+                });
+            },
+        );
+    }
+
+    fn show_reference(&self) {
+        let Some(w) = self.reference_window() else { return };
+        let api = w.global::<McpReferenceApi>();
+        let r = self.reference.borrow();
+        api.set_rows(ModelRc::new(VecModel::from(r.rows())));
+        let (c, i) = r.selected;
+        let Some((category, item)) = r.categories.get(c).and_then(|c| Some((c.title, c.items.get(i)?))) else { return };
+        api.set_breadcrumb(format!("{category} › {}", item.name).into());
+        api.set_content(item.text.as_str().into());
+    }
+}
+
+impl Reference {
+    fn rows(&self) -> Vec<McpReferenceRow> {
+        let mut out = vec![];
+        for (c, category) in self.categories.iter().enumerate() {
+            let expanded = self.expanded[c];
+            let row = |item: i32, text: &str, selected| McpReferenceRow {
+                category: c as i32,
+                item,
+                header: item < 0,
+                expanded,
+                selected,
+                text: text.into(),
+            };
+            out.push(row(-1, category.title, false));
+            if expanded {
+                out.extend(category.items.iter().enumerate().map(|(i, it)| row(i as i32, &it.name, self.selected == (c, i))));
+            }
+        }
+        out
+    }
+
+    /// 鍵盤上下鍵:移到前一個或下一個項目,並展開它所在的分類。
+    fn step(&mut self, delta: i32) {
+        let all: Vec<(usize, usize)> =
+            self.categories.iter().enumerate().flat_map(|(c, cat)| (0..cat.items.len()).map(move |i| (c, i))).collect();
+        let now = all.iter().position(|p| *p == self.selected).unwrap_or(0);
+        if let Some(&next) = now.checked_add_signed(delta as isize).and_then(|i| all.get(i)) {
+            self.selected = next;
+            self.expanded[next.0] = true;
+        }
+    }
 }
