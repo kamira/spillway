@@ -11,7 +11,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde_json::{Map, Number, Value};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
-use spillway_core::store::members::{self, Budget, Cardinality, KINDS, Member, MemberError, Model, Module, QuotaRow, Stored};
+use spillway_core::quota::{self, MemberQuota};
+use spillway_core::store::members::{self, Budget, Cardinality, KINDS, Member, MemberError, Model, Module, Stored};
+use spillway_core::time::OffsetDateTime;
 use spillway_platform::Secret;
 use spillway_platform::credentials::{CredError, CredentialStore, KeyringRef, KeyringStore, RawCredentials};
 
@@ -127,7 +129,7 @@ impl PageController for MembersController {
 
 struct Row {
     stored: Stored,
-    quota: QuotaRow,
+    quota: MemberQuota,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -234,8 +236,8 @@ impl Inner {
             |c| {
                 let tx = c.unchecked_transaction()?; // 兩個查詢看到同一個版本
                 let list = members::list(&tx)?;
-                let mut quota: BTreeMap<String, QuotaRow> =
-                    members::quota_rows_now(&tx)?.into_iter().map(|q| (q.id.clone(), q)).collect();
+                let mut quota: BTreeMap<String, MemberQuota> =
+                    quota::member_quota_rows(&tx, OffsetDateTime::now_utc())?.into_iter().map(|q| (q.id.clone(), q)).collect();
                 Ok(list
                     .into_iter()
                     .filter_map(|stored| quota.remove(&stored.member.id).map(|quota| Row { stored, quota }))
@@ -1021,14 +1023,14 @@ fn item(r: &Row) -> MembersItem {
     MembersItem { id: r.stored.member.id.as_str().into(), note: note.into(), state }
 }
 
-/// `2026-12-07T10:00:00Z` → `2026-12-07 10:00 UTC`。
-fn utc(iso: &str) -> String {
-    format!("{} UTC", iso.get(..16).unwrap_or(iso).replace('T', " "))
+/// `2026-12-07 10:00 UTC`(額度模組的時間一律為 UTC)。
+fn utc(t: OffsetDateTime) -> String {
+    format!("{:04}-{:02}-{:02} {:02}:{:02} UTC", t.year(), u8::from(t.month()), t.day(), t.hour(), t.minute())
 }
 
-fn detail(q: &QuotaRow) -> String {
+fn detail(q: &MemberQuota) -> String {
     let mut parts = Vec::new();
-    if let Some(until) = &q.cooling_until {
+    if let Some(until) = q.cooling_until {
         let why = match q.cooling_reason.as_deref() {
             Some("quota_exhausted") => "額度用完",
             Some("rate_limited") => "限流",
@@ -1040,7 +1042,7 @@ fn detail(q: &QuotaRow) -> String {
     parts.push(format!("{span}已用 {}", usd(q.period_spend)));
     if let Some(r) = q.remaining {
         parts.push(format!("剩餘 {}", usd(r)));
-        if let Some(next) = &q.next_reset {
+        if let Some(next) = q.next_reset {
             parts.push(format!("{} 重置", utc(next)));
         }
     }

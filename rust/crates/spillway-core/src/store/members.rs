@@ -1,9 +1,8 @@
 //! 成員(D-2 分頁;CHG-20261207-01 T1–T3)。歸屬:D-2 成員的分頁 CHG。
 //!
 //! 移植自 Python 版,行為以它為準(`tests/parity/test_cross_members.py` 交叉驗證):
-//! - 讀寫:`store/repo.py` 的 deployments、deployment_tags、budgets、cooldowns;
+//! - 讀寫:`store/repo.py` 的 deployments、deployment_tags、budgets(剩餘額度與冷卻在 `crate::quota`);
 //! - 寫入驗證:`api/admin/models.py`、`secrets.py`、`adapters/base/signals.py`、`credentials.py`(桌面不經 HTTP,所以驗證放在寫入函式內);
-//! - 剩餘額度:`quota.member_quota_rows` 的額度與冷卻欄位;
 //! - 模組清單:五個內建模組的 manifest 欄位與 `models.yaml`(編譯期讀入,不複製第二份)。
 //!
 //! 刻意的差異:`update` 先比對載入時的內容,別處改過就拒絕(決策 13);JSON 欄未改時沿用原文(決策 14);
@@ -17,7 +16,6 @@ use std::sync::OnceLock;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Map, Value};
 use spillway_platform::credentials::KeyringRef;
-use time::{Date, Duration, Month, OffsetDateTime, Time, UtcOffset};
 
 pub const KINDS: [&str; 3] = ["cli", "api", "local"];
 pub const EFFORTS: [&str; 5] = ["none", "low", "medium", "high", "max"];
@@ -628,141 +626,6 @@ fn validate_signals(signals: &Value) -> Result<(), MemberError> {
         }
     }
     Ok(())
-}
-
-// ================================================================ 剩餘額度與冷卻(spec 5.1、5.3、9.2.4)
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct QuotaRow {
-    pub id: String,
-    pub budget_type: Option<String>,
-    pub limit_amount: Option<f64>,
-    pub window: Option<String>,
-    /// 本期起點與下一個重置點;`window = none` 時皆為 `None`。
-    pub period_start: Option<String>,
-    pub next_reset: Option<String>,
-    pub period_spend: f64,
-    /// 無上限時為 `None`。可為負值(已超支)。
-    pub remaining: Option<f64>,
-    pub unlimited: bool,
-    /// 0–1;無上限為 1。
-    pub ratio: f64,
-    /// 冷卻尚未到期時有值。
-    pub cooling_until: Option<String>,
-    pub cooling_reason: Option<String>,
-}
-
-/// UTC ISO 8601,精度到秒(spec 2.1.2)。
-pub fn iso(t: OffsetDateTime) -> String {
-    let t = t.to_offset(UtcOffset::UTC);
-    format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
-        t.year(),
-        u8::from(t.month()),
-        t.day(),
-        t.hour(),
-        t.minute(),
-        t.second()
-    )
-}
-
-/// 本期 `[起點, 下一個重置點)`;`window = none` 為累計,回 `None`。
-pub fn period(b: &Budget, now: OffsetDateTime) -> Option<(OffsetDateTime, OffsetDateTime)> {
-    let today = now.to_offset(UtcOffset::UTC).date();
-    let at = |d: Date| d.with_time(Time::MIDNIGHT).assume_utc();
-    match b.window.as_str() {
-        "daily" => Some((at(today), at(today) + Duration::DAY)),
-        "weekly" => {
-            let start = at(today) - Duration::days(today.weekday().number_days_from_monday().into());
-            Some((start, start + Duration::WEEK))
-        }
-        "monthly" => {
-            let anchor = b.reset_anchor.unwrap_or(1).clamp(1, 28) as u8;
-            let day = |(y, m): (i32, Month)| Date::from_calendar_date(y, m, anchor).expect("1–28 日每個月都有");
-            let this = (today.year(), today.month());
-            let next = |(y, m): (i32, Month)| (if m == Month::December { y + 1 } else { y }, m.next());
-            let prev = |(y, m): (i32, Month)| (if m == Month::January { y - 1 } else { y }, m.previous());
-            let start = if day(this) > today { prev(this) } else { this };
-            Some((at(day(start)), at(day(next(start)))))
-        }
-        _ => None,
-    }
-}
-
-/// 每個成員的剩餘額度與冷卻(依 id);口徑同 Python `member_quota_rows`。查詢數只隨相異期間數增加,與成員數無關。
-pub fn quota_rows(conn: &Connection, now: OffsetDateTime) -> rusqlite::Result<Vec<QuotaRow>> {
-    type Raw = (String, Option<Budget>, Option<String>, Option<String>);
-    let rows: Vec<Raw> = conn
-        .prepare(
-            "SELECT d.id, b.type, b.limit_amount, b.window, b.reset_anchor, c.exhausted_until, c.reason
-             FROM deployments d LEFT JOIN budgets b ON b.deployment_id = d.id
-             LEFT JOIN cooldowns c ON c.deployment_id = d.id ORDER BY d.id",
-        )?
-        .query_map([], |r| {
-            let budget = match r.get::<_, Option<String>>(1)? {
-                None => None,
-                Some(kind) => {
-                    Some(Budget { kind, limit_amount: r.get(2)?, window: r.get(3)?, reset_anchor: r.get(4)? })
-                }
-            };
-            Ok((r.get(0)?, budget, r.get(5)?, r.get(6)?))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    // 沒有額度設定(或 schema v1 只為冷卻而建的列)時以日曆月計花費
-    let default = Budget { kind: "none".into(), limit_amount: None, window: "monthly".into(), reset_anchor: Some(1) };
-    let mut spends: BTreeMap<Option<(String, String)>, BTreeMap<String, f64>> = BTreeMap::new();
-    let now_iso = iso(now);
-    let mut out = Vec::with_capacity(rows.len());
-    for (id, budget, until, reason) in rows {
-        let budget = budget.filter(|b| !(b.kind == "none" && b.window == "none" && b.limit_amount.is_none()));
-        let key = period(budget.as_ref().unwrap_or(&default), now).map(|(s, e)| (iso(s), iso(e)));
-        if !spends.contains_key(&key) {
-            spends.insert(key.clone(), spend(conn, key.as_ref())?);
-        }
-        let period_spend = spends[&key].get(&id).copied().unwrap_or(0.0);
-        let limit = budget.as_ref().filter(|b| b.kind != "none").and_then(|b| b.limit_amount);
-        let remaining = limit.map(|l| l - period_spend);
-        let ratio = match (limit, remaining) {
-            (Some(l), Some(r)) if l > 0.0 => (r / l).clamp(0.0, 1.0),
-            (Some(_), _) => 0.0,
-            _ => 1.0,
-        };
-        let cooling_until = until.filter(|u| *u > now_iso);
-        let (period_start, next_reset) = key.unzip();
-        out.push(QuotaRow {
-            id,
-            budget_type: budget.as_ref().map(|b| b.kind.clone()),
-            limit_amount: budget.as_ref().and_then(|b| b.limit_amount),
-            window: budget.map(|b| b.window),
-            period_start,
-            next_reset,
-            period_spend,
-            remaining,
-            unlimited: limit.is_none(),
-            ratio,
-            cooling_reason: reason.filter(|_| cooling_until.is_some()),
-            cooling_until,
-        });
-    }
-    Ok(out)
-}
-
-/// 同 [`quota_rows`],以目前時間計算(呼叫端不必相依 `time`)。
-pub fn quota_rows_now(conn: &Connection) -> rusqlite::Result<Vec<QuotaRow>> {
-    quota_rows(conn, OffsetDateTime::now_utc())
-}
-
-/// 各成員在期間內的 `cost_usd` 加總(不分 status,NULL 不計)。
-fn spend(conn: &Connection, range: Option<&(String, String)>) -> rusqlite::Result<BTreeMap<String, f64>> {
-    let head = "SELECT deployment_id, TOTAL(cost_usd) FROM usage_ledger WHERE deployment_id IS NOT NULL";
-    let tail = "GROUP BY deployment_id";
-    let map = |r: &Row| Ok((r.get(0)?, r.get(1)?));
-    match range {
-        None => conn.prepare(&format!("{head} {tail}"))?.query_map([], map)?.collect(),
-        Some((s, e)) => {
-            conn.prepare(&format!("{head} AND ts >= ?1 AND ts < ?2 {tail}"))?.query_map([s, e], map)?.collect()
-        }
-    }
 }
 
 // ================================================================ 模組與可用模型(spec 7.6、10.2)
