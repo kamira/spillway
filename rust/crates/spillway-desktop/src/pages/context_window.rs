@@ -116,7 +116,10 @@ pub(super) fn open(main: &MainWindow, data: DataService, clock: Clock, q: &Ledge
     });
     api.on_related_logs(move || {
         if let Some((w, main)) = find(key).and_then(|w| w.main.upgrade().map(|m| (w, m))) {
-            // 主視窗可能已縮到系統匣或最小化
+            // 主視窗可能已縮到系統匣、最小化,或被本視窗蓋住。Slint 沒有「移到最前面」:看得到時先最小化再還原,系統會把它帶到前面
+            if main.window().is_visible() {
+                main.window().set_minimized(true);
+            }
             let _ = main.show();
             main.window().set_minimized(false);
             open_related_logs(&main, w.id.get());

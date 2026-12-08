@@ -324,6 +324,13 @@ fn external_writes_on_later_pages_only_update_the_count() {
 }
 
 #[test]
+fn table_fits_without_horizontal_scrolling() {
+    let a = App::start("fit", |c| many(c, 60));
+    let table = ElementHandle::find_by_accessible_label(&a.ui, "帳本紀錄").next().unwrap();
+    assert!(a.items()[0].size().width <= table.size().width - 2.0, "列 {:?},表格 {:?}", a.items()[0].size(), table.size());
+}
+
+#[test]
 fn time_header_toggles_the_order() {
     let a = App::start("sort", |c| many(c, 120));
     a.click("下一頁");
