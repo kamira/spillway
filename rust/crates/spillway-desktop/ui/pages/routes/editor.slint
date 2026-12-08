@@ -272,50 +272,51 @@ component SlotView inherits Rectangle {
     }
 }
 
-export component RoutesEditor inherits VerticalLayout {
-    spacing: 10px;
-    if RoutesApi.dirty: Rectangle {
-        border-width: 1px;
-        border-color: Theme.line;
-        border-radius: 4px;
-        background: Theme.warning-bg;
-        HorizontalLayout {
-            padding: 8px;
-            padding-left: 12px;
-            spacing: 10px;
-            Text {
-                text: "\u{E7BA}";
-                font-family: Theme.icons;
-                color: Theme.warning-ink;
-                vertical-alignment: center;
-                accessible-role: none;
-            }
+// 有未儲存的變更(spec 10.1.3);放在捲動區之外
+export component RoutesUnsaved inherits Rectangle {
+    border-width: 1px;
+    border-color: Theme.line;
+    border-radius: 4px;
+    background: Theme.warning-bg;
+    HorizontalLayout {
+        padding: 8px;
+        padding-left: 12px;
+        spacing: 10px;
+        Text {
+            text: "\u{E7BA}";
+            font-family: Theme.icons;
+            color: Theme.warning-ink;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
 
-            Text {
-                text: "有未儲存的變更";
-                font-weight: 600;
-                color: Theme.warning-ink;
-                vertical-alignment: center;
-            }
+        Text {
+            text: "有未儲存的變更";
+            font-weight: 600;
+            color: Theme.warning-ink;
+            vertical-alignment: center;
+        }
 
-            Text {
-                text: RoutesApi.note + "離開此頁前會提示。";
-                color: Theme.warning-ink;
-                vertical-alignment: center;
-                horizontal-stretch: 1;
-                wrap: word-wrap;
-            }
+        Text {
+            text: RoutesApi.note + "離開此頁前會提示。";
+            color: Theme.warning-ink;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            wrap: word-wrap;
+        }
 
-            Button {
-                text: "儲存";
-                accessible-label: "儲存變更";
-                clicked => {
-                    RoutesApi.save();
-                }
+        Button {
+            text: "儲存";
+            accessible-label: "儲存變更";
+            clicked => {
+                RoutesApi.save();
             }
         }
     }
+}
 
+export component RoutesEditor inherits VerticalLayout {
+    spacing: 10px;
     FormRow {
         label: "目標";
         Text {
