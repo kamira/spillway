@@ -5,13 +5,19 @@
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use crate::data::DataService;
 use crate::view::GatewayStatus;
 
 pub const GRACE: Duration = Duration::from_secs(30);
+/// 強制結束後留給執行期收尾的時間。
+const TAIL: Duration = Duration::from_secs(1);
+/// 登出與關機時資料服務與閘道合計的時限(CHG-20261208-02 決策 7)。沒有可見視窗的程式處理 `WM_ENDSESSION`
+/// 超過 5 秒會被終止(見 `spillway_platform::SessionEndWatcher`),留 1 秒餘裕。
+pub const SESSION_END_LIMIT: Duration = Duration::from_secs(4);
 
 #[derive(Clone)]
 pub struct GatewayConfig {
@@ -24,8 +30,24 @@ pub struct GatewayConfig {
 
 pub type Notify = Arc<dyn Fn(GatewayStatus) + Send + Sync>;
 
+/// 關閉的時限:等待進行中請求的時間、執行期收尾的時間。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Limits {
+    grace: Duration,
+    tail: Duration,
+}
+
+impl Limits {
+    /// 把 `total` 分成兩段,合計不超過 `total`;收尾占八分之一,至多 [`TAIL`]。
+    fn within(total: Duration, grace: Duration) -> Limits {
+        let tail = TAIL.min(total / 8);
+        Limits { grace: grace.min(total - tail), tail }
+    }
+}
+
 pub struct Gateway {
-    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    grace: Duration,
+    stop: Option<tokio::sync::oneshot::Sender<Limits>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -36,22 +58,23 @@ impl Gateway {
     }
 
     fn start_with(cfg: GatewayConfig, notify: Notify, pause: Arc<PauseState>) -> Gateway {
-        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<Limits>();
+        let grace = cfg.grace;
         let thread = std::thread::Builder::new()
             .name("spillway-gateway".into())
             .spawn(move || run(cfg, notify, pause, stop_rx))
             .expect("無法建立閘道執行緒");
-        Gateway { stop: Some(stop_tx), thread: Some(thread) }
+        Gateway { grace, stop: Some(stop_tx), thread: Some(thread) }
     }
 
     /// 正常關閉並等背景執行緒結束(至多 grace 再加收尾時間)。
     pub fn shutdown(mut self) {
-        self.stop_and_join();
+        self.stop_and_join(Limits { grace: self.grace, tail: TAIL });
     }
 
-    fn stop_and_join(&mut self) {
+    fn stop_and_join(&mut self, limits: Limits) {
         if let Some(tx) = self.stop.take() {
-            let _ = tx.send(());
+            let _ = tx.send(limits);
         }
         if let Some(t) = self.thread.take() {
             let _ = t.join();
@@ -61,7 +84,7 @@ impl Gateway {
 
 impl Drop for Gateway {
     fn drop(&mut self) {
-        self.stop_and_join();
+        self.stop_and_join(Limits { grace: self.grace, tail: TAIL });
     }
 }
 
@@ -154,14 +177,48 @@ impl GatewayHost {
     /// 正常關閉並等待(至多 grace 再加收尾時間);進行中的 `restart` 不會再啟動新的閘道。重複呼叫無害。
     pub fn shutdown(&self) {
         self.closed.store(true, Ordering::SeqCst);
-        let gw = self.slot.lock().unwrap().take();
-        if let Some(gw) = gw {
+        // 關閉期間持有 slot:同時呼叫的另一方(例如「結束」途中登出)等得到同一次關閉
+        let mut slot = self.slot.lock().unwrap();
+        if let Some(gw) = slot.take() {
             gw.shutdown();
         }
     }
+
+    /// 與 [`shutdown`](Self::shutdown) 相同,但最多等 `limit`,時間到就返回(登出與關機用;之後行程應立即結束)。
+    /// 回傳是否已關閉完成。進行中的 `restart` 或「結束」還在等請求時,不縮短它的等待,只等到時限。
+    pub fn shutdown_within(&self, limit: Duration) -> bool {
+        self.closed.store(true, Ordering::SeqCst);
+        let (tx, rx) = mpsc::channel();
+        let h = self.clone();
+        std::thread::spawn(move || {
+            let begun = Instant::now();
+            let mut slot = h.slot.lock().unwrap();
+            if let Some(mut gw) = slot.take() {
+                gw.stop_and_join(Limits::within(limit.saturating_sub(begun.elapsed()), h.cfg.grace));
+            }
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(limit).is_ok()
+    }
 }
 
-fn run(cfg: GatewayConfig, notify: Notify, pause: Arc<PauseState>, stop: tokio::sync::oneshot::Receiver<()>) {
+/// 登出與關機(CHG-20261208-02 T2):同時關閉資料服務與閘道,合計最多 `limit`。回傳是否都已關閉完成。
+pub fn end_session(data: Option<DataService>, gateway: &GatewayHost, limit: Duration) -> bool {
+    let begun = Instant::now();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        if let Some(d) = data {
+            d.shutdown();
+        }
+        let _ = tx.send(());
+    });
+    let gw = gateway.shutdown_within(limit);
+    // recv_timeout(0) 仍會取出已送到的結果
+    let data = rx.recv_timeout(limit.saturating_sub(begun.elapsed())).is_ok();
+    gw && data
+}
+
+fn run(cfg: GatewayConfig, notify: Notify, pause: Arc<PauseState>, stop: tokio::sync::oneshot::Receiver<Limits>) {
     notify(GatewayStatus::Starting);
     let rt = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(rt) => rt,
@@ -171,6 +228,9 @@ fn run(cfg: GatewayConfig, notify: Notify, pause: Arc<PauseState>, stop: tokio::
         }
     };
     let inner_notify = notify.clone();
+    // 沒有經過關閉(伺服器自行結束)時用預設
+    let mut tail = TAIL;
+    let tail_ref = &mut tail;
     let served = rt.block_on(async move {
         let notify = inner_notify;
         let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, cfg.port);
@@ -208,21 +268,23 @@ fn run(cfg: GatewayConfig, notify: Notify, pause: Arc<PauseState>, stop: tokio::
         }
         tokio::select! {
             _ = &mut server => *pause.live.lock().unwrap() = None,
-            _ = stop => {
+            limits = stop => {
+                let limits = limits.unwrap_or(Limits { grace: cfg.grace, tail: TAIL });
+                *tail_ref = limits.tail;
                 let _ = inner_tx.send(());
                 {
                     let mut live = pause.live.lock().unwrap();
                     *live = None;
                     notify(GatewayStatus::Stopping);
                 }
-                if tokio::time::timeout(cfg.grace, &mut server).await.is_err() {
+                if tokio::time::timeout(limits.grace, &mut server).await.is_err() {
                     server.abort();
                 }
             }
         }
         true
     });
-    rt.shutdown_timeout(Duration::from_secs(1));
+    rt.shutdown_timeout(tail);
     // 沒有開始監聽時,最後的狀態停在 Failed(原因要留在狀態列,系統匣的「結束」也要能按)
     if served {
         notify(GatewayStatus::Stopped);
@@ -233,8 +295,6 @@ fn run(cfg: GatewayConfig, notify: Notify, pause: Arc<PauseState>, stop: tokio::
 mod tests {
     use super::*;
     use std::io::{Read, Write};
-    use std::sync::Mutex;
-    use std::time::Instant;
 
     fn home(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("spillway-desktop-gw-{tag}-{}", std::process::id()));
@@ -404,6 +464,79 @@ mod tests {
         let addr = wait_paused(&seen);
         assert!(get(addr, "/v1").starts_with("HTTP/1.1 503"));
         host.shutdown();
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn limits_never_exceed_the_total() {
+        let ms = Duration::from_millis;
+        assert_eq!(Limits::within(SESSION_END_LIMIT, GRACE), Limits { grace: ms(3500), tail: ms(500) });
+        assert_eq!(Limits::within(Duration::from_secs(60), GRACE), Limits { grace: GRACE, tail: TAIL });
+        assert_eq!(Limits::within(Duration::ZERO, GRACE), Limits { grace: Duration::ZERO, tail: Duration::ZERO });
+    }
+
+    /// 在連線上留一個進行中的請求(header 未結束)。
+    fn stuck_request(addr: SocketAddrV4) -> std::net::TcpStream {
+        let mut s = std::net::TcpStream::connect(addr).unwrap();
+        write!(s, "GET /api/settings/context HTTP/1.1\r\nHost: 127.0.0.1\r\n").unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        s
+    }
+
+    /// CHG-20261208-02 T2:有進行中的請求時等到時限附近就返回,不等完整的 grace;之後呼叫立即返回。
+    #[test]
+    fn shutdown_within_returns_by_the_limit() {
+        let (host, seen, d) = host("within");
+        let s = stuck_request(wait_running(&seen));
+        let limit = Duration::from_millis(1600);
+        let t0 = Instant::now();
+        assert!(host.shutdown_within(limit), "時限內強制結束");
+        let took = t0.elapsed();
+        assert!(took >= limit / 2 && took <= limit + Duration::from_millis(300), "{took:?}");
+        assert_eq!(seen.lock().unwrap().last(), Some(&GatewayStatus::Stopped));
+        let t0 = Instant::now();
+        assert!(host.shutdown_within(limit) && t0.elapsed() < Duration::from_millis(500));
+        drop(s);
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// 「結束」正在等請求時登出:不等它的 30 秒,時限到就返回。
+    #[test]
+    fn shutdown_within_does_not_wait_for_a_slow_quit() {
+        let (host, seen, d) = host("within-quit");
+        let s = stuck_request(wait_running(&seen));
+        let h = host.clone();
+        let quit = std::thread::spawn(move || h.shutdown());
+        std::thread::sleep(Duration::from_millis(200));
+        let t0 = Instant::now();
+        assert!(!host.shutdown_within(Duration::from_millis(500)));
+        assert!(t0.elapsed() < Duration::from_millis(1500), "{:?}", t0.elapsed());
+        drop(s); // 請求消失,「結束」隨即完成
+        quit.join().unwrap();
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// 資料服務與閘道同時關閉:資料服務忙碌時,合計仍不超過時限。
+    #[test]
+    fn end_session_shares_one_limit() {
+        let (gw, seen, d) = host("end");
+        let s = stuck_request(wait_running(&seen));
+        let data = DataService::start(&d.join(spillway_core::db::DB_FILENAME), Arc::new(|job| job())).unwrap();
+        data.query(
+            |_| {
+                std::thread::sleep(Duration::from_secs(3));
+                Ok(())
+            },
+            |_| {},
+        );
+        std::thread::sleep(Duration::from_millis(100));
+        let limit = Duration::from_millis(1000);
+        let t0 = Instant::now();
+        assert!(!end_session(Some(data.clone()), &gw, limit), "資料服務還沒關完");
+        assert!(t0.elapsed() < limit + Duration::from_millis(500), "{:?}", t0.elapsed());
+        drop(s);
+        data.shutdown();
+        assert!(end_session(Some(data), &gw, limit), "都已關閉時立即成功");
         std::fs::remove_dir_all(&d).ok();
     }
 
