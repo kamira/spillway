@@ -1100,6 +1100,13 @@ fn an_older_dry_run_is_not_shown_for_another_route() {
     drop(hold);
     app.settle();
     assert_eq!((app.api().get_selected().as_str(), app.lines().len()), ("quick", 0));
+    // 結果還沒回來就關閉:晚到的結果不再顯示
+    let hold = app.hold();
+    app.api().invoke_dry_run();
+    app.api().invoke_close_dry_run();
+    drop(hold);
+    app.settle();
+    assert_eq!(app.lines().len(), 0);
 }
 
 #[test]
@@ -1120,6 +1127,30 @@ fn opening_a_member_names_it_and_group_writes_also_notify_mcp() {
     app.ui.on_navigate(move |page, filter| s.borrow_mut().push((page, filter.into())));
     app.press("開啟成員 qwen");
     assert_eq!(*sent.borrow(), [(1, r#"{"member":"qwen"}"#.to_string())]);
+}
+
+#[test]
+fn leaving_the_page_drops_an_unanswered_confirmation() {
+    let app = start("confirm-leave");
+    app.select("review");
+    app.press("刪除 route");
+    app.go(0, "");
+    assert_eq!(app.ui.get_page(), 0);
+    app.go(ROUTES, "");
+    app.select("quick");
+    assert_eq!((app.api().get_selected().as_str(), app.api().get_notice().as_str()), ("quick", ""));
+}
+
+#[test]
+fn a_draft_survives_a_member_leaving_the_target() {
+    let app = start("draft-target");
+    app.select("review");
+    app.pick("qwen 移到", "新 slot");
+    let before = app.shape();
+    app.db.execute("DELETE FROM deployment_tags WHERE deployment_id = 'codex-cli'", []).unwrap();
+    app.event(Domain::Members);
+    assert_eq!(app.shape(), before);
+    assert!(app.api().get_dirty() && app.enabled("復原"));
 }
 
 /// T6 L4:真實的 `spillway-desktop.exe` 與暫存資料目錄。產物在 `artifacts/chg-20261207-02/`。
