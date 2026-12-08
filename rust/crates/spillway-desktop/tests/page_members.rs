@@ -1039,6 +1039,10 @@ $AE = [System.Windows.Automation.AutomationElement]
 $S = [System.Windows.Automation.TreeScope]
 $win = $AE::RootElement.FindFirst($S::Children, (New-Object System.Windows.Automation.PropertyCondition($AE::NameProperty, $Title)))
 if (-not $win) { throw "window not found" }
+if ($Action -eq "maximize") {
+  $win.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).SetWindowVisualState("Maximized")
+  exit 0
+}
 $pattern = switch ($Action) {
   "press" { [System.Windows.Automation.InvokePattern]::Pattern }
   "select" { [System.Windows.Automation.SelectionItemPattern]::Pattern }
@@ -1188,6 +1192,8 @@ throw "no enabled element with that pattern: $Action $Name"
             let mut text = String::new();
             walk_text(&tree, 0, &mut text);
             log.push_str(&format!("== {step}\n{text}"));
+            // 每一步都寫出:中途失敗時仍有紀錄可查
+            std::fs::write(art.join("uia-walk.txt"), &log).unwrap();
             text
         };
         let shot = |name: &str| {
@@ -1212,6 +1218,9 @@ throw "no enabled element with that pattern: $Action $Name"
 
         // 選取,更換真實認證管理員中的金鑰
         powershell(&act, &["select", TITLE, "main-api"], "");
+        shot("members-selected.png");
+        // 憑證卡在預設高度下要捲動才看得到;畫面外的元件不在 UIA 樹中
+        powershell(&act, &["maximize", TITLE, ""], "");
         wait("金鑰狀態", || walk("選取 main-api").contains("\"已儲存\""));
         press("更換…");
         powershell(&act, &["set", TITLE, "新金鑰"], KEY2);
@@ -1247,7 +1256,6 @@ throw "no enabled element with that pattern: $Action $Name"
 
         // 元件樹與資料目錄都找不到假金鑰
         assert!(!log.contains(KEY) && !log.contains(KEY2), "元件樹含金鑰");
-        std::fs::write(art.join("uia-walk.txt"), &log).unwrap();
         drop(db);
         let mut all = Vec::new();
         files(&data, &mut all);
