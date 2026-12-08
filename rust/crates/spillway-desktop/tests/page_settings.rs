@@ -11,18 +11,20 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use i_slint_backend_testing::{AccessibleRole, ElementHandle};
-use slint::platform::PointerEventButton;
+use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalSize, Model};
 use spillway_core::db;
 use spillway_core::rusqlite::Connection;
 use spillway_core::store::settings::{self, ContextSettings};
+use spillway_core::token;
 use spillway_desktop::data::DataService;
 use spillway_desktop::gateway::{GatewayConfig, GatewayHost};
 use spillway_desktop::pages::settings::{Deps, SettingsController};
 use spillway_desktop::pages::{PageContext, PageController, Pages};
 use spillway_desktop::settings::SettingsFile;
 use spillway_desktop::view::GatewayStatus;
-use spillway_desktop::{MainWindow, SettingsApi, SettingsForm, wire, wire_full};
+use spillway_desktop::{MainWindow, SettingsApi, SettingsForm, SettingsTokenDialog, wire, wire_full};
+use spillway_platform::Secret;
 use spillway_platform::autostart::{Autostart, AutostartError, MemoryAutostart, run_command};
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -163,9 +165,9 @@ impl Page {
     }
 
     fn find(&self, label: &str) -> ElementHandle {
-        // `FormRow` 的無障礙名稱與其中的控制項相同,要的是控制項
+        // `FormRow` 與標籤文字的無障礙名稱和控制項相同,要的是控制項
         ElementHandle::find_by_accessible_label(&self.ui, label)
-            .find(|e| e.accessible_role() != Some(AccessibleRole::Groupbox))
+            .find(|e| !matches!(e.accessible_role(), None | Some(AccessibleRole::Groupbox | AccessibleRole::Text)))
             .unwrap_or_else(|| panic!("找不到「{label}」"))
     }
 
@@ -441,6 +443,12 @@ fn a_partial_failure_lists_what_took_effect_and_what_did_not() {
     assert_eq!(settings::context(&p.conn()).unwrap().retention_days, 5);
     assert!(p.api().get_dirty(), "未生效的項目仍可再套用");
     assert!(http_ok(port), "停在失敗的步驟,閘道不重啟");
+
+    // 放棄登入啟動再套用:埠號已存檔但閘道還在舊埠,仍要完成重新啟動
+    p.edit(|f| f.autostart = false);
+    p.apply();
+    assert_eq!(p.wait_running(), new);
+    assert!(!p.api().get_dirty());
 }
 
 // ---------------------------------------------------------------- 缺少資源
@@ -488,5 +496,125 @@ fn the_default_controller_leaves_the_real_registry_alone() {
 fn the_data_directory_button_opens_exactly_that_path() {
     let p = setup("open dir & x").open();
     p.click("開啟資料目錄");
-    assert_eq!(*p.opened.borrow(), [p.dir.clone()]);
+    assert_eq!(*p.opened.borrow(), std::slice::from_ref(&p.dir));
+}
+
+// ---------------------------------------------------------------- 存取 token(T6)
+// 明文不得出現在測試輸出:比對一律用 `assert!(布林)`,訊息不含值。
+
+impl Page {
+    fn stored_hash(&self) -> Option<String> {
+        token::get_access_token_hash(&self.conn()).unwrap()
+    }
+
+    /// 產生第一個 token(不必確認),停在顯示明文的對話框。
+    fn issue(&self) -> Secret {
+        self.click("產生…");
+        self.shown_token()
+    }
+
+    fn shown_token(&self) -> Secret {
+        self.pump_until("顯示 token", |p| !p.api().get_token_value().is_empty());
+        Secret::new(self.find("新的存取 token").accessible_value().unwrap().into())
+    }
+
+    fn token_cleared(&self) -> bool {
+        self.api().get_token_value().is_empty() && self.api().get_token_dialog() == SettingsTokenDialog::None
+    }
+}
+
+#[test]
+fn the_first_token_is_issued_without_confirmation() {
+    let p = setup("token-first").open();
+    let t = p.issue();
+    assert!(p.stored_hash() == Some(token::hash_access_token(t.expose())), "顯示的 token 與資料庫的雜湊不符");
+    p.click("關閉");
+    assert!(p.token_cleared());
+    p.pump_until("狀態", |p| p.api().get_token_text().starts_with("已設定"));
+    p.find("重新產生…");
+}
+
+#[test]
+fn rotating_asks_first_and_cancel_changes_nothing() {
+    let p = setup("token-rotate").open();
+    let first = p.issue();
+    p.click("關閉");
+    p.pump_until("狀態", |p| p.api().get_token_text().starts_with("已設定"));
+    let before = p.stored_hash();
+
+    p.click("重新產生…");
+    assert_eq!(p.api().get_token_dialog(), SettingsTokenDialog::Confirm);
+    p.click("取消重新產生");
+    assert!(p.token_cleared() && p.stored_hash() == before);
+
+    p.click("重新產生…");
+    p.click("確定重新產生");
+    let second = p.shown_token();
+    assert!(second.expose() != first.expose(), "新 token 與舊的相同");
+    assert!(p.stored_hash() == Some(token::hash_access_token(second.expose())));
+}
+
+/// 畫面還顯示「尚未產生」時,別處(例如 `spillway-rs`)已經產生:不可略過確認而使它失效。
+#[test]
+fn a_token_issued_elsewhere_is_not_replaced_without_confirmation() {
+    let p = setup("token-race").open();
+    let other = token::rotate_access_token(&p.conn()).unwrap();
+    p.click("產生…");
+    p.pump_until("確認", |p| p.api().get_token_dialog() == SettingsTokenDialog::Confirm);
+    assert!(p.stored_hash() == Some(token::hash_access_token(other.expose())));
+}
+
+#[test]
+fn copy_puts_the_token_on_the_clipboard() {
+    let p = setup("token-copy").open();
+    let t = p.issue();
+    p.click("複製");
+    p.click("關閉");
+    // 貼到埠號欄讀回測試後端的剪貼簿
+    p.edit(|f| f.port = "".into());
+    p.click("埠號");
+    for e in [WindowEvent::KeyPressed { text: Key::Control.into() }, WindowEvent::KeyPressed { text: "v".into() }] {
+        p.ui.window().dispatch_event(e);
+    }
+    assert!(p.api().get_form().port == t.expose(), "剪貼簿內容與 token 不符");
+}
+
+#[test]
+fn leaving_the_page_or_hiding_the_window_clears_the_token() {
+    let tick = || i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
+    let p = setup("token-leave").open();
+    drop(p.issue());
+    tick();
+    assert!(!p.token_cleared(), "停在本頁時不應清除");
+    p.ui.invoke_navigate(0, "".into());
+    tick();
+    assert!(p.token_cleared());
+
+    p.ui.invoke_navigate(6, "".into());
+    p.pump_until("狀態", |p| p.api().get_token_text().starts_with("已設定"));
+    p.click("重新產生…");
+    p.click("確定重新產生");
+    drop(p.shown_token());
+    p.ui.hide().unwrap();
+    tick();
+    assert!(p.token_cleared());
+}
+
+#[test]
+fn the_token_is_never_written_to_the_data_directory() {
+    let p = setup("token-files").open();
+    let t = p.issue();
+    p.edit(|f| f.log_days = "5".into());
+    p.click("關閉");
+    p.apply();
+    p.data.as_ref().unwrap().shutdown();
+    let mut files = 0;
+    for e in std::fs::read_dir(&p.dir).unwrap() {
+        let path = e.unwrap().path();
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(!bytes.windows(t.expose().len()).any(|w| w == t.expose().as_bytes()), "{} 含有 token", path.display());
+        files += 1;
+    }
+    assert!(files >= 2);
+    assert!(!p.api().get_message().contains(t.expose()));
 }

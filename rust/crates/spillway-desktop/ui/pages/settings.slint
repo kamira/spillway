@@ -19,6 +19,8 @@ export struct SettingsForm {
     log-mb: string,
 }
 
+export enum SettingsTokenDialog { none, confirm, show }
+
 export global SettingsApi {
     in-out property <SettingsForm> form;
     in property <SettingsForm> base;
@@ -32,6 +34,13 @@ export global SettingsApi {
     in property <int> gateway-dot: 1;
     in property <string> gateway-text;
     in property <string> token-text;
+    in property <bool> token-issued;
+    // 已讀到 token 狀態;為 false 時不能產生
+    in property <bool> token-ok;
+    in property <bool> token-busy;
+    in-out property <SettingsTokenDialog> token-dialog: SettingsTokenDialog.none;
+    // 明文只在 token-dialog 為 show 時存在;關閉、切頁或視窗隱藏時由控制器清空(決策 9)
+    in property <string> token-value;
     in property <string> data-dir;
     // 為 false 時停用對應的欄位
     in property <bool> prefs-ok: true;
@@ -46,6 +55,10 @@ export global SettingsApi {
     callback apply();
     callback cancel();
     callback open-data-dir();
+    // 尚未產生時直接產生;已產生時先開確認對話框
+    callback token-request();
+    callback token-confirm();
+    callback token-close();
 }
 
 component SettingsNote inherits Text {
@@ -67,6 +80,52 @@ component SettingsEdit inherits HorizontalLayout {
         accessible-label: root.name;
     }
     @children
+}
+
+// 蓋住整頁的對話框;內容放在子元素。Esc 等同 dismissed。
+component SettingsDialog inherits Rectangle {
+    in property <string> title;
+    callback dismissed;
+    background: #00000030;
+    TouchArea { }
+
+    keys := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Escape {
+                root.dismissed();
+                return accept;
+            }
+            return reject;
+        }
+        Rectangle {
+            width: min(480px, root.width - 40px);
+            height: box.preferred-height;
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.line;
+            border-radius: 6px;
+            accessible-role: groupbox;
+            accessible-label: root.title;
+            box := VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+                Text {
+                    text: root.title;
+                    font-size: 15px;
+                    font-weight: 600;
+                    color: Theme.ink;
+                }
+
+                @children
+            }
+        }
+    }
+
+    init => {
+        keys.focus();
+    }
 }
 
 export component SettingsPage inherits Rectangle {
@@ -197,7 +256,8 @@ export component SettingsPage inherits Rectangle {
                             HorizontalLayout {
                                 alignment: start;
                                 ComboBox {
-                                    width: 160px;
+                                    // 卡片內距 28px、標籤欄與間距;視窗最窄時不超出卡片
+                                    width: min(160px, root.column - Theme.label-width - 36px);
                                     accessible-label: "Context 單筆上限";
                                     enabled: SettingsApi.context-ok && !SettingsApi.busy;
                                     model: SettingsApi.max-bytes-options;
@@ -235,6 +295,21 @@ export component SettingsPage inherits Rectangle {
                                 vertical-alignment: center;
                                 overflow: elide;
                             }
+                        }
+
+                        HorizontalLayout {
+                            alignment: start;
+                            Button {
+                                text: SettingsApi.token-issued ? "重新產生…" : "產生…";
+                                enabled: SettingsApi.token-ok && !SettingsApi.token-busy;
+                                clicked => {
+                                    SettingsApi.token-request();
+                                }
+                            }
+                        }
+
+                        SettingsNote {
+                            text: "重新產生後舊 token 立即失效;新 token 只顯示一次。";
                         }
 
                         Rectangle {
@@ -336,6 +411,77 @@ export component SettingsPage inherits Rectangle {
                 enabled: SettingsApi.dirty && !SettingsApi.busy;
                 clicked => {
                     SettingsApi.apply();
+                }
+            }
+        }
+    }
+
+    if SettingsApi.token-dialog == SettingsTokenDialog.confirm: SettingsDialog {
+        title: "重新產生 token";
+        dismissed => {
+            SettingsApi.token-close();
+        }
+        SettingsNote {
+            text: "舊 token 會立即失效,使用它的工具要改用新 token。";
+        }
+
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            Button {
+                text: "取消";
+                accessible-label: "取消重新產生";
+                clicked => {
+                    SettingsApi.token-close();
+                }
+            }
+
+            Button {
+                text: "重新產生";
+                accessible-label: "確定重新產生";
+                primary: true;
+                enabled: !SettingsApi.token-busy;
+                clicked => {
+                    SettingsApi.token-confirm();
+                }
+            }
+        }
+    }
+
+    if SettingsApi.token-dialog == SettingsTokenDialog.show: SettingsDialog {
+        title: "新的存取 token";
+        dismissed => {
+            SettingsApi.token-close();
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            value := LineEdit {
+                horizontal-stretch: 1;
+                text: SettingsApi.token-value;
+                read-only: true;
+                accessible-label: "新的存取 token";
+            }
+
+            Button {
+                text: "複製";
+                clicked => {
+                    value.select-all();
+                    value.copy();
+                }
+            }
+        }
+
+        SettingsNote {
+            text: "關閉後無法再查看。剪貼簿歷程可能保留複製的內容。";
+        }
+
+        HorizontalLayout {
+            alignment: end;
+            Button {
+                text: "關閉";
+                primary: true;
+                clicked => {
+                    SettingsApi.token-close();
                 }
             }
         }

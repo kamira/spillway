@@ -53,7 +53,8 @@ fn bearer_at(c: &[char], i: usize) -> Option<(usize, usize)> {
     (1..=seps).rev().find_map(|n| {
         let from = start + n;
         let len = c[from..].iter().take_while(|x| !stop(**x)).count();
-        let masked = c[from..from + len].iter().copied().eq(MASK.chars());
+        // 整條正規式不分大小寫,遮罩字樣也是
+        let masked = len == MASK.len() && c[from..from + len].iter().zip(MASK.chars()).all(|(a, b)| a.eq_ignore_ascii_case(&b));
         (len > 0 && !masked).then_some((from, from + len))
     })
 }
@@ -63,24 +64,26 @@ pub(super) fn looks_secret(text: &str) -> bool {
     (0..c.len()).any(|i| sk_at(&c, i).is_some() || bearer_at(&c, i).is_some())
 }
 
+/// 把 `find` 命中的每一段(起訖)換成遮罩字樣。
+fn mask(text: &str, find: impl Fn(&[char], usize) -> Option<(usize, usize)>) -> String {
+    let c: Vec<char> = text.chars().collect();
+    let (mut out, mut i) = (String::new(), 0);
+    while i < c.len() {
+        if let Some((from, to)) = find(&c, i) {
+            out.extend(&c[i..from]);
+            out.push_str(MASK);
+            i = to;
+        } else {
+            out.push(c[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
 /// 遮罩要回顯的文字(成員 id、鍵名)。
 pub(super) fn redact(text: &str) -> String {
-    let replace = |text: &str, find: &dyn Fn(&[char], usize) -> Option<(usize, usize)>| {
-        let c: Vec<char> = text.chars().collect();
-        let (mut out, mut i) = (String::new(), 0);
-        while i < c.len() {
-            if let Some((from, to)) = find(&c, i) {
-                out.extend(&c[i..from]);
-                out.push_str(MASK);
-                i = to;
-            } else {
-                out.push(c[i]);
-                i += 1;
-            }
-        }
-        out
-    };
-    replace(&replace(text, &|c, i| sk_at(c, i).map(|to| (i, to))), &bearer_at)
+    mask(&mask(text, |c, i| sk_at(c, i).map(|to| (i, to))), bearer_at)
 }
 
 /// 疑似憑證的位置(只含鍵名與索引,不含值;鍵名本身像金鑰時寫成 `<key>`)。
