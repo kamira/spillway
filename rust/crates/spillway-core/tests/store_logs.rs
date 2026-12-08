@@ -549,6 +549,24 @@ fn export_writes_every_match_oldest_first() {
 }
 
 #[test]
+fn export_never_touches_log_files_or_neighbours() {
+    let d = Tmp::new("export-safe");
+    let (w, _) = writer(&d.0, LogPolicy::default());
+    w.write(&closed(1), &[]).unwrap();
+    let log = std::fs::read_dir(logs_dir(&d.0)).unwrap().next().unwrap().unwrap().path();
+    let before = std::fs::read(&log).unwrap();
+    for dest in [log.clone(), logs_dir(&d.0).join("new.jsonl"), logs_dir(&d.0).join("..").join("logs").join("x")] {
+        assert_eq!(export(&d.0, &LogFilter::default(), &dest).unwrap_err().kind(), std::io::ErrorKind::InvalidInput, "{dest:?}");
+    }
+    assert_eq!(std::fs::read(&log).unwrap(), before);
+    assert_eq!(std::fs::read_dir(logs_dir(&d.0)).unwrap().count(), 1);
+    // 使用者自己的同名 .tmp 不動
+    std::fs::write(d.0.join("out.jsonl.tmp"), "使用者的檔案").unwrap();
+    assert_eq!(export(&d.0, &LogFilter::default(), &d.0.join("out.jsonl")).unwrap(), 1);
+    assert_eq!(std::fs::read_to_string(d.0.join("out.jsonl.tmp")).unwrap(), "使用者的檔案");
+}
+
+#[test]
 fn local_clock_converts_both_ways() {
     let c = LocalClock::new().unwrap();
     let text = c.text(TS).unwrap();

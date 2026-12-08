@@ -14,11 +14,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use spillway_core::store::logs::{
-    Component, Counts, Cursor, Level, LocalClock, LogEntry, LogFilter, LogPolicy, count_since, logs_dir, read_latest, read_since,
+    Component, Counts, Cursor, Level, LocalClock, LogEntry, LogFilter, LogPolicy, count_since, export, logs_dir, read_latest, read_since,
 };
 
 use super::{PageContext, PageController, PageId};
 use crate::data::{Dispatch, Domain, event_loop_dispatch};
+use crate::dialogs::{self, DialogResult};
 use crate::settings::{DesktopSettings, SettingsFile};
 use crate::view::Page;
 use crate::{LogsApi, LogsRow, MainWindow, ViewState};
@@ -30,22 +31,30 @@ const POLL: Duration = Duration::from_secs(1);
 /// 開啟資料夾的方式(測試以替身取代檔案總管)。
 pub type Opener = Arc<dyn Fn(&Path) -> io::Result<()> + Send + Sync>;
 
+/// 開啟存檔對話框:(預設檔名, 回呼);回呼在 GUI 執行緒執行(測試以替身取代系統對話框)。
+pub type Saver = Rc<dyn Fn(&str, Box<dyn FnOnce(DialogResult) + Send>)>;
+
 pub struct LogsController {
     dispatch: Dispatch,
     opener: Opener,
+    saver: Saver,
     timer: slint::Timer,
     inner: RefCell<Option<Rc<Inner>>>,
 }
 
 impl Default for LogsController {
     fn default() -> Self {
-        Self::with(event_loop_dispatch(), Arc::new(open_in_explorer))
+        Self::with(
+            event_loop_dispatch(),
+            Arc::new(open_in_explorer),
+            Rc::new(|name, done| dialogs::save_file("匯出日誌", name, &[("JSON Lines 檔案 (*.jsonl)", "*.jsonl")], done)),
+        )
     }
 }
 
 impl LogsController {
-    pub fn with(dispatch: Dispatch, opener: Opener) -> Self {
-        LogsController { dispatch, opener, timer: slint::Timer::default(), inner: RefCell::new(None) }
+    pub fn with(dispatch: Dispatch, opener: Opener, saver: Saver) -> Self {
+        LogsController { dispatch, opener, saver, timer: slint::Timer::default(), inner: RefCell::new(None) }
     }
 
     fn inner(&self) -> Option<Rc<Inner>> {
@@ -137,6 +146,13 @@ impl PageController for LogsController {
         });
         let (w, dir, dispatch, opener) = (ui.as_weak(), logs_dir(&ctx.data_dir), self.dispatch.clone(), self.opener.clone());
         api.on_open_folder(move || open_folder(w.clone(), dir.clone(), dispatch.clone(), opener.clone()));
+
+        let (w, dir, dispatch, saver) = (ui.as_weak(), ctx.data_dir.clone(), self.dispatch.clone(), self.saver.clone());
+        api.on_export(move || {
+            if let Some(ui) = w.upgrade() {
+                start_export(&ui, dir.clone(), dispatch.clone(), &saver);
+            }
+        });
 
         let i = inner.clone();
         self.timer.start(slint::TimerMode::Repeated, POLL, move || i.tick());
@@ -279,17 +295,62 @@ fn retention(values: &DesktopSettings) -> (u64, u64) {
     (get("log_retention_days", 365, d.retention_days.into()), get("log_max_file_mb", 100, d.max_file_bytes / (1024 * 1024)))
 }
 
-// ── 開啟資料夾 ───────────────────────────────────────────
+// ── 開啟資料夾與匯出 ─────────────────────────────────────
+
+/// 顯示動作的結果;`Ok` 空字串為清除。
+fn show_action(ui: &MainWindow, result: Result<String, String>) {
+    let api = ui.global::<LogsApi>();
+    api.set_action_failed(result.is_err());
+    api.set_action_message(result.unwrap_or_else(|e| e).into());
+}
+
+/// 選位置,再於背景寫檔(決策 13)。條件取按下按鈕當時的。
+fn start_export(ui: &MainWindow, dir: PathBuf, dispatch: Dispatch, saver: &Saver) {
+    let api = ui.global::<LogsApi>();
+    show_action(ui, Ok(String::new()));
+    api.set_exporting(true);
+    let (filter, w) = (filter_of(&api), ui.as_weak());
+    let finish = move |w: &slint::Weak<MainWindow>, result| {
+        if let Some(ui) = w.upgrade() {
+            ui.global::<LogsApi>().set_exporting(false);
+            show_action(&ui, result);
+        }
+    };
+    let done = move |picked: DialogResult| match picked {
+        Ok(None) => finish(&w, Ok(String::new())),
+        Err(e) => finish(&w, Err(format!("匯出失敗:{e}"))),
+        Ok(Some(dest)) => {
+            std::thread::spawn(move || {
+                let result = match export(&dir, &filter, &dest) {
+                    Ok(n) => Ok(format!("已匯出 {} 筆到 {}", grouped(n), dest.display())),
+                    Err(e) => Err(format!("匯出失敗:{e}")),
+                };
+                dispatch(Box::new(move || finish(&w, result)));
+            });
+        }
+    };
+    saver(&export_name(), Box::new(done));
+}
+
+/// `spillway-logs-YYYYMMDD-HHMMSS.jsonl`(本機時間)。
+fn export_name() -> String {
+    let now = LocalClock::new().and_then(|c| c.text(now_ms())).unwrap_or_default();
+    let digits: String = now.chars().take(19).filter(char::is_ascii_digit).collect();
+    match digits.split_at_checked(8) {
+        Some((date, time)) => format!("spillway-logs-{date}-{time}.jsonl"),
+        None => "spillway-logs.jsonl".to_owned(),
+    }
+}
 
 fn open_folder(ui: slint::Weak<MainWindow>, dir: PathBuf, dispatch: Dispatch, opener: Opener) {
     if let Some(ui) = ui.upgrade() {
-        ui.global::<LogsApi>().set_action_message("".into());
+        show_action(&ui, Ok(String::new()));
     }
     std::thread::spawn(move || {
         if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| opener(&dir)) {
             dispatch(Box::new(move || {
                 if let Some(ui) = ui.upgrade() {
-                    ui.global::<LogsApi>().set_action_message(format!("無法開啟日誌資料夾:{e}").into());
+                    show_action(&ui, Err(format!("無法開啟日誌資料夾:{e}")));
                 }
             }));
         }

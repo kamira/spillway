@@ -868,9 +868,15 @@ pub fn count_by_ledger_id(data_dir: &Path, ledger_id: i64) -> io::Result<usize> 
 }
 
 /// 把全部符合的事件原樣寫到 `dest`(舊到新;已存在則取代),回傳筆數。先寫暫存檔再改名,失敗不留下半個檔案。
+/// `dest` 在 `logs/` 內時回 `InvalidInput`,以免蓋掉日誌檔。
 pub fn export(data_dir: &Path, filter: &LogFilter, dest: &Path) -> io::Result<usize> {
+    let parent = dest.parent().map(fs::canonicalize).transpose()?;
+    if parent.is_some() && parent == fs::canonicalize(logs_dir(data_dir)).ok() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "不能存到日誌資料夾,請選其他位置"));
+    }
     let mut tmp = dest.as_os_str().to_owned();
-    tmp.push(".tmp");
+    let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    tmp.push(format!(".{}-{unique}.tmp", std::process::id()));
     let tmp = PathBuf::from(tmp);
     let r = write_matches(data_dir, filter, &tmp).and_then(|n| fs::rename(&tmp, dest).map(|()| n));
     if r.is_err() {
