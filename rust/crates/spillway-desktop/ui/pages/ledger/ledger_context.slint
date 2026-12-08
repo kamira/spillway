@@ -9,6 +9,8 @@ export component LedgerText inherits VerticalLayout {
     in property <string> title;
     in property <bool> wrapped: true;
     in-out property <string> text <=> edit.text;
+    property <length> keep-x;
+    property <length> keep-y;
     spacing: 6px;
     // 左右兩欄等寬,不隨內容改變
     preferred-width: 0px;
@@ -28,15 +30,21 @@ export component LedgerText inherits VerticalLayout {
             accessible-label: "複製" + root.title;
             enabled: root.text != "";
             clicked => {
+                // 全選會把游標帶到最後並捲過去:複製後放回開頭與原本的捲動位置
+                root.keep-x = edit.content-x;
+                root.keep-y = edit.content-y;
                 edit.select-all();
                 edit.copy();
-                edit.clear-selection();
+                edit.set-selection-offsets(0, 0);
+                edit.content-x = root.keep-x;
+                edit.content-y = root.keep-y;
             }
         }
     }
 
-    // 換一筆時回到開頭(TextEdit 會停在上一筆的捲動位置)
+    // 換一筆時回到開頭;游標也要移回去,否則 TextEdit 會再捲到游標處
     changed text => {
+        edit.set-selection-offsets(0, 0);
         edit.content-x = 0;
         edit.content-y = 0;
     }

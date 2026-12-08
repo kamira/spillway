@@ -246,6 +246,10 @@ fn wrap_toggle_and_scroll_reset() {
     slint::platform::update_timers_and_animations();
     i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_secs(2));
     assert!(inner(&w).absolute_position().y < top - 100.0, "有捲動");
+    // 複製不改變捲動位置,換筆後仍回到開頭
+    let scrolled = inner(&w).absolute_position().y;
+    press(&a, &w, "複製請求");
+    assert_eq!(inner(&w).absolute_position().y, scrolled, "複製後不捲動");
     press(&a, &w, "下一筆");
     assert_eq!(inner(&w).absolute_position().y, top);
 }

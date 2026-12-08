@@ -44,7 +44,8 @@ export component LedgerTable inherits Rectangle {
     callback sort-clicked();
 
     property <length> row-height: 30px;
-    property <length> flex: max(100px, (root.width - 650px) / 2);
+    // 固定欄 650px、左右框線 2px,右側留 8px 給垂直捲軸
+    property <length> flex: max(100px, (root.width - 660px) / 2);
     property <length> w-time: 150px;
     property <length> w-slot: 50px;
     property <length> w-status: 140px;
