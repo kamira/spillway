@@ -778,7 +778,7 @@ fn cli_parameters_and_advanced_json() {
     assert!(app.message().contains("逾時"));
     app.type_in("逾時(秒)", "90");
     app.type_in("同時執行上限", "2");
-    app.press("▸ 進階 params(JSON)");
+    app.press("展開進階 params(JSON)");
     for (text, why) in [("[1]", "必須是 JSON 物件"), ("{\n x", "第 2 行"), (r#"{"timeout": 5}"#, "重複")] {
         app.type_in("進階 params(JSON)", text);
         app.press("套用");
