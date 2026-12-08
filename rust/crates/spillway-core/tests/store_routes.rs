@@ -374,6 +374,198 @@ fn group_target_follows_the_group_and_a_missing_group_is_empty() {
     assert!(plan(&h, &r).is_empty());
 }
 
+// ---------------------------------------------------------------- T4 成員狀態與 dry-run
+
+use spillway_core::time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
+const NOW: &str = "2026-12-08T10:00:00Z";
+
+fn at(s: &str) -> OffsetDateTime {
+    OffsetDateTime::parse(s, &Rfc3339).unwrap()
+}
+
+/// 固定的亂數序列;用完即 panic,順便驗證消耗的次數。
+fn seq(values: &[f64]) -> impl FnMut() -> f64 {
+    let mut it = values.iter().copied();
+    move || it.next().expect("亂數用太多次")
+}
+
+fn order_of(d: &DryRun) -> Vec<String> {
+    d.slots
+        .iter()
+        .map(|s| format!("{}:{}", s.number, s.entries.iter().map(|e| e.deployment.as_str()).collect::<Vec<_>>().join(",")))
+        .collect()
+}
+
+fn budget(h: &Home, id: &str, limit: f64, spent: f64) {
+    h.execute("INSERT INTO budgets (deployment_id, type, limit_amount) VALUES (?1, 'usd', ?2)", (id, limit)).unwrap();
+    h.execute("INSERT INTO usage_ledger (ts, deployment_id, cost_usd, status) VALUES (?1, ?2, ?3, 'ok')", (NOW, id, spent)).unwrap();
+}
+
+fn weighted(id: &str, weight: Weight) -> OrderEntry {
+    OrderEntry { deployment: id.into(), effort: None, weight }
+}
+
+/// 一條 task route,目標是 tag x。
+fn route_with(h: &mut Home, order: &[Vec<OrderEntry>]) {
+    h.write(|c| create_route(c, "r", &tagged(&["x"]), &settings())).unwrap();
+    let base = load_route(h, "r").unwrap();
+    h.write(|c| save_route(c, &base, &settings(), Some(order))).unwrap();
+}
+
+#[test]
+fn member_status_lists_efforts_and_quota() {
+    let h = Home::new("status");
+    h.member("a", "api", &[]);
+    h.member("b", "local", &[]);
+    h.execute(r#"UPDATE deployments SET capabilities = '{"efforts": ["high", "weird", "low"], "ctx": 10}' WHERE id = 'a'"#, []).unwrap();
+    budget(&h, "a", 10.0, 4.0);
+    let got = member_status(&h, at(NOW)).unwrap();
+    assert_eq!(got[0].efforts, [Effort::High, Effort::Low]);
+    assert_eq!(got[0].quota.remaining, Some(6.0));
+    assert_eq!((got[1].quota.id.as_str(), got[1].quota.unlimited, got[1].efforts.len()), ("b", true, 0));
+}
+
+#[test]
+fn dry_run_gives_the_first_matching_exclusion() {
+    let mut h = Home::new("excluded");
+    for id in ["ok", "off", "tiny", "fits", "cool", "spent", "both"] {
+        h.member(id, "api", &["x"]);
+    }
+    h.member("cli", "cli", &["x"]);
+    h.member("local", "local", &["x"]);
+    h.execute_batch(
+        r#"UPDATE deployments SET enabled = 0 WHERE id IN ('off', 'both');
+           UPDATE deployments SET capabilities = '{"ctx": 4}' WHERE id IN ('tiny', 'both');
+           UPDATE deployments SET capabilities = '{"ctx": 5}' WHERE id = 'fits';
+           INSERT INTO cooldowns (deployment_id, exhausted_until, reason) VALUES
+             ('cool', '2026-12-08T10:00:01Z', 'rate_limited'), ('ok', '2026-12-08T10:00:00Z', 'rate_limited'),
+             ('local', '2026-12-09T00:00:00Z', 'rate_limited');"#,
+    )
+    .unwrap();
+    budget(&h, "spent", 1.0, 1.0);
+    budget(&h, "local", 1.0, 5.0);
+    h.write(|c| create_route(c, "r", &tagged(&["x"]), &RouteSettings { mode: Mode::Chat, budget_precheck: true, ..settings() })).unwrap();
+    let d = dry_run(&h, "r", at(NOW), &mut || 0.0).unwrap();
+    let excluded: Vec<(&str, &str)> = d.excluded.iter().map(|(id, r)| (id.as_str(), r.as_str())).collect();
+    assert_eq!(
+        excluded,
+        [
+            ("both", "disabled"),
+            ("cli", "mode_chat_excludes_cli"),
+            ("cool", "cooling"),
+            ("off", "disabled"),
+            ("spent", "quota_exhausted"),
+            ("tiny", "ctx_exceeded"),
+        ]
+    );
+    assert_eq!(order_of(&d), ["2:fits,ok", "3:local"], "冷卻剛好到期可用;local 不看額度與冷卻");
+    assert!(d.precheck_skipped);
+    assert!(matches!(dry_run(&h, "none", at(NOW), &mut || 0.0), Err(RoutesError::NotFound(_))));
+}
+
+#[test]
+fn dry_run_draws_by_weight_times_remaining_ratio() {
+    let mut h = Home::new("draw");
+    for id in ["a", "b", "c"] {
+        h.member(id, "api", &["x"]);
+    }
+    h.member("l", "local", &["x"]);
+    budget(&h, "b", 10.0, 5.0);
+    // 權重 a = 1、b = 3 × 0.5 = 1.5、c = 2;local 一律排在雲端成員之後
+    let slot = vec![weighted("l", Weight::High), weighted("a", Weight::Low), weighted("b", Weight::High), weighted("c", Weight::Medium)];
+    route_with(&mut h, &[slot]);
+    let run = |r: &[f64]| order_of(&dry_run(&h, "r", at(NOW), &mut seq(r)).unwrap()).remove(0);
+    assert_eq!(run(&[0.0, 0.0, 0.0]), "1:a,b,c,l");
+    assert_eq!(run(&[0.22, 0.0, 0.0]), "1:a,b,c,l", "0.99 < 1");
+    assert_eq!(run(&[0.23, 0.0, 0.0]), "1:b,a,c,l", "1.035 落在 b");
+    assert_eq!(run(&[0.56, 0.4, 0.0]), "1:c,b,a,l", "2.52 落在 c;剩 a、b 重抽,2.5 × 0.4 = 1.0 不小於 a 的 1,落在 b");
+}
+
+#[test]
+fn high_to_low_is_three_to_one() {
+    let mut h = Home::new("ac4");
+    h.member("a", "api", &["x"]);
+    h.member("b", "api", &["x"]);
+    route_with(&mut h, &[vec![weighted("a", Weight::High), weighted("b", Weight::Low)]]);
+    let first_a = |rng: &mut dyn FnMut() -> f64| {
+        (0..400).filter(|_| dry_run(&h, "r", at(NOW), rng).unwrap().first() == Some("a")).count()
+    };
+    let mut n = 0u32;
+    let spread = first_a(&mut || {
+        n += 1;
+        f64::from(n) * 0.618_033_988_749_894_9 % 1.0
+    });
+    assert!((280..=320).contains(&spread), "{spread}");
+    let random: Vec<f64> = (0..1000).map(|_| random_unit()).collect();
+    assert!(random.iter().all(|r| (0.0..1.0).contains(r)));
+    let mean = random.iter().sum::<f64>() / 1000.0;
+    assert!((0.4..0.6).contains(&mean), "{mean}");
+}
+
+#[test]
+fn output_estimate_uses_the_last_fifty_ok_rows() {
+    let mut h = Home::new("p50");
+    for id in ["few", "many"] {
+        h.member(id, "api", &["x"]);
+    }
+    route_with(&mut h, &[vec![entry("few")], vec![entry("many")]]);
+    let row = |id: &str, route: &str, status: &str, out: Option<i64>| {
+        h.execute(
+            "INSERT INTO usage_ledger (ts, route_name, deployment_id, status, tokens_out) VALUES (?1, ?2, ?3, ?4, ?5)",
+            (NOW, route, id, status, out),
+        )
+        .unwrap();
+    };
+    for n in 1..=4 {
+        row("few", "r", "ok", Some(n));
+    }
+    for _ in 0..10 {
+        row("many", "r", "ok", Some(99_999)); // 比最近 50 筆舊
+    }
+    for n in 1..=50 {
+        row("many", "r", "ok", Some(n * 10));
+        row("many", "r", "ok", None);
+        row("many", "r", "error", Some(1));
+        row("many", "other", "ok", Some(1));
+    }
+    let before: i64 = h.query_row("SELECT total_changes()", [], |r| r.get(0)).unwrap();
+    let d = dry_run(&h, "r", at(NOW), &mut || 0.0).unwrap();
+    let est: Vec<(i64, i64)> = d.slots.iter().map(|s| (s.entries[0].out_p50, s.entries[0].out_p90)).collect();
+    assert_eq!(est, [(500, 2000), (250, 450)], "不足 5 筆用預設;50 筆取第 25、45 筆");
+    let after: i64 = h.query_row("SELECT total_changes()", [], |r| r.get(0)).unwrap();
+    assert_eq!(before, after, "dry-run 不寫入");
+}
+
+/// 手動量測(CHG-20261207-02 的效能項):100 個成員、10,000 列帳本時載入與試算的耗時。
+#[test]
+#[ignore = "手動量測,不作為通過條件"]
+fn measure_load_and_dry_run() {
+    let mut h = Home::new("perf");
+    h.write(|c| {
+        for n in 0..100 {
+            c.execute("INSERT INTO deployments (id, model_name, kind, provider, model) VALUES (?1, 'm', 'api', 'p', 'x')", [format!("m{n:03}")])?;
+            c.execute("INSERT INTO deployment_tags VALUES (?1, 'x')", [format!("m{n:03}")])?;
+        }
+        for n in 0..10_000 {
+            c.execute(
+                "INSERT INTO usage_ledger (ts, route_name, deployment_id, status, tokens_out, cost_usd) VALUES (?1, 'r', ?2, 'ok', ?3, 0.01)",
+                (NOW, format!("m{:03}", n % 100), n),
+            )?;
+        }
+        create_route(c, "r", &tagged(&["x"]), &settings())
+    })
+    .unwrap();
+    let t = std::time::Instant::now();
+    let r = load_route(&h, "r").unwrap();
+    effective_order(&h, &r).unwrap();
+    member_status(&h, at(NOW)).unwrap();
+    let load = t.elapsed();
+    let t = std::time::Instant::now();
+    assert_eq!(dry_run(&h, "r", at(NOW), &mut random_unit).unwrap().slots[0].entries.len(), 100);
+    println!("載入 {load:?},試算 {:?}", t.elapsed());
+}
+
 // ---------------------------------------------------------------- T3 與 Python 版的交叉測試(由 tests/parity/test_cross_routes.py 驅動)
 
 use serde_json::{Value, json};
@@ -509,4 +701,30 @@ fn cross_accepted_chars() {
     };
     let v = json!({"group": accepted(group_name_problem), "route": accepted(route_name_problem)});
     std::fs::write(out, v.to_string()).unwrap();
+}
+
+/// 以 `SPILLWAY_CROSS_NOW` 試算全部 route,結果寫到 `SPILLWAY_CROSS_OUT`(slot 內依 id 排序,抽選順序不比)。
+#[test]
+#[ignore = "由 tests/parity/test_cross_routes.py 以環境變數驅動"]
+fn cross_dry_run() {
+    let (Some(db_path), Some(out)) = (cross_env("SPILLWAY_CROSS_DB"), cross_env("SPILLWAY_CROSS_OUT")) else { return };
+    let now = at(&std::env::var("SPILLWAY_CROSS_NOW").unwrap());
+    let conn = db::open(&db_path).unwrap();
+    let mut all = serde_json::Map::new();
+    for r in list_routes(&conn).unwrap() {
+        let d = dry_run(&conn, &r.name, now, &mut random_unit).unwrap();
+        let slots: Vec<Value> = d
+            .slots
+            .iter()
+            .map(|s| {
+                let mut e: Vec<(&str, bool, i64, i64)> =
+                    s.entries.iter().map(|e| (e.deployment.as_str(), e.unsorted, e.out_p50, e.out_p90)).collect();
+                e.sort_unstable();
+                json!([s.number, e])
+            })
+            .collect();
+        let excluded: Vec<(&str, &str)> = d.excluded.iter().map(|(id, r)| (id.as_str(), r.as_str())).collect();
+        all.insert(r.name, json!({"slots": slots, "excluded": excluded}));
+    }
+    std::fs::write(out, Value::Object(all).to_string()).unwrap();
 }
