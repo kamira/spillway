@@ -586,7 +586,7 @@ pub fn reference(catalog: &Value) -> Vec<RefCategory> {
         v.iter().map(|x| format!("{}\n  {}", head(x), s(&x["description"]))).collect::<Vec<_>>().join("\n\n")
     };
     let tools = list(&catalog["tools"]).into_iter().map(|t| {
-        // `ask` 以外的工具不呼叫成員,只會回參數錯誤與內部錯誤(spec 8.1.9)
+        // `ask` 以外的工具不呼叫成員,只會回參數錯誤與內部錯誤(依 Python 版 `api/mcp/tools.py`)
         let mut errors = list(&e["tool"]);
         errors.retain(|x| t["name"] == "ask" || x["code"] == "validation_error" || x["code"] == "internal_error");
         let text = format!(
