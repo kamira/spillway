@@ -9,13 +9,15 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use serde_json::Value;
 use slint::{ComponentHandle, DataTransfer, Model, ModelRc, SharedString, VecModel};
 use spillway_core::quota::MemberQuota;
 use spillway_core::rusqlite::Connection;
+use spillway_core::store::catalog::MemberEntry;
 use spillway_core::store::routes::{
-    self as store, Effort, Group, MemberStatus, Mode, OrderEntry, PlannedSlot, Route, RouteSettings, RoutesError, RoutesResult,
+    self as store, DryRun, Effort, ExcludeReason, Group, MemberStatus, Mode, OrderEntry, PlannedSlot, Route, RouteSettings, RoutesError, RoutesResult,
     Selector, Target, Weight,
 };
 use spillway_core::time::OffsetDateTime;
@@ -23,7 +25,15 @@ use spillway_core::time::OffsetDateTime;
 use super::{PageContext, PageController, PageId};
 use crate::data::{DataError, DataResult, DataService, Domain};
 use crate::view::Page;
-use crate::{MainWindow, RoutesApi, RoutesCard, RoutesDialogKind, RoutesSlot, RoutesView, ViewState};
+use crate::{
+    MainWindow, RoutesApi, RoutesCard, RoutesDialogKind, RoutesDryLine, RoutesPreview, RoutesSlot, RoutesView, ViewState,
+};
+
+/// 群組也是 MCP 頁的資料。
+const GROUP_DOMAINS: [Domain; 2] = [Domain::Routes, Domain::Mcp];
+
+/// 停止輸入多久後才查詢符合的成員。
+const PREVIEW_DELAY: Duration = Duration::from_millis(300);
 
 // ================================================================ 草稿
 
@@ -235,6 +245,36 @@ pub fn remaining_text(q: &MemberQuota, cooling: Option<&str>) -> String {
     }
 }
 
+/// 試算結果的文字列:(標題, 內容)。slot 編號換成畫面上的連號。
+pub fn dry_run_lines(run: &DryRun, draft: &RouteDraft) -> Vec<(String, String)> {
+    let mut out = vec![("第一順位".to_owned(), run.first().unwrap_or("沒有可用的成員").to_owned())];
+    for slot in &run.slots {
+        let entry = |e: &store::DryRunEntry| {
+            let unsorted = if e.unsorted { "未排序," } else { "" };
+            format!("{}({unsorted}輸出 P50 {} / P90 {})", e.deployment, e.out_p50, e.out_p90)
+        };
+        let text: Vec<String> = slot.entries.iter().map(entry).collect();
+        out.push((format!("Slot {}", draft.shown_number(slot.number)), text.join("、")));
+    }
+    if !run.excluded.is_empty() {
+        let why = |r: ExcludeReason| match r {
+            ExcludeReason::Disabled => "已停用",
+            ExcludeReason::ChatExcludesCli => "chat 模式不使用 CLI",
+            ExcludeReason::CtxExceeded => "超過 context 上限",
+            ExcludeReason::Cooling => "冷卻中",
+            ExcludeReason::QuotaExhausted => "額度用完",
+        };
+        let text: Vec<String> = run.excluded.iter().map(|(id, r)| format!("{id}:{}", why(*r))).collect();
+        out.push(("排除".into(), text.join(";")));
+    }
+    let skipped = if run.precheck_skipped { "(此 route 勾選了預估額度檢查,本次沒有套用)" } else { "" };
+    out.push(("未檢查".into(), format!("模組是否可用、CLI 同時執行數、local 健康、預估花費{skipped}")));
+    if draft.dirty() {
+        out.push(("注意".into(), "有未儲存的變更,沒有列入試算".into()));
+    }
+    out
+}
+
 fn selector_text(s: &Selector) -> String {
     let part = |name: &str, tags: &[String]| (!tags.is_empty()).then(|| format!("{name} {}", tags.join("、")));
     let parts: Vec<String> =
@@ -257,6 +297,9 @@ struct Loaded {
 /// 可能要先處理未儲存變更的動作。
 enum Action {
     Select(String),
+    Group(String),
+    NewGroup,
+    NewRoute,
     /// 外殼被擋下的切頁或結束。
     Resume(Rc<dyn Fn()>),
 }
@@ -264,6 +307,52 @@ enum Action {
 enum Confirm {
     Restore,
     DeleteRoute,
+    DeleteGroup,
+}
+
+/// 重新載入後右側要顯示的內容。
+#[derive(Default, PartialEq)]
+enum Show {
+    /// `selected` 的 route。
+    #[default]
+    Route,
+    Group(String),
+}
+
+enum FormKind {
+    NewGroup,
+    EditGroup(Group),
+    NewRoute,
+}
+
+#[derive(Clone, PartialEq)]
+struct FormInput {
+    name: String,
+    /// route 的目標:tag 條件或 `group`。
+    by_tags: bool,
+    group: Option<String>,
+    selector: Selector,
+    settings: RouteSettings,
+}
+
+/// 群組編輯與新增 route。名稱與輸入中的 tag 在 `RoutesApi`,由 [`Inner::input`] 合併。
+struct Form {
+    kind: FormKind,
+    initial: FormInput,
+    now: FormInput,
+}
+
+impl Form {
+    fn conditions_shown(&self) -> bool {
+        self.now.by_tags || !matches!(self.kind, FormKind::NewRoute)
+    }
+}
+
+fn add_tag(tags: &mut Vec<String>, typed: &str) {
+    let tag = typed.trim();
+    if !tag.is_empty() && !tags.iter().any(|t| t == tag) {
+        tags.push(tag.to_owned());
+    }
 }
 
 #[derive(Default)]
@@ -271,6 +360,7 @@ enum View {
     #[default]
     None,
     Route(Box<RouteDraft>),
+    Form(Box<Form>),
 }
 
 #[derive(Clone, PartialEq)]
@@ -318,25 +408,64 @@ struct State {
     filter: Option<String>,
     selected: Option<String>,
     view: View,
+    show: Show,
     /// 下一次載入的結果要取代右側內容(換 route、儲存後、重新載入)。
     replace: bool,
     /// 只採用最後一次查詢的結果。
     seq: u64,
+    preview_seq: u64,
+    dry_seq: u64,
     writing: bool,
     /// 等使用者回答,或等寫入完成後要做的事。
     pending: Option<Action>,
     confirm: Option<Confirm>,
-    /// 跨頁導覽要開啟的 route,等清單讀到後處理。
-    want: Option<String>,
+    /// 跨頁導覽要開啟的內容,等清單讀到後處理。
+    want: Option<Action>,
     /// 目前畫面上的 slot;只更新有變的列,避免捲動與焦點跳動。
     shown: Vec<SlotRow>,
     slots: Rc<VecModel<RoutesSlot>>,
+}
+
+impl State {
+    /// 沒有未儲存的變更時,以資料庫的內容更新右側。回傳(內容是否換過, 要開啟的群組)。
+    fn show(&mut self, current: Option<(Route, Vec<PlannedSlot>)>, replace: bool) -> (bool, Option<Group>) {
+        let next = current.map(|(route, plan)| RouteDraft::new(route, &plan));
+        self.selected = next.as_ref().map(|d| d.base().name.clone());
+        if let Show::Group(name) = &self.show {
+            if let Some(g) = self.groups.iter().find(|g| g.name == *name) {
+                let same = matches!(&self.view, View::Form(f) if matches!(&f.kind, FormKind::EditGroup(b) if b == g));
+                return if same && !replace { (false, None) } else { (true, Some(g.clone())) };
+            }
+            self.show = Show::Route;
+        } else if !replace && matches!(self.view, View::Form(_)) {
+            return (false, None); // 新增中的空白表單
+        }
+        match (&self.view, next) {
+            // 內容沒變就保留草稿(與復原紀錄)
+            (View::Route(old), Some(new)) if !replace && old.same_source(&new) => return (false, None),
+            (_, Some(new)) => self.view = View::Route(Box::new(new)),
+            (_, None) => self.view = View::None,
+        }
+        (true, None)
+    }
+
+    fn label(&self) -> String {
+        match &self.view {
+            View::Form(f) => match &f.kind {
+                FormKind::NewGroup => "新群組".into(),
+                FormKind::EditGroup(g) => format!("群組 {}", g.name),
+                FormKind::NewRoute => "新 route".into(),
+            },
+            _ => format!("route {}", self.selected.as_deref().unwrap_or_default()),
+        }
+    }
 }
 
 struct Inner {
     ui: slint::Weak<MainWindow>,
     data: Option<DataService>,
     st: RefCell<State>,
+    preview_timer: slint::Timer,
 }
 
 thread_local! {
@@ -357,7 +486,7 @@ impl PageController for RoutesController {
     }
 
     fn attach(&self, ui: &MainWindow, ctx: &PageContext) {
-        let me = Rc::new(Inner { ui: ui.as_weak(), data: ctx.data.clone(), st: RefCell::default() });
+        let me = Rc::new(Inner { ui: ui.as_weak(), data: ctx.data.clone(), st: RefCell::default(), preview_timer: slint::Timer::default() });
         me.wire(ui);
         PAGE.with(|p| *p.borrow_mut() = Some(me));
     }
@@ -370,7 +499,9 @@ impl PageController for RoutesController {
 
     fn on_navigate(&self, _ui: &MainWindow, filter: &str) {
         // 外殼接著呼叫 on_shown → load,讀到最新清單後才選取
-        let want = serde_json::from_str::<Value>(filter).ok().and_then(|v| v.get("route")?.as_str().map(str::to_owned));
+        let v: Value = serde_json::from_str(filter).unwrap_or_default();
+        let name = |key: &str| v.get(key).and_then(Value::as_str).map(str::to_owned);
+        let want = name("route").map(Action::Select).or_else(|| name("group").map(Action::Group));
         if let Some(me) = page() {
             me.st.borrow_mut().want = want;
         }
@@ -463,6 +594,36 @@ impl Inner {
         on!(on_drop_slot, |me, d, to| if let Some(Payload::Slot(first)) = payload(&d).as_deref() {
             me.drop_slot(first, to as usize)
         });
+        on!(on_dry_run, |me| me.dry_run());
+        on!(on_close_dry_run, |me| me.clear_dry_run());
+        on!(on_new_route, |me| me.request(Action::NewRoute));
+        on!(on_new_group, |me| me.request(Action::NewGroup));
+        on!(on_edit_group, |me| {
+            let name = me.st.borrow().filter.clone();
+            if let Some(n) = name {
+                me.request(Action::Group(n))
+            }
+        });
+        on!(on_delete_group, |me| me.ask_delete_group());
+        on!(on_cancel_form, |me| me.close_form());
+        on!(on_form_typed, |me| {
+            me.render();
+            me.preview_later()
+        });
+        on!(on_form_add_tags, |me| me.edit_form(|_| {}));
+        on!(on_form_remove_tag, |me, list, i| me.edit_form(|f| {
+            let tags = match list {
+                0 => &mut f.selector.all,
+                1 => &mut f.selector.any,
+                _ => &mut f.selector.none,
+            };
+            tags.remove(i as usize);
+        }));
+        on!(on_pick_target, |me, by_tags| me.edit_form(|f| f.by_tags = by_tags));
+        on!(on_pick_form_group, |me, i| {
+            let name = me.st.borrow().groups.get(i as usize).map(|g| g.name.clone());
+            me.edit_form(|f| f.group = name)
+        });
         on!(on_dialog_confirmed, |me| me.dialog_confirmed());
         on!(on_dialog_discarded, |me| me.dialog_discarded());
         on!(on_dialog_canceled, |me| me.dialog_canceled());
@@ -521,7 +682,7 @@ impl Inner {
                 return;
             }
         };
-        let replaced = {
+        let (replaced, group) = {
             let mut st = self.st.borrow_mut();
             let replace = std::mem::take(&mut st.replace);
             st.groups = loaded.groups;
@@ -531,36 +692,39 @@ impl Inner {
                 st.filter = None;
             }
             if dirty {
-                false
+                (false, None)
             } else {
-                let next = loaded.current.map(|(route, plan)| RouteDraft::new(route, &plan));
-                st.selected = next.as_ref().map(|d| d.base().name.clone());
-                match (&st.view, next) {
-                    // 內容沒變就保留草稿(與復原紀錄)
-                    (View::Route(old), Some(new)) if !replace && old.same_source(&new) => {}
-                    (_, Some(new)) => st.view = View::Route(Box::new(new)),
-                    (_, None) => st.view = View::None,
-                }
-                replace
+                st.show(loaded.current, replace)
             }
         };
         if replaced {
-            self.api(|a| a.set_typed_tags(SharedString::default()));
+            self.clear_typed();
+            self.clear_dry_run();
         }
-        self.render();
+        if let Some(g) = group {
+            self.open_form(FormKind::EditGroup(g));
+        } else {
+            self.render();
+            self.preview_now();
+        }
         let want = self.st.borrow_mut().want.take();
-        if let Some(name) = want {
-            if self.st.borrow().routes.iter().any(|r| r.name == name) {
-                self.select(name);
-            } else {
-                self.say(&format!("找不到 route {name}"), true, false);
-            }
+        let missing = match &want {
+            Some(Action::Select(n)) if !self.st.borrow().routes.iter().any(|r| r.name == *n) => Some(format!("找不到 route {n}")),
+            Some(Action::Group(n)) if !self.st.borrow().groups.iter().any(|g| g.name == *n) => Some(format!("找不到群組 {n}")),
+            _ => None,
+        };
+        match (want, missing) {
+            (_, Some(text)) => self.say(&text, true, false),
+            (Some(Action::Select(n)), _) => self.select(n),
+            (Some(a), _) => self.request(a),
+            (None, _) => {}
         }
     }
 
     /// 放棄草稿,改用資料庫的內容。
     fn reload(&self) {
         self.st.borrow_mut().replace = true;
+        self.stop_preview();
         self.say("", false, false);
         self.load();
     }
@@ -578,6 +742,7 @@ impl Inner {
             _ if st.replace => false,
             View::None => false,
             View::Route(d) => d.dirty() || !self.typed().is_empty(),
+            View::Form(f) => self.input(f) != f.initial,
         }
     }
 
@@ -589,7 +754,7 @@ impl Inner {
         if !self.dirty() {
             return self.run(action);
         }
-        let name = self.st.borrow().selected.clone().unwrap_or_default();
+        let name = self.st.borrow().label();
         {
             let mut st = self.st.borrow_mut();
             st.pending = Some(action);
@@ -606,9 +771,23 @@ impl Inner {
     fn run(self: &Rc<Self>, action: Action) {
         match action {
             Action::Select(name) => {
-                self.st.borrow_mut().selected = Some(name);
+                {
+                    let mut st = self.st.borrow_mut();
+                    st.selected = Some(name);
+                    st.show = Show::Route;
+                }
                 self.reload();
             }
+            Action::Group(name) => {
+                {
+                    let mut st = self.st.borrow_mut();
+                    st.filter = Some(name.clone());
+                    st.show = Show::Group(name);
+                }
+                self.reload();
+            }
+            Action::NewGroup => self.open_form(FormKind::NewGroup),
+            Action::NewRoute => self.open_form(FormKind::NewRoute),
             // 同步執行本控制器的 can_leave 與目標頁的 on_shown,這裡不能持有借用
             Action::Resume(resume) => resume(),
         }
@@ -620,12 +799,17 @@ impl Inner {
             return false;
         }
         self.close_dialog();
+        self.stop_preview();
         self.say("", false, false);
         true
     }
 
     fn select(self: &Rc<Self>, name: String) {
-        if self.st.borrow().selected.as_ref() != Some(&name) {
+        let here = {
+            let st = self.st.borrow();
+            st.show == Show::Route && !matches!(st.view, View::Form(_)) && st.selected.as_ref() == Some(&name)
+        };
+        if !here {
             self.request(Action::Select(name));
         }
     }
@@ -678,6 +862,11 @@ impl Inner {
         self.ask(Confirm::DeleteRoute, "刪除 route", &format!("要刪除 route {name} 嗎?"), "刪除");
     }
 
+    fn ask_delete_group(&self) {
+        let name = self.st.borrow().label();
+        self.ask(Confirm::DeleteGroup, "刪除群組", &format!("要刪除{name} 嗎?"), "刪除");
+    }
+
     fn close_dialog(&self) {
         self.api(|a| {
             if a.get_dialog() != RoutesDialogKind::None {
@@ -691,21 +880,33 @@ impl Inner {
         self.close_dialog();
         let confirm = self.st.borrow_mut().confirm.take();
         let Some(confirm) = confirm else { return self.save() };
-        let base = match &self.st.borrow().view {
-            View::Route(d) => d.base().clone(),
-            View::None => return,
+        let (route, group) = match &self.st.borrow().view {
+            View::Route(d) => (Some(d.base().clone()), None),
+            View::Form(f) => match &f.kind {
+                FormKind::EditGroup(g) => (None, Some(g.name.clone())),
+                _ => (None, None),
+            },
+            View::None => (None, None),
         };
-        match confirm {
-            Confirm::Restore => self.write(
+        match (confirm, route, group) {
+            (Confirm::Restore, Some(base), _) => self.write(
                 [Domain::Routes],
                 "已還原預設順序。",
                 move |c| store::save_route(c, &base, &base.settings, Some(&[])),
                 |_| {},
             ),
-            Confirm::DeleteRoute => {
+            (Confirm::DeleteRoute, Some(base), _) => {
                 let done = format!("已刪除 route {}。", base.name);
                 self.write([Domain::Routes], &done, move |c| store::delete_route(c, &base.name), |st| st.selected = None)
             }
+            (Confirm::DeleteGroup, _, Some(name)) => {
+                let done = format!("已刪除群組 {name}。");
+                self.write(GROUP_DOMAINS, &done, move |c| store::delete_group(c, &name), |st| {
+                    st.show = Show::Route;
+                    st.filter = None;
+                })
+            }
+            _ => {}
         }
     }
 
@@ -718,8 +919,9 @@ impl Inner {
             }
             st.pending.take()
         };
-        self.api(|a| a.set_typed_tags(SharedString::default()));
+        self.clear_typed();
         self.render();
+        self.close_form();
         if let Some(a) = action {
             self.run(a);
         }
@@ -741,6 +943,9 @@ impl Inner {
         if self.st.borrow().writing || self.api(|a| a.get_dialog()) != Some(RoutesDialogKind::None) {
             return;
         }
+        if matches!(self.st.borrow().view, View::Form(_)) {
+            return self.save_form();
+        }
         self.flush_typed();
         if !self.dirty() {
             let action = self.st.borrow_mut().pending.take();
@@ -751,9 +956,53 @@ impl Inner {
         }
         let (base, settings, order) = match &self.st.borrow().view {
             View::Route(d) => (d.base().clone(), d.settings().clone(), d.order()),
-            View::None => return,
+            _ => return,
         };
         self.write([Domain::Routes], "已儲存。", move |c| store::save_route(c, &base, &settings, order.as_deref()), |_| {});
+    }
+
+    fn save_form(self: &Rc<Self>) {
+        let (input, base) = match &self.st.borrow().view {
+            View::Form(f) => (
+                self.input(f),
+                match &f.kind {
+                    FormKind::NewRoute => None,
+                    FormKind::NewGroup => Some(None),
+                    FormKind::EditGroup(g) => Some(Some(g.clone())),
+                },
+            ),
+            _ => return,
+        };
+        let FormInput { name, by_tags, group, selector, settings } = input;
+        let saved = name.clone();
+        let show_group = move |st: &mut State| {
+            st.filter = Some(saved.clone());
+            st.show = Show::Group(saved);
+        };
+        match base {
+            Some(Some(base)) => {
+                self.write(GROUP_DOMAINS, "已儲存。", move |c| store::update_group(c, &base, &selector), show_group)
+            }
+            Some(None) => {
+                let done = format!("已新增群組 {name}。");
+                self.write(GROUP_DOMAINS, &done, move |c| store::create_group(c, &Group { name, selector }), show_group)
+            }
+            None => {
+                let target = match (by_tags, group) {
+                    (true, _) => Target::Tags(selector),
+                    (false, Some(g)) => Target::Group(g),
+                    (false, None) => {
+                        self.st.borrow_mut().pending = None;
+                        return self.say("請選擇目標群組,或改用 tag 條件", true, false);
+                    }
+                };
+                let (done, picked) = (format!("已新增 route {name}。"), name.clone());
+                self.write([Domain::Routes], &done, move |c| store::create_route(c, &name, &target, &settings), move |st| {
+                    st.selected = Some(picked);
+                    st.show = Show::Route;
+                })
+            }
+        }
     }
 
     fn write<const N: usize>(
@@ -841,9 +1090,19 @@ impl Inner {
     fn edit_settings(&self, f: impl FnOnce(&mut RouteSettings)) {
         let mut s = match &self.st.borrow().view {
             View::Route(d) => d.settings().clone(),
+            View::Form(f) => f.now.settings.clone(),
             View::None => return,
         };
         f(&mut s);
+        {
+            let mut st = self.st.borrow_mut();
+            let open = !st.writing && !st.replace;
+            if let View::Form(form) = &mut st.view
+                && open
+            {
+                form.now.settings = s.clone();
+            }
+        }
         self.edit(Edit::Settings(s));
     }
 
@@ -856,11 +1115,7 @@ impl Inner {
     fn flush_typed(&self) {
         let tag = self.typed();
         self.api(|a| a.set_typed_tags(SharedString::default()));
-        self.edit_settings(|s| {
-            if !tag.is_empty() && !s.tags.contains(&tag) {
-                s.tags.push(tag);
-            }
-        });
+        self.edit_settings(|s| add_tag(&mut s.tags, &tag));
     }
 
     fn pick_effort(&self, id: &str, i: i32) {
@@ -877,10 +1132,195 @@ impl Inner {
     fn drop_slot(&self, first: &str, to: usize) {
         let from = match &self.st.borrow().view {
             View::Route(d) => d.slots().iter().position(|s| s.first().is_some_and(|c| c.id == first)),
-            View::None => None,
+            _ => None,
         };
         if let Some(from) = from {
             self.edit(Edit::Slot { from, to });
+        }
+    }
+
+    // ------------------------------------------------------------ 群組與新增 route 的表單
+
+    /// 表單目前的內容,含輸入中的名稱與 tag。
+    fn input(&self, f: &Form) -> FormInput {
+        let mut i = f.now.clone();
+        self.api(|a| {
+            i.name = a.get_form_name().into();
+            add_tag(&mut i.selector.all, &a.get_typed_all());
+            add_tag(&mut i.selector.any, &a.get_typed_any());
+            add_tag(&mut i.selector.none, &a.get_typed_none());
+            add_tag(&mut i.settings.tags, &a.get_typed_tags());
+        });
+        i
+    }
+
+    fn clear_typed(&self) {
+        self.api(|a| {
+            a.set_typed_tags(SharedString::default());
+            a.set_typed_all(SharedString::default());
+            a.set_typed_any(SharedString::default());
+            a.set_typed_none(SharedString::default());
+        });
+    }
+
+    fn open_form(&self, kind: FormKind) {
+        self.clear_typed();
+        self.clear_dry_run();
+        let name = {
+            let mut st = self.st.borrow_mut();
+            let group = st.filter.clone().or_else(|| st.groups.first().map(|g| g.name.clone()));
+            let (name, selector) = match &kind {
+                FormKind::EditGroup(g) => (g.name.clone(), g.selector.clone()),
+                _ => Default::default(),
+            };
+            let settings = RouteSettings { mode: Mode::Chat, tags: vec![], record_context: None, budget_precheck: false };
+            let input = FormInput { name: name.clone(), by_tags: group.is_none(), group, selector, settings };
+            if !matches!(kind, FormKind::EditGroup(_)) {
+                st.show = Show::Route; // 取消時回到 route
+                self.say("", false, false);
+            }
+            st.replace = false;
+            st.view = View::Form(Box::new(Form { kind, initial: input.clone(), now: input }));
+            name
+        };
+        self.api(|a| {
+            a.set_form_name(name.into());
+            a.set_preview_title(SharedString::default());
+            a.set_preview(ModelRc::default());
+        });
+        self.render();
+        self.preview_now();
+    }
+
+    /// 放棄表單,回到 route;不是表單時什麼都不做。
+    fn close_form(&self) {
+        {
+            let mut st = self.st.borrow_mut();
+            if !matches!(st.view, View::Form(_)) || st.writing {
+                return;
+            }
+            st.show = Show::Route;
+        }
+        self.reload();
+    }
+
+    /// 輸入中的 tag 一併加入清單,再套用 `f`。
+    fn edit_form(&self, f: impl FnOnce(&mut FormInput)) {
+        {
+            let mut st = self.st.borrow_mut();
+            let open = !st.writing && !st.replace;
+            let View::Form(form) = &mut st.view else { return };
+            if !open {
+                return;
+            }
+            // 新 tag 接在後面,`f` 用的索引仍與畫面上的清單相符
+            form.now.selector = self.input(form).selector;
+            f(&mut form.now);
+        }
+        self.api(|a| {
+            a.set_typed_all(SharedString::default());
+            a.set_typed_any(SharedString::default());
+            a.set_typed_none(SharedString::default());
+        });
+        self.render();
+        self.preview_later();
+    }
+
+    fn stop_preview(&self) {
+        self.preview_timer.stop();
+        self.st.borrow_mut().preview_seq += 1; // 已送出的查詢結果不再採用
+    }
+
+    fn preview_later(&self) {
+        self.stop_preview();
+        self.preview_timer.start(slint::TimerMode::SingleShot, PREVIEW_DELAY, || {
+            if let Some(me) = page() {
+                me.preview_now();
+            }
+        });
+    }
+
+    fn preview_now(&self) {
+        let (selector, seq) = {
+            let mut st = self.st.borrow_mut();
+            let View::Form(f) = &st.view else { return };
+            if !f.conditions_shown() {
+                return;
+            }
+            let selector = self.input(f).selector;
+            st.preview_seq += 1;
+            (selector, st.preview_seq)
+        };
+        self.preview_timer.stop();
+        let Some(data) = &self.data else { return };
+        data.query(
+            move |c| store::preview_members(c, &selector).map_err(data_error),
+            move |r| {
+                if let Some(me) = page()
+                    && me.st.borrow().preview_seq == seq
+                {
+                    me.show_preview(r);
+                }
+            },
+        );
+    }
+
+    fn show_preview(&self, r: DataResult<Vec<MemberEntry>>) {
+        let (title, members) = match r {
+            Ok(m) => (format!("符合的成員({})", m.len()), m),
+            Err(e) => (format!("無法預覽符合的成員:{e}"), vec![]),
+        };
+        let row = |m: &MemberEntry| RoutesPreview { id: m.id.as_str().into(), kind: kind_text(&m.kind).into(), disabled: !m.enabled };
+        self.api(|a| {
+            a.set_preview_title(title.into());
+            a.set_preview(ModelRc::new(VecModel::from_iter(members.iter().map(row))));
+        });
+    }
+
+    // ------------------------------------------------------------ 試算
+
+    fn clear_dry_run(&self) {
+        self.st.borrow_mut().dry_seq += 1;
+        self.api(|a| a.set_dry_lines(ModelRc::default()));
+    }
+
+    fn dry_run(&self) {
+        let Some(data) = &self.data else { return };
+        let (name, seq) = {
+            let mut st = self.st.borrow_mut();
+            let View::Route(d) = &st.view else { return };
+            let name = d.base().name.clone();
+            st.dry_seq += 1;
+            (name, st.dry_seq)
+        };
+        data.query(
+            move |c| {
+                let mut rng = store::random_unit;
+                store::dry_run(c, &name, OffsetDateTime::now_utc(), &mut rng).map_err(data_error)
+            },
+            move |r| {
+                if let Some(me) = page()
+                    && me.st.borrow().dry_seq == seq
+                {
+                    me.show_dry_run(r);
+                }
+            },
+        );
+    }
+
+    fn show_dry_run(&self, r: DataResult<DryRun>) {
+        let lines = match (r, &self.st.borrow().view) {
+            (Ok(run), View::Route(d)) => Ok(dry_run_lines(&run, d)),
+            (Ok(_), _) => return,
+            (Err(e), _) => Err(e),
+        };
+        match lines {
+            Ok(l) => {
+                let rows = l.iter().map(|(label, text)| RoutesDryLine { label: label.into(), text: text.into() });
+                let model = ModelRc::new(VecModel::from_iter(rows));
+                self.api(|a| a.set_dry_lines(model));
+            }
+            Err(e) => self.say(&format!("無法試算:{e}"), true, false),
         }
     }
 
@@ -905,7 +1345,8 @@ impl Inner {
         a.set_list_state(if names.is_empty() { ViewState::Empty } else { ViewState::Ready });
         a.set_list_message(if st.routes.is_empty() { "還沒有 route" } else { "這個群組沒有 route" }.into());
         set_strings(a.get_routes(), &names, |m| a.set_routes(m));
-        a.set_selected(st.selected.as_deref().unwrap_or_default().into());
+        let on_route = matches!(st.view, View::Route(_));
+        a.set_selected(st.selected.as_deref().filter(|_| on_route).unwrap_or_default().into());
         a.set_busy(st.writing);
         a.set_dirty(dirty);
         let st = &mut *st;
@@ -918,7 +1359,7 @@ impl Inner {
                 vec![]
             }
             View::Route(d) => {
-                let (r, s) = (d.base(), d.settings());
+                let r = d.base();
                 a.set_view(RoutesView::Route);
                 a.set_title(r.name.as_str().into());
                 a.set_note(d.note().into());
@@ -933,15 +1374,34 @@ impl Inner {
                 );
                 let manual = d.order().is_some() || !r.targets.is_empty();
                 a.set_order_source(if manual { "順序來源:手動" } else { "順序來源:預設" }.into());
-                a.set_mode(index_of(Mode::ALL, s.mode));
-                a.set_record(match s.record_context {
-                    None => 0,
-                    Some(true) => 1,
-                    Some(false) => 2,
-                });
-                a.set_precheck(s.budget_precheck);
-                set_strings(a.get_tags(), &s.tags, |m| a.set_tags(m));
+                render_settings(&a, d.settings());
                 slot_rows(d, &st.status)
+            }
+            View::Form(f) => {
+                let (view, title, locked) = match &f.kind {
+                    FormKind::NewGroup => (RoutesView::Group, "新增群組".into(), false),
+                    FormKind::EditGroup(g) => (RoutesView::Group, format!("群組 {}", g.name), true),
+                    FormKind::NewRoute => (RoutesView::Create, "新增 route".into(), false),
+                };
+                a.set_view(view);
+                a.set_title(title.into());
+                a.set_can_undo(false);
+                a.set_can_restore(false);
+                a.set_form_locked(locked);
+                a.set_form_by_tags(f.now.by_tags);
+                set_strings(a.get_form_all(), &f.now.selector.all, |m| a.set_form_all(m));
+                set_strings(a.get_form_any(), &f.now.selector.any, |m| a.set_form_any(m));
+                set_strings(a.get_form_none(), &f.now.selector.none, |m| a.set_form_none(m));
+                set_strings(a.get_form_groups(), &filters[1..], |m| a.set_form_groups(m));
+                a.set_form_group(f.now.group.as_ref().and_then(|n| st.groups.iter().position(|g| g.name == *n)).map_or(-1, |i| i as i32));
+                if let FormKind::EditGroup(g) = &f.kind {
+                    let used: Vec<&str> =
+                        st.routes.iter().filter(|r| in_group(r, Some(&g.name))).map(|r| r.name.as_str()).collect();
+                    let text = if used.is_empty() { "沒有 route 使用此群組".into() } else { format!("使用此群組的 route:{}", used.join("、")) };
+                    a.set_used_by(text.into());
+                }
+                render_settings(&a, &f.now.settings);
+                vec![]
             }
         };
         let targets: Vec<String> = std::iter::once("新 slot".to_owned()).chain((1..=rows.len()).map(|n| format!("Slot {n}"))).collect();
@@ -952,6 +1412,17 @@ impl Inner {
             a.set_slots(model);
         }
     }
+}
+
+fn render_settings(a: &RoutesApi<'_>, s: &RouteSettings) {
+    a.set_mode(index_of(Mode::ALL, s.mode));
+    a.set_record(match s.record_context {
+        None => 0,
+        Some(true) => 1,
+        Some(false) => 2,
+    });
+    a.set_precheck(s.budget_precheck);
+    set_strings(a.get_tags(), &s.tags, |m| a.set_tags(m));
 }
 
 fn index_of<T: PartialEq>(all: &[T], v: T) -> i32 {

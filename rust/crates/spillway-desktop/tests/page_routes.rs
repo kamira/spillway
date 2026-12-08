@@ -16,10 +16,10 @@ use spillway_core::db;
 use spillway_core::rusqlite::Connection;
 use spillway_core::store::catalog::MemberEntry;
 use spillway_core::store::routes::{
-    self as store, Effort, Group, Mode, OrderEntry, PlannedEntry, PlannedSlot, Route, RouteSettings, Selector, Target, Weight,
+    self as store, DryRun, DryRunEntry, DryRunSlot, Effort, ExcludeReason, Group, Mode, OrderEntry, PlannedEntry, PlannedSlot, Route, RouteSettings, Selector, Target, Weight,
 };
 use spillway_desktop::data::{DataService, Domain};
-use spillway_desktop::pages::routes::{Edit, RouteDraft};
+use spillway_desktop::pages::routes::{Edit, RouteDraft, dry_run_lines};
 use spillway_desktop::pages::{self, PageContext, registry};
 use spillway_desktop::settings::SettingsFile;
 use spillway_desktop::{MainWindow, Quit, RoutesApi, RoutesDialogKind, RoutesView, ViewState, wire_full};
@@ -655,4 +655,603 @@ fn an_external_drop_is_ignored() {
     app.api().invoke_drop_new(slint::DataTransfer::from(SharedString::from("card:qwen")));
     assert!(!app.api().invoke_is_card(slint::DataTransfer::from(SharedString::from("qwen"))));
     assert_eq!(app.shape(), DEFAULT);
+}
+
+// ================================================================ T6:群組、新增 route、試算、跨頁導覽
+
+impl App {
+    /// 讓延遲 300 ms 的預覽執行。
+    fn wait_preview(&self) {
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(350));
+        self.settle();
+    }
+    fn preview(&self) -> Vec<String> {
+        self.api().get_preview().iter().map(|p| p.id.to_string()).collect()
+    }
+    fn lines(&self) -> Vec<(String, String)> {
+        self.api().get_dry_lines().iter().map(|l| (l.label.to_string(), l.text.to_string())).collect()
+    }
+    #[track_caller]
+    fn radio(&self, label: &str) {
+        self.get(AccessibleRole::RadioButton, label).invoke_accessible_default_action();
+        self.settle();
+    }
+    fn group(&self, name: &str) -> Option<Selector> {
+        store::list_groups(&self.db).unwrap().into_iter().find(|g| g.name == name).map(|g| g.selector)
+    }
+}
+
+#[test]
+fn remaining_text_covers_every_kind() {
+    let app = start("remaining");
+    app.db.execute("UPDATE budgets SET limit_amount = 10 WHERE deployment_id = 'anthropic-api'", []).unwrap();
+    app.select("review");
+    assert_eq!(app.remaining("openai-api"), "不限");
+    assert_eq!(app.remaining("anthropic-api"), "$0.00", "超支不顯示負數");
+}
+
+#[test]
+fn dry_run_text_names_every_reason_and_unchecked_item() {
+    let entry = |id: &str| DryRunEntry { deployment: id.into(), unsorted: id == "b", out_p50: 500, out_p90: 2000 };
+    let run = DryRun {
+        slots: vec![DryRunSlot { number: 4, entries: vec![entry("a"), entry("b")] }],
+        excluded: [
+            ExcludeReason::Disabled,
+            ExcludeReason::ChatExcludesCli,
+            ExcludeReason::CtxExceeded,
+            ExcludeReason::Cooling,
+            ExcludeReason::QuotaExhausted,
+        ]
+        .map(|r| ("x".to_string(), r))
+        .to_vec(),
+        precheck_skipped: true,
+    };
+    let d = draft(&[(1, &["z"]), (4, &["a", "b"])]);
+    let lines = dry_run_lines(&run, &d);
+    assert_eq!(lines[0], ("第一順位".into(), "a".into()));
+    assert_eq!(lines[1], ("Slot 2".into(), "a(輸出 P50 500 / P90 2000)、b(未排序,輸出 P50 500 / P90 2000)".into()));
+    assert_eq!(lines[2], ("排除".into(), "x:已停用;x:chat 模式不使用 CLI;x:超過 context 上限;x:冷卻中;x:額度用完".into()));
+    assert_eq!(
+        lines[3],
+        ("未檢查".into(), "模組是否可用、CLI 同時執行數、local 健康、預估花費(此 route 勾選了預估額度檢查,本次沒有套用)".into())
+    );
+    assert_eq!(lines.len(), 4);
+    let mut dirty = draft(&[(1, &["z"]), (4, &["a", "b"])]);
+    dirty.apply(Edit::NewSlot { id: "b".into() });
+    let none = DryRun { slots: vec![], excluded: vec![], precheck_skipped: false };
+    let lines = dry_run_lines(&none, &dirty);
+    assert_eq!(lines[0], ("第一順位".into(), "沒有可用的成員".into()));
+    assert_eq!(lines.last().unwrap(), &("注意".into(), "有未儲存的變更,沒有列入試算".into()));
+}
+
+#[test]
+fn dry_run_shows_the_saved_route_and_writes_nothing() {
+    let app = start("dry");
+    app.select("review");
+    let rows = |a: &App| a.db.query_row("SELECT count(*) FROM usage_ledger", [], |r| r.get::<_, i64>(0)).unwrap();
+    let before = rows(&app);
+    app.press("試算(dry-run)");
+    let lines = app.lines();
+    assert_eq!(lines[0], ("第一順位".into(), "codex-cli".into()), "claude-cli 的額度用完");
+    assert!(lines.contains(&("排除".into(), "claude-cli:額度用完".into())), "{lines:?}");
+    assert!(app.sees("codex-cli") && rows(&app) == before && app.saved("review").is_empty());
+    app.press("關閉試算結果");
+    assert!(app.lines().is_empty());
+    app.pick("qwen 移到", "新 slot");
+    app.press("試算(dry-run)");
+    assert_eq!(app.lines()[0].1, "codex-cli", "草稿不列入");
+    assert!(app.lines().iter().any(|l| l.0 == "注意"));
+    app.press("儲存");
+    assert!(app.lines().is_empty(), "儲存後舊結果不再適用");
+}
+
+#[test]
+fn a_group_is_created_previewed_edited_and_deleted() {
+    let app = start("group");
+    assert!(!app.enabled("編輯群組"));
+    app.press("新增群組");
+    assert_eq!(app.preview().len(), 5, "空條件符合全部成員");
+    app.type_in("名稱", "fast one");
+    app.db.execute("INSERT INTO deployment_tags VALUES ('qwen', 'slow'), ('codex-cli', 'slow,old')", []).unwrap();
+    app.type_in("排除", "slow");
+    assert_eq!(app.preview().len(), 5, "延遲中");
+    app.wait_preview();
+    assert_eq!(app.preview(), ["anthropic-api", "claude-cli", "codex-cli", "openai-api"]);
+    assert!(app.sees("符合的成員(4)"));
+    app.press("新增");
+    assert!(app.sees("群組名稱不可含空白或不可見字元") && app.group("fast one").is_none());
+    assert_eq!(app.api().get_form_name(), "fast one", "表單保留");
+    app.type_in("名稱", "fast");
+    app.press("新增");
+    assert_eq!(app.group("fast").unwrap().none, ["slow"]);
+    assert_eq!((app.value("群組").as_str(), app.api().get_form_locked()), ("fast", true));
+
+    // 編輯:加入 tag、移除 tag
+    app.get(AccessibleRole::TextInput, "全部包含").set_accessible_value("code");
+    app.api().invoke_form_add_tags();
+    app.press("移除 排除 slow");
+    app.wait_preview();
+    assert_eq!(app.preview().len(), 5);
+    app.press("儲存群組");
+    assert_eq!(app.group("fast").unwrap(), Selector { all: vec!["code".into()], ..Default::default() });
+
+    app.press("刪除群組");
+    app.press("確認刪除");
+    assert!(app.group("fast").is_none());
+    assert_eq!((app.value("群組").as_str(), app.api().get_view()), ("全部", RoutesView::Route));
+}
+
+#[test]
+fn a_group_in_use_cannot_be_deleted_and_conflicts_are_reported() {
+    let app = start("inuse");
+    app.pick("群組", "coding");
+    app.press("編輯群組");
+    assert!(app.sees("使用此群組的 route:review"));
+    app.press("刪除群組");
+    app.press("確認刪除");
+    assert!(app.sees("群組 coding 仍被 route 使用,不能刪除:review") && app.group("coding").is_some());
+    app.type_in("排除", "x");
+    let now = Group { name: "coding".into(), selector: app.group("coding").unwrap() };
+    store::update_group(&app.db, &now, &Selector { any: vec!["other".into()], ..Default::default() }).unwrap();
+    app.press("儲存群組");
+    assert!(app.sees("內容已在別處變更,沒有儲存"));
+    app.press("捨棄變更並重新載入");
+    assert_eq!(app.api().get_form_any().iter().collect::<Vec<_>>(), ["other"]);
+    assert!(!app.api().get_dirty() && app.api().get_typed_none().is_empty());
+    app.press("取消編輯");
+    assert_eq!((app.api().get_view(), app.api().get_selected().as_str()), (RoutesView::Route, "quick"));
+}
+
+#[test]
+fn an_older_preview_never_replaces_a_newer_one() {
+    let app = start("preview");
+    app.db.execute("INSERT INTO deployment_tags VALUES ('qwen', 'one')", []).unwrap();
+    app.press("新增群組");
+    app.type_in("全部包含", "none-match");
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(350));
+    slint::platform::update_timers_and_animations(); // 第一個查詢已送出,結果還沒處理
+    app.get(AccessibleRole::TextInput, "全部包含").set_accessible_value("one");
+    app.settle();
+    assert_eq!(app.preview().len(), 5, "舊條件的結果不顯示");
+    app.wait_preview();
+    assert_eq!(app.preview(), ["qwen"]);
+    // 離開表單後,計時中的預覽不再查詢
+    app.type_in("全部包含", "x");
+    app.press("取消編輯");
+    app.wait_preview();
+    assert_eq!(app.preview(), ["qwen"]);
+}
+
+#[test]
+fn a_new_route_is_created_and_selected() {
+    let app = start("create");
+    app.ctrl("n");
+    assert_eq!(app.api().get_view(), RoutesView::Create);
+    assert_eq!(app.value("目標群組"), "coding");
+    app.type_in("名稱", "review");
+    app.press("新增");
+    assert!(app.api().get_notice().contains("review") && app.api().get_notice_error());
+    app.type_in("名稱", "nightly");
+    app.pick("模式", "task");
+    app.type_in("Route tag", "n1");
+    app.press("新增");
+    assert_eq!(app.api().get_selected(), "nightly");
+    assert_eq!((app.shape().as_str(), app.api().get_view()), (DEFAULT, RoutesView::Route));
+    let r = app.stored("nightly");
+    assert_eq!((r.target, r.settings.mode, r.settings.tags), (Target::Group("coding".into()), Mode::Task, vec!["n1".to_string()]));
+
+    app.press("新增 route");
+    assert_eq!((app.value("模式").as_str(), app.api().get_form_name().as_str()), ("chat", ""), "表單從預設值開始");
+    app.type_in("名稱", "by-tags");
+    app.radio("tag 條件");
+    app.type_in("任一包含", "code");
+    app.wait_preview();
+    assert_eq!(app.preview().len(), 5);
+    app.press("新增");
+    assert_eq!(app.stored("by-tags").target, Target::Tags(Selector { any: vec!["code".into()], ..Default::default() }));
+}
+
+#[test]
+fn forms_ask_before_unsaved_input_is_lost() {
+    let app = start("formdirty");
+    app.press("新增 route");
+    app.select("review");
+    assert_eq!(app.api().get_view(), RoutesView::Route, "沒有輸入就不詢問");
+    app.press("新增 route");
+    app.type_in("名稱", "n");
+    app.go(0, "");
+    assert_eq!(app.ui.get_page(), ROUTES);
+    app.press("確認儲存");
+    assert_eq!(app.ui.get_page(), 0);
+    assert!(store::load_route(&app.db, "n").is_ok());
+    app.go(ROUTES, "");
+    app.press("新增群組");
+    app.type_in("全部包含", "x");
+    assert!(!app.quit.request());
+    app.press("捨棄");
+    assert_eq!((app.quits.get(), app.api().get_view(), app.api().get_typed_all().as_str()), (1, RoutesView::Route, ""));
+    // 目標群組改了也算
+    app.press("新增 route");
+    app.radio("tag 條件");
+    app.select("review");
+    assert_eq!(app.api().get_dialog(), RoutesDialogKind::Unsaved);
+}
+
+#[test]
+fn other_pages_can_open_a_route_or_a_group() {
+    let app = start("nav");
+    app.go(0, "");
+    app.go(ROUTES, r#"{"route": "review"}"#);
+    assert_eq!(app.api().get_selected(), "review");
+    app.go(ROUTES, r#"{"group": "coding"}"#);
+    assert_eq!((app.api().get_view(), app.value("群組").as_str()), (RoutesView::Group, "coding"));
+    for bad in ["", "{", "[]", "null", r#"{"route": 1}"#, r#"{"x": "y"}"#] {
+        app.go(ROUTES, bad);
+        assert_eq!(app.api().get_view(), RoutesView::Group, "{bad}");
+        assert!(app.api().get_notice().is_empty(), "{bad}");
+    }
+    app.go(ROUTES, r#"{"route": "gone"}"#);
+    assert!(app.sees("找不到 route gone"));
+    app.go(ROUTES, r#"{"group": "gone"}"#);
+    assert!(app.sees("找不到群組 gone"));
+    // 有草稿時仍先詢問
+    app.go(ROUTES, r#"{"route": "review"}"#);
+    app.pick("qwen 移到", "新 slot");
+    app.go(ROUTES, r#"{"route": "quick"}"#);
+    assert_eq!((app.api().get_dialog(), app.api().get_selected().as_str()), (RoutesDialogKind::Unsaved, "review"));
+}
+
+/// T6 L4:真實的 `spillway-desktop.exe` 與暫存資料目錄。產物在 `artifacts/chg-20261207-02/`。
+/// 執行時會開啟視窗、移動滑鼠並截圖,執行前先確認畫面空閒。
+///
+/// 「結束」以測試專用的結束通道(關閉 stdin)觸發,與系統匣「結束」呼叫同一個 `Quit::request`;系統匣選單本身沒有點。
+#[cfg(windows)]
+mod real_exe {
+    use super::*;
+    use std::io::Write;
+    use std::os::windows::process::CommandExt;
+    use std::path::Path;
+    use std::process::{Child, Command, Stdio};
+
+    use serde_json::Value;
+
+    const TITLE: &str = "Spillway 溢流閘";
+    /// 走訪與截圖沿用 spillway-desktop-e2e 的腳本(唯讀引用)。
+    const UIA: &str = include_str!("../../spillway-desktop-e2e/src/uia.ps1");
+    /// 該腳本沒有的動作:選取、填值、展開選單、視窗狀態與滑鼠拖曳。
+    const ACT: &str = r#"param([string]$Action, [string]$Title, [string]$Name, [string]$To, [double]$At)
+$ErrorActionPreference = "Stop"
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public static class M {
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr e);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int t, bool r);
+}
+"@
+[M]::SetProcessDPIAware() | Out-Null
+$AE = [System.Windows.Automation.AutomationElement]
+$S = [System.Windows.Automation.TreeScope]
+$P = "System.Windows.Automation"
+$win = $AE::RootElement.FindFirst($S::Children, (New-Object System.Windows.Automation.PropertyCondition($AE::NameProperty, $Title)))
+if (-not $win) { throw "window not found" }
+$h = [IntPtr]$win.Current.NativeWindowHandle
+function Find([string]$n, $type) {
+  $cond = New-Object System.Windows.Automation.PropertyCondition($AE::NameProperty, $n)
+  for ($i = 0; $i -lt 40; $i++) {
+    foreach ($el in $win.FindAll($S::Descendants, $cond)) {
+      if ($type -is [System.Windows.Automation.ControlType]) { if ($el.Current.ControlType -eq $type) { return $el } }
+      else { $p = $null; if ($el.Current.IsEnabled -and $el.TryGetCurrentPattern($type, [ref]$p)) { return $p } }
+    }
+    Start-Sleep -Milliseconds 250
+  }
+  throw "not found: $Action $n"
+}
+function Pick([string]$n) {
+  $p = $null
+  foreach ($t in [System.Windows.Automation.SelectionItemPattern]::Pattern, [System.Windows.Automation.InvokePattern]::Pattern) {
+    try { $p = Find $n $t } catch { continue }
+    if ($p -is [System.Windows.Automation.SelectionItemPattern]) { $p.Select() } else { $p.Invoke() }
+    return
+  }
+  throw "cannot pick: $n"
+}
+$state = { param($v) $win.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).SetWindowVisualState($v) }
+switch ($Action) {
+  "press" { (Find $Name ([System.Windows.Automation.InvokePattern]::Pattern)).Invoke() }
+  "select" { Pick $Name }
+  "menu" { (Find $Name ([System.Windows.Automation.ExpandCollapsePattern]::Pattern)).Expand(); Start-Sleep -Milliseconds 300; Pick $To }
+  "set" { (Find $Name ([System.Windows.Automation.ValuePattern]::Pattern)).SetValue($To) }
+  "close" { $win.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close() }
+  "minimize" { & $state ([System.Windows.Automation.WindowVisualState]::Minimized) }
+  "state" { [Console]::Out.Write($win.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Current.WindowVisualState) }
+  "size" {
+    $k = [M]::GetDpiForWindow($h) / 96
+    [M]::MoveWindow($h, 20, 10, [int](1180 * $k), [int](980 * $k), $true) | Out-Null
+  }
+  "drag" {
+    $k = [M]::GetDpiForWindow($h) / 96
+    [M]::SetForegroundWindow($h) | Out-Null
+    Start-Sleep -Milliseconds 300
+    $g = [System.Windows.Automation.ControlType]::Group
+    $a = (Find $Name $g).Current.BoundingRectangle; $b = (Find $To $g).Current.BoundingRectangle
+    $x0 = $a.X + 15 * $k; $y0 = $a.Y + 18 * $k
+    $x1 = $b.X + $b.Width - 30 * $k; $y1 = $b.Y + $b.Height * $At
+    [M]::SetCursorPos([int]$x0, [int]$y0) | Out-Null; Start-Sleep -Milliseconds 100
+    [M]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 100
+    $n = [int]([Math]::Max(10, [Math]::Sqrt(($x1 - $x0) * ($x1 - $x0) + ($y1 - $y0) * ($y1 - $y0)) / 8))
+    for ($i = 1; $i -le $n; $i++) {
+      [M]::SetCursorPos([int]($x0 + ($x1 - $x0) * $i / $n), [int]($y0 + ($y1 - $y0) * $i / $n)) | Out-Null
+      Start-Sleep -Milliseconds 8
+    }
+    Start-Sleep -Milliseconds 200
+    [M]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 400
+  }
+  default { throw "unknown action: $Action" }
+}
+"#;
+
+    struct Exe {
+        child: Child,
+        uia: PathBuf,
+        act: PathBuf,
+        log: String,
+    }
+
+    impl Drop for Exe {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[track_caller]
+    fn powershell(script: &Path, args: &[&str]) -> String {
+        let out = Command::new("powershell")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(script)
+            .args(args)
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?} 失敗:{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    #[track_caller]
+    fn wait(what: &str, mut f: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !f() {
+            assert!(Instant::now() < deadline, "等待逾時:{what}");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    fn walk_text(n: &Value, depth: usize, out: &mut String) {
+        let s = |k: &str| n[k].as_str().unwrap_or_default();
+        out.push_str(&format!("{}{} \"{}\"\n", "  ".repeat(depth), s("role"), s("name")));
+        match &n["children"] {
+            Value::Array(a) => a.iter().for_each(|c| walk_text(c, depth + 1, out)),
+            c @ Value::Object(_) => walk_text(c, depth + 1, out), // PowerShell 把單一元素的陣列展開成物件
+            _ => {}
+        }
+    }
+
+    impl Exe {
+        fn start(dir: &Path, data: &Path) -> Exe {
+            let script = |name: &str, text: &str| {
+                let p = dir.join(name);
+                // PowerShell 5.1 以系統字碼頁讀取沒有 BOM 的檔案
+                std::fs::write(&p, format!("\u{feff}{text}")).unwrap();
+                p
+            };
+            let (uia, act) = (script("uia.ps1", UIA), script("act.ps1", ACT));
+            let me = std::env::current_exe().unwrap();
+            let exe = me.ancestors().skip(1).map(|d| d.join("spillway-desktop.exe")).find(|p| p.is_file()).expect("找不到 spillway-desktop.exe");
+            let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            let child = Command::new(exe)
+                .args(["--port", &port.to_string(), "--test-exit-on-stdin-eof"])
+                .env("SPILLWAY_HOME", data)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let mut app = Exe { child, uia, act, log: String::new() };
+            wait("閘道就緒", || std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
+            app.act(&["size", TITLE]);
+            app.act(&["press", TITLE, "Route 與群組"]);
+            app.see("ListItem \"review\"");
+            app.act(&["select", TITLE, "review"]);
+            app.see("Group \"qwen\"");
+            app
+        }
+        #[track_caller]
+        fn act(&self, args: &[&str]) -> String {
+            powershell(&self.act, args)
+        }
+        #[track_caller]
+        fn press(&self, name: &str) {
+            self.act(&["press", TITLE, name]);
+        }
+        fn walk(&mut self, step: &str) -> String {
+            let tree: Value = serde_json::from_str(&powershell(&self.uia, &["walk", TITLE])).unwrap();
+            let mut text = String::new();
+            walk_text(&tree, 0, &mut text);
+            self.log.push_str(&format!("== {step}\n{text}"));
+            text
+        }
+        /// 等到元件樹出現 `text`。
+        #[track_caller]
+        fn see(&mut self, text: &str) -> String {
+            let mut tree = String::new();
+            wait(text, || {
+                tree = self.walk(text);
+                tree.contains(text)
+            });
+            tree
+        }
+        /// 元件樹中成員卡片的順序。
+        fn cards(&mut self) -> Vec<String> {
+            let tree = self.walk("卡片順序");
+            let groups = tree.lines().filter_map(|l| l.trim().strip_prefix("Group \"")?.strip_suffix('"'));
+            groups.filter(|n| ["codex-cli", "claude-cli", "openai-api", "qwen"].contains(n)).map(str::to_owned).collect()
+        }
+        fn shot(&self, art: &Path, name: &str) {
+            let p = art.join(name);
+            powershell(&self.uia, &["shot", TITLE, p.to_str().unwrap()]);
+            assert!(std::fs::metadata(&p).unwrap().len() > 1000, "{name} 太小");
+        }
+        /// 與系統匣「結束」相同的要求。
+        fn quit(&mut self) {
+            drop(self.child.stdin.take());
+        }
+        fn exited(&mut self) {
+            let mut code = None;
+            wait("程式結束", || {
+                code = self.child.try_wait().unwrap();
+                code.is_some()
+            });
+            assert_eq!(code.unwrap().code(), Some(0));
+        }
+    }
+
+    fn saved(db: &Connection, route: &str) -> Vec<(i64, String)> {
+        store::load_route(db, route).unwrap().targets.into_iter().map(|t| (t.slot, t.deployment)).collect()
+    }
+
+    fn order(v: &[(i64, &str)]) -> Vec<(i64, String)> {
+        v.iter().map(|(n, s)| (*n, s.to_string())).collect()
+    }
+
+    #[test]
+    #[ignore = "會在桌面開啟視窗並移動滑鼠;以 --ignored 執行"]
+    fn real_exe_edit_drag_save_dry_run_and_leave() {
+        let dir = std::env::temp_dir().join(format!("spillway-desktop-routes-exe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let scratch = Scratch(dir);
+        let data = scratch.0.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let art = Path::new("../../../artifacts/chg-20261207-02");
+        std::fs::create_dir_all(art).unwrap();
+        // .NET Framework 的 Image.Save 不接受 `\\?\` 前綴
+        let art = PathBuf::from(std::fs::canonicalize(art).unwrap().to_string_lossy().trim_start_matches(r"\\?\").to_owned());
+        let db = db::open(&data.join(db::DB_FILENAME)).unwrap();
+        seed(&db);
+        db.execute("DELETE FROM deployments WHERE id = 'anthropic-api'", []).unwrap();
+
+        // ---- 第一次啟動:滑鼠拖曳、復原、儲存、試算、群組、新增與刪除;最小化時結束
+        let mut app = Exe::start(&scratch.0, &data);
+        assert_eq!(app.cards(), ["claude-cli", "codex-cli", "openai-api", "qwen"]);
+        app.act(&["drag", TITLE, "claude-cli", "openai-api", "0.9"]);
+        app.see("claude-cli 已移到 slot 2。");
+        app.act(&["drag", TITLE, "qwen", "新 slot", "0.5"]);
+        app.see("qwen 已移到新的 slot 1。");
+        assert_eq!(app.cards(), ["qwen", "codex-cli", "openai-api", "claude-cli"]);
+        app.act(&["drag", TITLE, "Slot 1 · local", "Slot 2 · 訂閱", "0.9"]);
+        app.see("Slot 1 已移到第 2 個。");
+        assert_eq!(app.cards(), ["codex-cli", "qwen", "openai-api", "claude-cli"]);
+        app.press("復原");
+        app.see("qwen 已移到新的 slot 1。");
+        app.act(&["menu", TITLE, "codex-cli 權重", "高"]);
+        app.shot(&art, "routes-editor.png");
+
+        // 切頁被擋下,取消後留在本頁
+        app.press("總覽");
+        app.see("要先儲存 route review 的變更嗎?");
+        app.shot(&art, "routes-unsaved.png");
+        app.press("取消");
+        app.see("Group \"qwen\"");
+        app.press("儲存");
+        app.see("已儲存。");
+        let first = order(&[(1, "qwen"), (2, "codex-cli"), (3, "openai-api"), (3, "claude-cli")]);
+        assert_eq!(saved(&db, "review"), first);
+        app.press("試算(dry-run)");
+        app.see("claude-cli:額度用完");
+        app.shot(&art, "routes-dry-run.png");
+        app.press("關閉試算結果");
+        app.press("還原預設順序");
+        app.press("確認還原");
+        app.see("已還原預設順序。");
+        assert!(saved(&db, "review").is_empty());
+
+        app.press("新增群組");
+        app.act(&["set", TITLE, "名稱", "fast"]);
+        app.act(&["set", TITLE, "全部包含", "code"]);
+        app.see("符合的成員(4)");
+        app.shot(&art, "routes-group.png");
+        app.press("新增");
+        app.see("已新增群組 fast。");
+        app.press("新增 route");
+        app.act(&["set", TITLE, "名稱", "nightly"]);
+        app.shot(&art, "routes-create.png");
+        app.press("新增");
+        app.see("已新增 route nightly。");
+        assert_eq!(store::load_route(&db, "nightly").unwrap().target, Target::Group("fast".into()));
+        app.press("刪除 route");
+        app.press("確認刪除");
+        app.see("已刪除 route nightly。");
+
+        app.act(&["menu", TITLE, "群組", "全部"]);
+        app.act(&["select", TITLE, "review"]);
+        app.see("順序來源:預設");
+        app.see("Group \"claude-cli\"");
+        app.act(&["menu", TITLE, "qwen 移到", "新 slot"]);
+        app.see("qwen 已移到新的 slot 1。");
+        app.act(&["minimize", TITLE]);
+        wait("最小化", || app.act(&["state", TITLE]) == "Minimized");
+        app.quit();
+        app.see("要先儲存 route review 的變更嗎?");
+        assert_eq!(app.act(&["state", TITLE]), "Normal", "結束被擋下時要還原視窗");
+        app.press("確認儲存");
+        app.exited();
+        let after = saved(&db, "review");
+        assert_eq!(after[0], (1, "qwen".to_owned()));
+        let mut log = std::mem::take(&mut app.log);
+
+        // ---- 第二次啟動:順序不變;縮到系統匣後結束,視窗會重新顯示並詢問
+        let mut app = Exe::start(&scratch.0, &data);
+        assert_eq!(app.cards()[0], "qwen");
+        app.act(&["menu", TITLE, "codex-cli 權重", "低"]);
+        app.see("codex-cli 的權重已改為 low。");
+        app.act(&["close", TITLE]);
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(app.child.try_wait().unwrap().is_none(), "關閉視窗只縮到系統匣");
+        app.quit();
+        app.see("要先儲存 route review 的變更嗎?");
+        app.press("捨棄");
+        app.exited();
+        assert_eq!(saved(&db, "review"), after);
+        log.push_str(&app.log);
+
+        // ---- 第三次啟動:關閉視窗等於結束
+        let prefs = data.join("desktop.json");
+        let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&prefs).unwrap()).unwrap();
+        v["close_to_tray"] = false.into();
+        std::fs::write(&prefs, v.to_string()).unwrap();
+        let mut app = Exe::start(&scratch.0, &data);
+        app.act(&["menu", TITLE, "codex-cli 權重", "低"]);
+        app.see("codex-cli 的權重已改為 low。");
+        app.act(&["close", TITLE]);
+        app.see("要先儲存 route review 的變更嗎?");
+        assert!(app.child.try_wait().unwrap().is_none());
+        app.press("確認儲存");
+        app.exited();
+        assert!(store::load_route(&db, "review").unwrap().targets.iter().any(|t| t.deployment == "codex-cli" && t.weight == Weight::Low));
+        log.push_str(&app.log);
+        std::fs::write(art.join("uia-walk.txt"), log).unwrap();
+        let mut out = std::io::stdout();
+        writeln!(out, "截圖與走訪紀錄:{}", art.display()).unwrap();
+    }
 }
