@@ -1,13 +1,14 @@
 //! D-5 帳本分頁(CHG-20261207-04)。歸屬:D-5 帳本 + D-9 Context 視窗 的分頁 CHG。
 //!
 //! 其他頁帶條件切到帳本:`ui.invoke_navigate(Page::Ledger.index() as i32, LedgerNav { … }.to_json().into())`;
-//! 格式見 [`LedgerNav`] 與 spec 10.5。
+//! 格式見 [`LedgerNav`] 與 spec 10.8.2。
 
 use std::cell::RefCell;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 
 use serde_json::{Map, Value};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
@@ -153,11 +154,13 @@ pub fn clamp_page(total: i64, page: i64) -> i64 {
     page.clamp(1, ((total + PAGE_SIZE - 1) / PAGE_SIZE).max(1))
 }
 
-pub fn range_text(total: i64, page: i64) -> String {
+/// `shown` 為畫面上的列數:停在後面的頁時只更新總筆數,起訖仍要與看得到的列相符。
+pub fn range_text(total: i64, page: i64, shown: usize) -> String {
     if total == 0 {
         return "共 0 筆".to_owned();
     }
-    format!("共 {} 筆,第 {}–{} 筆", int(Some(total)), (page - 1) * PAGE_SIZE + 1, (page * PAGE_SIZE).min(total))
+    let before = (page - 1) * PAGE_SIZE;
+    format!("共 {} 筆,第 {}–{} 筆", int(Some(total)), int(Some(before + 1)), int(Some(before + shown as i64)))
 }
 
 // ================================================================ 控制器
@@ -211,6 +214,12 @@ pub(super) struct Entry {
     pub payload: PayloadView,
     /// 成員已不在設定中。
     pub orphan: bool,
+}
+
+/// 在同一個讀交易內執行:多個查詢之間閘道寫入時,結果仍彼此一致。
+pub(super) fn snapshot<T>(conn: &Connection, f: impl FnOnce(&Connection) -> DataResult<T>) -> DataResult<T> {
+    let tx = conn.unchecked_transaction()?; // 只讀;離開時回滾
+    f(&tx)
 }
 
 pub(super) fn load_entry(conn: &Connection, id: i64, now: i64) -> DataResult<Option<Entry>> {
@@ -335,6 +344,8 @@ struct Inner {
     clock: Clock,
     save: SaveDialog,
     st: RefCell<State>,
+    /// 定時確認顯示中的內容是否已過保存期限。
+    expiry: slint::Timer,
 }
 
 thread_local! {
@@ -379,7 +390,7 @@ impl LedgerController {
             entry_seq: 0,
             exporting: false,
         };
-        LedgerController { inner: Rc::new(Inner { clock, save, st: RefCell::new(st) }) }
+        LedgerController { inner: Rc::new(Inner { clock, save, st: RefCell::new(st), expiry: slint::Timer::default() }) }
     }
 }
 
@@ -435,6 +446,7 @@ impl PageController for LedgerController {
                 }
             })
         });
+        i.expiry.start(slint::TimerMode::Repeated, EXPIRY_CHECK, || with_current(|i| i.recheck_expiry()));
         i.render_filters();
         i.render_entry(None, SELECT_HINT);
         if ctx.data.is_none() {
@@ -495,6 +507,8 @@ impl PageController for LedgerController {
     }
 }
 
+/// 過期只在讀取時判斷;內容停在畫面上時每隔這段時間重讀一次(使用者故事 6)。
+const EXPIRY_CHECK: Duration = Duration::from_secs(60);
 const ALL: &str = "全部";
 const SELECT_HINT: &str = "選取一列以顯示請求與回應";
 const PERIODS: [&str; 3] = ["近 24 小時", "近 7 天", "全部時間"];
@@ -674,7 +688,7 @@ impl Inner {
             (data, st.query.clone(), st.list_seq)
         };
         let now = (self.clock)();
-        data.query(move |c| load(c, &q, want, now), move |r| with_current(|i| i.loaded(seq, r)));
+        data.query(move |c| snapshot(c, |c| load(c, &q, want, now)), move |r| with_current(|i| i.loaded(seq, r)));
     }
 
     fn loaded(&self, seq: u64, r: DataResult<Loaded>) {
@@ -682,6 +696,7 @@ impl Inner {
         let api = ui.global::<LedgerApi>();
         let mut reveal = None;
         let mut missing = None;
+        let mut gone = false;
         {
             let mut st = self.st.borrow_mut();
             if seq != st.list_seq {
@@ -710,10 +725,18 @@ impl Inner {
                         reveal = st.rows.iter().position(|r| r.id == id);
                     }
                 }
+            } else {
+                // 只更新了筆數,但畫面上的列已超出總筆數(較舊的列離開滾動期間):整頁重新載入
+                gone = (st.page - 1) * PAGE_SIZE + st.rows.len() as i64 > st.total;
             }
             api.set_retention_text(
                 if l.retention > 0 { format!("context 保存 {} 天", l.retention) } else { "context 不保存".to_owned() }.into(),
             );
+        }
+        if gone {
+            let page = self.st.borrow().page;
+            self.query_list(Want::Page(page));
+            return;
         }
         self.render_filters();
         self.render_rows(reveal);
@@ -735,6 +758,13 @@ impl Inner {
         self.load_selected();
     }
 
+    fn recheck_expiry(&self) {
+        if self.ui().is_some_and(|ui| ui.global::<LedgerApi>().get_has_content()) {
+            self.load_selected();
+        }
+        context_window::recheck_expiry();
+    }
+
     /// 重新載入目前選取的紀錄(換選取,或資料改變後確認內容是否已過期)。
     fn load_selected(&self) {
         let (data, id, seq) = {
@@ -745,7 +775,7 @@ impl Inner {
         };
         let now = (self.clock)();
         data.query(
-            move |c| load_entry(c, id, now),
+            move |c| snapshot(c, |c| load_entry(c, id, now)),
             move |r| {
                 with_current(|i| {
                     if i.st.borrow().entry_seq != seq {
@@ -774,9 +804,10 @@ impl Inner {
         let (api, st) = (ui.global::<LedgerApi>(), self.st.borrow());
         let nav = &st.query.nav;
         let (members, routes) = (st.member_options(), st.route_options());
+        // `local_now` 有值表示已載入過;之前還不知道有哪些成員
         let labels: Vec<String> = members
             .iter()
-            .map(|m| member_text(Some(m), !st.members.is_empty() && !st.members.contains(m)))
+            .map(|m| member_text(Some(m), !st.local_now.is_empty() && !st.members.contains(m)))
             .collect();
         // 內容相同時不換 model:ComboBox 會把它當成新清單重設
         let set = |old: ModelRc<SharedString>, new: ModelRc<SharedString>, put: &dyn Fn(ModelRc<SharedString>)| {
@@ -799,6 +830,10 @@ impl Inner {
             None => 2,
         });
         api.set_fallback_only(nav.min_depth.is_some_and(|d| d > 0));
+        api.set_fallback_text(match nav.min_depth {
+            Some(d) if d > 1 => format!("只看 fallback(深度 ≥ {d})").into(),
+            _ => "只看 fallback".into(),
+        });
         api.set_oldest_first(st.query.order == LedgerOrder::OldestFirst);
     }
 
@@ -820,7 +855,7 @@ impl Inner {
             api.set_rows(ModelRc::new(VecModel::from(st.rows.iter().map(view).collect::<Vec<_>>())));
             api.set_selected(st.selected.and_then(|id| st.rows.iter().position(|r| r.id == id)).map_or(-1, |p| p as i32));
             let limit = if st.total > ledger::CSV_MAX_ROWS { "(超過 100,000 筆無法匯出,請縮小範圍)" } else { "" };
-            api.set_range_text((range_text(st.total, st.page) + limit).into());
+            api.set_range_text((range_text(st.total, st.page, st.rows.len()) + limit).into());
             api.set_has_prev(st.page > 1);
             api.set_has_next(st.page < clamp_page(st.total, i64::MAX));
             if st.data.is_some() && !st.list_busy {
