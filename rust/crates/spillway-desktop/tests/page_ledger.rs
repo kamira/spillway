@@ -386,7 +386,9 @@ fn shown_content_disappears_when_it_expires() {
         payload(c, 1, "SECRET-REQ", Some("SECRET-RESP"));
     });
     a.select("r1");
-    assert_eq!(a.text("請求"), "SECRET-REQ");
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(61));
+    a.settle();
+    assert_eq!(a.text("請求"), "SECRET-REQ", "還沒到期");
     a.pass(8 * 24 * HOUR);
     i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(61));
     a.settle();
@@ -408,6 +410,15 @@ fn shrinking_total_reloads_a_page_that_no_longer_exists() {
     add(&a.conn, 100, NOW + HOUR, "fresh", None, "ok");
     a.until("回到最後一頁", |a| a.has("共 31 筆,第 1–31 筆"));
     assert_eq!((a.names().len(), a.names()[0].as_str()), (31, "fresh"));
+}
+
+#[test]
+fn losing_rows_on_the_last_page_reloads_it() {
+    let a = App::start("shrink-few", |c| many(c, 60));
+    a.click("下一頁");
+    a.conn.execute("DELETE FROM usage_ledger WHERE id = 1", []).unwrap();
+    a.until("少一列", |a| a.has("共 59 筆,第 51–59 筆"));
+    assert_eq!(a.names().len(), 9);
 }
 
 /// 停在最後一頁時筆數增加:列不動,起訖仍是看得到的列。
@@ -481,6 +492,19 @@ fn database_error_offers_retry() {
     a.click("重試");
     a.until("恢復", |a| a.names() == ["r2", "r1"]);
     assert!(!a.has("重試"));
+}
+
+/// 第 2 頁讀取失敗後由外部寫入觸發更新:列要回來,不能顯示成沒有紀錄。
+#[test]
+fn later_page_recovers_from_an_error_by_itself() {
+    let a = App::start("error2", |c| many(c, 120));
+    a.click("下一頁");
+    a.conn.execute_batch("ALTER TABLE usage_ledger RENAME TO hidden").unwrap();
+    a.until("錯誤訊息", |a| a.has("重試"));
+    a.conn.execute_batch("ALTER TABLE hidden RENAME TO usage_ledger").unwrap();
+    a.until("恢復", |a| !a.has("重試"));
+    assert!(a.has("共 120 筆,第 51–100 筆") && !a.has("沒有符合條件的紀錄"));
+    assert_eq!(a.names().len(), 50);
 }
 
 #[test]

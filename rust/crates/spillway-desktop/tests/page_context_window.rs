@@ -202,7 +202,9 @@ fn expired_and_unrecorded_content_show_a_message() {
 fn open_window_hides_content_when_it_expires() {
     let a = App::start("ctx-expire-live", seed);
     let w = open(&a, "a1");
-    assert_eq!(text(&w, "請求").accessible_value().as_deref(), Some("req a1"));
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_secs(61));
+    a.settle();
+    assert_eq!(text(&w, "請求").accessible_value().as_deref(), Some("req a1"), "還沒到期");
     a.pass(8 * 24 * HOUR);
     i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_secs(61));
     a.settle();
