@@ -1,0 +1,426 @@
+// D-3 slot 編輯(CHG-20261207-02)。歸屬:D-3 的分頁 CHG。mockup:docs/ui/desktop/Routes.dc.html 的主內容。
+import { Button, CheckBox } from "std-widgets.slint";
+import { Theme } from "../../theme.slint";
+import { Badge, BadgeKind } from "../../widgets/badge.slint";
+import { FormRow } from "../../widgets/form_row.slint";
+import { RoutesApi, RoutesCard, RoutesSlot } from "api.slint";
+import { RoutesMenu, RoutesTags } from "parts.slint";
+
+component Grip inherits Text {
+    width: 14px;
+    text: "\u{E784}";
+    font-family: Theme.icons;
+    font-size: 14px;
+    color: #8a8a8a;
+    vertical-alignment: center;
+    accessible-role: none;
+}
+
+component CardView inherits Rectangle {
+    in property <RoutesCard> card;
+    in property <int> slot;
+    in property <int> index;
+    callback slot-dropped(data-transfer);
+    property <bool> after;
+    accessible-role: groupbox;
+    accessible-label: root.card.id;
+    drop := DropArea {
+        can-drop(e) => {
+            root.after = e.position.y > self.height / 2;
+            return RoutesApi.is-card(e.data) ? DragAction.move : DragAction.none;
+        }
+        // 放開時事件先送到最內層,不看該層的 can-drop 結果;slot 要轉交外層
+        dropped(e) => {
+            if RoutesApi.is-slot(e.data) {
+                root.slot-dropped(e.data);
+            } else {
+                RoutesApi.drop-card(e.data, root.slot, root.index + (e.position.y > self.height / 2 ? 1 : 0));
+            }
+            return DragAction.move;
+        }
+        drag := DragArea {
+            allow-move: true;
+            data: RoutesApi.card-data(root.card.id);
+            Rectangle {
+                border-width: 1px;
+                border-color: Theme.line;
+                border-radius: 4px;
+                background: drag.dragging ? Theme.info-bg : Theme.surface;
+                opacity: drag.dragging ? 0.6 : 1;
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 6px;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Grip { }
+
+                        Rectangle {
+                            height: 22px;
+                            horizontal-stretch: 1;
+                            min-width: 80px;
+                            accessible-role: button;
+                            accessible-label: "開啟成員 " + root.card.id;
+                            accessible-action-default => {
+                                RoutesApi.open-member(root.card.id);
+                            }
+                            Text {
+                                x: 0;
+                                width: min(parent.width, self.preferred-width);
+                                text: root.card.id;
+                                font-weight: 600;
+                                color: nta.has-hover || nfs.has-focus ? Theme.accent : Theme.ink;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                accessible-role: none;
+                                nta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        RoutesApi.open-member(root.card.id);
+                                    }
+                                }
+                            }
+
+                            nfs := FocusScope {
+                                focus-on-click: false;
+                                key-pressed(e) => {
+                                    if e.text == " " || e.text == Key.Return {
+                                        RoutesApi.open-member(root.card.id);
+                                        return accept;
+                                    }
+                                    return reject;
+                                }
+                            }
+                        }
+
+                        if root.card.disabled: Badge {
+                            text: "停用";
+                        }
+
+                        if root.card.unsorted: Badge {
+                            text: "未排序";
+                            kind: BadgeKind.info;
+                        }
+
+                        if root.card.unused: Badge {
+                            text: "chat 不使用";
+                            kind: BadgeKind.warning;
+                        }
+
+                        Badge {
+                            text: root.card.kind;
+                        }
+
+                        Text {
+                            text: root.card.remaining;
+                            min-width: 70px;
+                            color: root.card.cooling ? Theme.warning-ink : Theme.ink;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        padding-left: 24px;
+                        alignment: start;
+                        Text {
+                            text: "effort";
+                            color: Theme.muted;
+                            vertical-alignment: center;
+                            accessible-role: none;
+                        }
+
+                        RoutesMenu {
+                            width: 130px;
+                            name: root.card.id + " effort";
+                            options: root.card.efforts;
+                            index: root.card.effort;
+                            picked(i) => {
+                                RoutesApi.pick-effort(root.card.id, i);
+                            }
+                        }
+
+                        Text {
+                            text: "權重";
+                            color: Theme.muted;
+                            vertical-alignment: center;
+                            accessible-role: none;
+                        }
+
+                        RoutesMenu {
+                            width: 70px;
+                            name: root.card.id + " 權重";
+                            options: ["高", "中", "低"];
+                            index: root.card.weight;
+                            picked(i) => {
+                                RoutesApi.pick-weight(root.card.id, i);
+                            }
+                        }
+
+                        RoutesMenu {
+                            width: 100px;
+                            name: root.card.id + " 移到";
+                            options: RoutesApi.move-targets;
+                            placeholder: "移到…";
+                            picked(i) => {
+                                RoutesApi.pick-move(root.card.id, i);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 插入位置
+    if drop.has-drag: Rectangle {
+        y: root.after ? root.height + 2px : -4px;
+        height: 2px;
+        background: Theme.accent;
+    }
+}
+
+component SlotView inherits Rectangle {
+    in property <RoutesSlot> slot;
+    in property <int> index;
+    in property <int> count;
+    property <bool> holds-slot;
+    property <bool> after;
+    function take-slot(d: data-transfer) {
+        RoutesApi.drop-slot(d, root.index + (root.after ? 1 : 0));
+    }
+    accessible-role: groupbox;
+    accessible-label: root.slot.title;
+    drop := DropArea {
+        can-drop(e) => {
+            root.holds-slot = RoutesApi.is-slot(e.data);
+            root.after = e.position.y > self.height / 2;
+            return root.holds-slot || RoutesApi.is-card(e.data) ? DragAction.move : DragAction.none;
+        }
+        dropped(e) => {
+            if RoutesApi.is-slot(e.data) {
+                root.take-slot(e.data);
+            } else {
+                RoutesApi.drop-card(e.data, root.index, -1);
+            }
+            return DragAction.move;
+        }
+        Rectangle {
+            border-width: 1px;
+            border-color: drop.has-drag && !root.holds-slot ? Theme.accent : Theme.line;
+            border-radius: 4px;
+            background: Theme.surface;
+            VerticalLayout {
+                padding: 8px;
+                spacing: 6px;
+                Rectangle {
+                    drag := DragArea {
+                        allow-move: true;
+                        data: RoutesApi.slot-data(root.slot.cards[0].id);
+                        Rectangle {
+                            background: drag.dragging ? Theme.info-bg : transparent;
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Grip { }
+
+                                Text {
+                                    text: root.slot.title;
+                                    color: Theme.muted;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                    overflow: elide;
+                                }
+
+                                Button {
+                                    text: "上移";
+                                    accessible-label: "Slot " + (root.index + 1) + " 上移";
+                                    enabled: root.index > 0;
+                                    clicked => {
+                                        RoutesApi.move-slot(root.index, root.index - 1);
+                                    }
+                                }
+
+                                Button {
+                                    text: "下移";
+                                    accessible-label: "Slot " + (root.index + 1) + " 下移";
+                                    enabled: root.index + 1 < root.count;
+                                    clicked => {
+                                        RoutesApi.move-slot(root.index, root.index + 2);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                for c[i] in root.slot.cards: CardView {
+                    card: c;
+                    slot: root.index;
+                    index: i;
+                    slot-dropped(d) => {
+                        root.take-slot(d);
+                    }
+                }
+            }
+        }
+    }
+
+    if drop.has-drag && root.holds-slot: Rectangle {
+        y: root.after ? root.height + 4px : -6px;
+        height: 2px;
+        background: Theme.accent;
+    }
+}
+
+export component RoutesEditor inherits VerticalLayout {
+    spacing: 10px;
+    if RoutesApi.dirty: Rectangle {
+        border-width: 1px;
+        border-color: Theme.line;
+        border-radius: 4px;
+        background: Theme.warning-bg;
+        HorizontalLayout {
+            padding: 8px;
+            padding-left: 12px;
+            spacing: 10px;
+            Text {
+                text: "\u{E7BA}";
+                font-family: Theme.icons;
+                color: Theme.warning-ink;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+
+            Text {
+                text: "有未儲存的變更";
+                font-weight: 600;
+                color: Theme.warning-ink;
+                vertical-alignment: center;
+            }
+
+            Text {
+                text: RoutesApi.note + "離開此頁前會提示。";
+                color: Theme.warning-ink;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                wrap: word-wrap;
+            }
+
+            Button {
+                text: "儲存";
+                accessible-label: "儲存變更";
+                clicked => {
+                    RoutesApi.save();
+                }
+            }
+        }
+    }
+
+    FormRow {
+        label: "目標";
+        Text {
+            text: RoutesApi.target;
+            color: Theme.ink;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
+    }
+
+    FormRow {
+        label: "模式";
+        RoutesMenu {
+            name: "模式";
+            width: 120px;
+            options: ["chat", "task"];
+            index: RoutesApi.mode;
+            picked(i) => {
+                RoutesApi.pick-mode(i);
+            }
+        }
+
+        Rectangle { }
+    }
+
+    FormRow {
+        label: "Route tag";
+        RoutesTags {
+            name: "Route tag";
+            tags: RoutesApi.tags;
+            typed <=> RoutesApi.typed-tags;
+            edited => {
+                RoutesApi.typed();
+            }
+            added => {
+                RoutesApi.add-tag();
+            }
+            removed(i) => {
+                RoutesApi.remove-tag(i);
+            }
+        }
+    }
+
+    FormRow {
+        label: "記錄 context";
+        RoutesMenu {
+            name: "記錄 context";
+            width: 160px;
+            options: ["依全域預設", "記錄", "不記錄"];
+            index: RoutesApi.record;
+            picked(i) => {
+                RoutesApi.pick-record(i);
+            }
+        }
+
+        Rectangle { }
+    }
+
+    CheckBox {
+        text: "預估額度檢查";
+        checked <=> RoutesApi.precheck;
+        toggled => {
+            RoutesApi.settings-edited();
+        }
+    }
+
+    Text {
+        text: RoutesApi.order-source;
+        color: Theme.muted;
+    }
+
+    Rectangle {
+        height: 46px;
+        border-width: 1px;
+        border-color: fresh.has-drag ? Theme.accent : #b3b3b3;
+        border-radius: 4px;
+        background: fresh.has-drag ? Theme.info-bg : #fafafa;
+        accessible-role: groupbox;
+        accessible-label: "新 slot";
+        Text {
+            text: "拖到這裡建立新 slot";
+            color: Theme.muted;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        fresh := DropArea {
+            can-drop(e) => {
+                return RoutesApi.is-card(e.data) ? DragAction.move : DragAction.none;
+            }
+            dropped(e) => {
+                RoutesApi.drop-new(e.data);
+                return DragAction.move;
+            }
+        }
+    }
+
+    for s[i] in RoutesApi.slots: SlotView {
+        slot: s;
+        index: i;
+        count: RoutesApi.slots.length;
+    }
+
+    if RoutesApi.slots.length == 0: Text {
+        text: "目標沒有符合的成員。";
+        color: Theme.muted;
+    }
+}
