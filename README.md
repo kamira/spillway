@@ -10,7 +10,7 @@
 
 M2 路由核心已完成(CHG-20261030-02、整理 CHG-20261101-02)。M3 分兩部分：M3a（CHG-20261101-03）加入訂閱 CLI 成員（claude-cli、codex-cli）、CLI 併發上限、schema v2、存取 token 與 `spillway init`、graceful shutdown；M3b（CHG-20261102-01）加入 MCP server、`mcp-stdio`、MCP 設定輸出與全端點 Host／Origin 檢查，M3 閘門已通過（ACC-20261102-01）。M4 分兩部分：M4a（CHG-20261102-02，後端）加入設定匯入匯出（含 `dry_run` 預覽與 replace 自動備份）、帳本 CSV 匯出、設定總覽與群組名稱規則；M4b（CHG-20261103-01）加入 Web UI 8 個畫面（UI-1–UI-8）與首次設定精靈，以及畫面需要的讀取端點；M4 閘門於 ACC-20261103-01 驗收。
 
-**方向（2026-12-01，CHG-20261201-01）**：產品改為 Rust 原生桌面程式——閘道服務與原生 GUI 在同一行程，常駐系統匣，不提供 Web UI；畫面清單見規格書 10.3（D-1–D-9），設計稿在 [`docs/ui/desktop/`](docs/ui/desktop/)。目前的 Python 版凍結，只修缺陷，Rust 版追齊後退役；`/api` 會保留給測試與腳本。平台先支援 Windows。Rust 骨架已完成（CHG-20261201-02）：CLI `spillway-rs`（`serve`、`init`）與桌面外殼 `spillway-desktop`（GUI 套件 Slint，各頁為佔位），建置與測試見「Rust 版」。
+**方向（2026-12-01，CHG-20261201-01）**：產品改為 Rust 原生桌面程式——閘道服務與原生 GUI 在同一行程，常駐系統匣，不提供 Web UI；畫面清單見規格書 10.3（D-1–D-9），設計稿在 [`docs/ui/desktop/`](docs/ui/desktop/)。目前的 Python 版凍結，只修缺陷，Rust 版追齊後退役；`/api` 會保留給測試與腳本。平台先支援 Windows。Rust 骨架已完成（CHG-20261201-02）：CLI `spillway-rs`（`serve`、`init`）與桌面外殼 `spillway-desktop`（GUI 套件 Slint）；成員頁（D-2）已可新增、編輯、停用、刪除成員並把金鑰存入 Windows 認證管理員（CHG-20261207-01；測試呼叫待 adapter 移植），其餘各頁仍為佔位，建置與測試見「Rust 版」。
 
 ## 核心概念
 
