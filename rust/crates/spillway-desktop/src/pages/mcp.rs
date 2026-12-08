@@ -581,26 +581,30 @@ pub fn reference(catalog: &Value) -> Vec<RefCategory> {
             ),
         ),
     ];
+    let e = &catalog["errors"];
+    let lines = |v: &[Value], head: &dyn Fn(&Value) -> String| {
+        v.iter().map(|x| format!("{}\n  {}", head(x), s(&x["description"]))).collect::<Vec<_>>().join("\n\n")
+    };
     let tools = list(&catalog["tools"]).into_iter().map(|t| {
+        // `ask` 以外的工具不呼叫成員,只會回參數錯誤與內部錯誤(spec 8.1.9)
+        let mut errors = list(&e["tool"]);
+        errors.retain(|x| t["name"] == "ask" || x["code"] == "validation_error" || x["code"] == "internal_error");
         let text = format!(
-            "{}\n\ninputSchema\n{}\n\noutputSchema\n{}\n\n可能的錯誤碼見「錯誤碼」的「工具」。",
+            "{}\n\ninputSchema\n{}\n\noutputSchema\n{}\n\n可能的錯誤碼\n{}",
             s(&t["description"]),
             pretty(&t["inputSchema"]),
-            pretty(&t["outputSchema"])
+            pretty(&t["outputSchema"]),
+            lines(&errors, &|x| s(&x["code"]))
         );
         item(&s(&t["name"]), text)
     });
     let notifications = list(&catalog["notifications"])
         .into_iter()
         .map(|n| item(&s(&n["method"]), format!("{}\n\n送達條件:{}", s(&n["description"]), s(&n["delivery"]))));
-    let e = &catalog["errors"];
-    let lines = |v: &Value, head: &dyn Fn(&Value) -> String| {
-        list(v).iter().map(|x| format!("{}\n  {}", head(x), s(&x["description"]))).collect::<Vec<_>>().join("\n\n")
-    };
     let errors = vec![
-        item("HTTP", lines(&e["http"], &|x| format!("{} {}", s(&x["status"]), s(&x["code"])))),
-        item("工具", lines(&e["tool"], &|x| s(&x["code"]))),
-        item("傳輸層", lines(&e["sdk_transport"], &|x| format!("{} {}", s(&x["status"]), s(&x["message"])))),
+        item("HTTP", lines(&list(&e["http"]), &|x| format!("{} {}", s(&x["status"]), s(&x["code"])))),
+        item("工具", lines(&list(&e["tool"]), &|x| s(&x["code"]))),
+        item("傳輸層", lines(&list(&e["sdk_transport"]), &|x| format!("{} {}", s(&x["status"]), s(&x["message"])))),
     ];
     vec![
         RefCategory { title: "連線", items: connection },
@@ -618,6 +622,8 @@ struct Reference {
     expanded: [bool; 4],
     /// (分類, 項目)
     selected: (usize, usize),
+    /// 最近一次查詢的編號;較舊的結果丟棄。
+    seq: u64,
 }
 
 impl Default for Reference {
@@ -628,6 +634,7 @@ impl Default for Reference {
             categories: vec![],
             expanded: [true, true, false, false],
             selected: (0, 0),
+            seq: 0,
         }
     }
 }
@@ -706,14 +713,22 @@ impl Inner {
             w.global::<McpReferenceApi>().set_state(ViewState::Empty);
             return;
         };
-        let (group, port) = (self.reference.borrow().group.clone(), self.port());
+        let (group, seq) = {
+            let mut r = self.reference.borrow_mut();
+            r.seq += 1;
+            (r.group.clone(), r.seq)
+        };
+        let port = self.port();
         data.query(
             move |conn| {
                 let group = if mcp::group_exists(conn, &group)? { group } else { mcp::ALL_GROUP.to_owned() };
                 Ok((mcp::catalog(conn, &group, port, "spillway-rs")?, group))
             },
-            |result| {
+            move |result| {
                 with_current(|_, c| {
+                    if c.reference.borrow().seq != seq {
+                        return;
+                    }
                     let Some(w) = c.reference_window() else { return };
                     let api = w.global::<McpReferenceApi>();
                     let (catalog, group) = match result {

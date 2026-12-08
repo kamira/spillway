@@ -409,6 +409,45 @@ fn cursor_folder_is_created_only_when_writing() {
     std::fs::remove_dir_all(&d).ok();
 }
 
+/// 預覽後專案資料夾消失:不可重新建出來(只有 `.cursor` 可由本程式建立)。
+#[test]
+fn project_folder_removed_after_preview_is_not_recreated() {
+    for (tag, tool, variant) in [("gone", Tool::ClaudeCode, 0), ("gone-cursor", Tool::Cursor, 1)] {
+        let d = project(tag, None);
+        let v = mcp::config(tool, "coding", 8787, &cmd()).variants.remove(variant);
+        let p = mcp::plan_write(&d, "coding", &v).unwrap();
+        std::fs::remove_dir(&d).unwrap();
+        assert_eq!(mcp::apply(&p, true), Err(WriteError::NoFolder));
+        assert!(!d.exists());
+    }
+}
+
+fn link_dir(to: &Path, at: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, at).unwrap();
+    #[cfg(windows)]
+    {
+        let out = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(at).arg(to).output().unwrap();
+        assert!(out.status.success(), "建立 junction 失敗");
+    }
+}
+
+/// `.cursor` 是連結時不寫到專案外;預覽後才換成連結也一樣。
+#[test]
+fn linked_cursor_folder_is_refused_before_and_after_preview() {
+    let d = project("cursor-link", None);
+    let outside = project("cursor-link-outside", None);
+    let v = mcp::config(Tool::Cursor, "coding", 8787, &cmd()).variants.remove(1);
+    let p = mcp::plan_write(&d, "coding", &v).unwrap();
+    link_dir(&outside, &d.join(".cursor"));
+    assert!(matches!(mcp::plan_write(&d, "coding", &v), Err(WriteError::NotRegularFile)));
+    assert_eq!(mcp::apply(&p, true), Err(WriteError::NotRegularFile));
+    assert!(names(&outside).is_empty());
+    std::fs::remove_dir(d.join(".cursor")).or_else(|_| std::fs::remove_file(d.join(".cursor"))).unwrap();
+    std::fs::remove_dir_all(&d).ok();
+    std::fs::remove_dir_all(&outside).ok();
+}
+
 /// 無法取代目標時:原檔不變,不留暫存檔與備份。
 #[test]
 fn failed_write_leaves_nothing_behind() {
