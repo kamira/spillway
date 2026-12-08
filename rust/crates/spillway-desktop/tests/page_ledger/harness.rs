@@ -1,7 +1,7 @@
 //! 帳本分頁與 Context 視窗測試共用的測試環境(CHG-20261207-04):主視窗、真實 `DataService`、暫存資料庫、固定的現在時間。
 #![allow(dead_code)] // 兩個測試執行檔各用一部分
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -36,6 +36,11 @@ slint::slint! {
         public function paste() { t.paste(); }
         t := TextEdit { }
     }
+}
+
+thread_local! {
+    /// 測試開始後經過的秒數(時鐘只在 GUI 執行緒讀取)。
+    static PASSED: Cell<i64> = const { Cell::new(0) };
 }
 
 pub type Jobs = Arc<Mutex<Vec<Box<dyn FnOnce() + Send>>>>;
@@ -96,7 +101,7 @@ impl App {
             &ui,
             ctx,
             vec![
-                Rc::new(LedgerController::with(|| NOW, save)),
+                Rc::new(LedgerController::with(|| NOW + PASSED.get(), save)),
                 Rc::new(ContextWindowController::default()),
                 Rc::new(LogsRecorder(logs.clone())),
             ],
@@ -128,6 +133,19 @@ impl App {
             }
         }
         slint::platform::update_timers_and_animations();
+    }
+
+    /// 時鐘往後 `seconds` 秒;不觸發計時器。
+    pub fn pass(&self, seconds: i64) {
+        PASSED.set(PASSED.get() + seconds);
+    }
+
+    /// 等資料執行緒做完目前的查詢,取出還沒執行的回呼(由測試決定執行順序)。
+    pub fn hold(&self) -> Vec<Box<dyn FnOnce() + Send>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.data.query(move |_| Ok(tx.send(()).is_ok()), |_| {});
+        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        std::mem::take(&mut *self.jobs.lock().unwrap())
     }
 
     /// 等到條件成立(外部寫入的偵測有間隔)。

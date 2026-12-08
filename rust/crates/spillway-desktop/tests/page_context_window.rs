@@ -197,6 +197,20 @@ fn expired_and_unrecorded_content_show_a_message() {
     assert!(has(&w, "此次未記錄內容"));
 }
 
+/// 開著的視窗過了保存期限就收起內容(使用者故事 6)。
+#[test]
+fn open_window_hides_content_when_it_expires() {
+    let a = App::start("ctx-expire-live", seed);
+    let w = open(&a, "a1");
+    assert_eq!(text(&w, "請求").accessible_value().as_deref(), Some("req a1"));
+    a.pass(8 * 24 * HOUR);
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_secs(61));
+    a.settle();
+    assert!(has(&w, "已過保存期限") && !has(&w, "請求"));
+    let api = w.global::<ContextWindowApi>();
+    assert_eq!((api.get_request().as_str(), api.get_response().as_str()), ("", ""));
+}
+
 #[test]
 fn wrap_toggle_and_scroll_reset() {
     let long = "字 ".repeat(4000);

@@ -11,7 +11,7 @@ use slint::{CloseRequestResponse, ComponentHandle, PlatformError};
 use spillway_core::rusqlite::Connection;
 use spillway_core::store::ledger::{self, Location, PayloadView, Step};
 
-use super::ledger::{Clock, Entry, LedgerQuery, cost, int, load_entry, open_related_logs, seconds, status_kind};
+use super::ledger::{Clock, Entry, LedgerQuery, cost, int, load_entry, open_related_logs, seconds, snapshot, status_kind};
 use super::{PageController, PageId};
 use crate::data::{DataResult, DataService, Domain};
 use crate::{ContextWindow, ContextWindowApi, MainWindow};
@@ -85,6 +85,14 @@ pub(super) fn set_query(q: &LedgerQuery) {
 
 fn refresh_all() {
     for w in all() {
+        w.stale.set(true);
+        w.run();
+    }
+}
+
+/// 重讀顯示中的內容,過了保存期限就收起(由帳本頁定時呼叫)。
+pub(super) fn recheck_expiry() {
+    for w in all().into_iter().filter(|w| w.window.global::<ContextWindowApi>().get_has_content()) {
         w.stale.set(true);
         w.run();
     }
@@ -187,7 +195,7 @@ impl Win {
         let (key, id, now) = (self.key, self.id.get(), (self.clock)());
         let q = WINDOWS.with(|w| w.borrow().query.clone());
         self.data.query(
-            move |c| fetch(c, &q, id, step, now),
+            move |c| snapshot(c, |c| fetch(c, &q, id, step, now)),
             move |r| {
                 // 視窗已關閉時找不到,結果直接丟棄
                 if let Some(w) = find(key) {

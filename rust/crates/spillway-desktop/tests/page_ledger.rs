@@ -90,10 +90,10 @@ fn numbers_are_grouped_and_missing_values_are_dashes() {
 
 #[test]
 fn page_range_text() {
-    assert_eq!(page::range_text(214, 1), "共 214 筆,第 1–50 筆");
-    assert_eq!(page::range_text(214, 5), "共 214 筆,第 201–214 筆");
-    assert_eq!(page::range_text(0, 1), "共 0 筆");
-    assert_eq!(page::range_text(12_345, 2), "共 12,345 筆,第 51–100 筆");
+    assert_eq!(page::range_text(214, 1, 50), "共 214 筆,第 1–50 筆");
+    assert_eq!(page::range_text(214, 5, 14), "共 214 筆,第 201–214 筆");
+    assert_eq!(page::range_text(0, 1, 0), "共 0 筆");
+    assert_eq!(page::range_text(12_345, 21, 50), "共 12,345 筆,第 1,001–1,050 筆");
 }
 
 /// 頁碼夾擠(T5 L1):沒有資料時仍是第 1 頁,超過最後一頁時取最後一頁。
@@ -246,7 +246,10 @@ fn navigate_with_member_and_period() {
         add(c, 4, NOW - HOUR, "other", Some("beta"), "ok");
     });
     a.pick("結果", "error");
+    a.pick("結果", "全部");
+    a.select("new");
     a.navigate(r#"{"deployment":"alpha","period":"7d"}"#);
+    assert_eq!(a.selected(), None, "帶條件切入時清除選取");
     assert_eq!(a.picked(), ["alpha", "全部", "全部", "近 7 天"]);
     assert_eq!(a.names(), ["new", "week"]);
     // 已刪除的成員、自訂期間
@@ -336,21 +339,105 @@ fn late_results_of_older_queries_are_dropped() {
         add(c, 1, NOW - 10, "a", None, "ok");
         add(c, 2, NOW - 20, "b", None, "error");
     });
-    let wait = || {
-        let (tx, rx) = std::sync::mpsc::channel();
-        a.data.query(move |_| Ok(tx.send(()).is_ok()), |_| {});
-        rx.recv_timeout(Duration::from_secs(10)).unwrap();
-        std::mem::take(&mut *a.jobs.lock().unwrap())
-    };
-    wait();
+    a.hold();
     a.api().invoke_status_picked(1); // ok
-    let first = wait();
+    let first = a.hold();
     a.api().invoke_status_picked(2); // error
-    let second = wait();
+    let second = a.hold();
     for j in second.into_iter().chain(first) {
         j();
     }
     assert_eq!(a.names(), ["b"]);
+}
+
+/// 較慢的內容查詢不得蓋掉後來選的列,也不得在切換篩選後出現。
+#[test]
+fn late_content_is_dropped() {
+    let a = App::start("late-entry", |c| {
+        many(c, 3);
+        for i in 1..=3 {
+            payload(c, i, &format!("req{i}"), None);
+        }
+    });
+    a.hold();
+    a.api().invoke_row_clicked(0); // r3
+    let first = a.hold();
+    a.api().invoke_row_clicked(1); // r2
+    let second = a.hold();
+    for j in second.into_iter().chain(first) {
+        j();
+    }
+    assert_eq!((a.api().get_request().as_str(), a.selected().as_deref()), ("req2", Some("r2")));
+    a.api().invoke_row_clicked(2); // r1
+    let old = a.hold();
+    a.navigate(r#"{"status":"ok"}"#);
+    for j in old {
+        j();
+    }
+    assert_eq!((a.api().get_request().as_str(), a.selected()), ("", None));
+    assert!(a.has("選取一列以顯示請求與回應"));
+}
+
+/// 內容顯示中過了保存期限:不必有寫入或操作,也會收起(使用者故事 6)。
+#[test]
+fn shown_content_disappears_when_it_expires() {
+    let a = App::start("expire-live", |c| {
+        many(c, 1);
+        payload(c, 1, "SECRET-REQ", Some("SECRET-RESP"));
+    });
+    a.select("r1");
+    assert_eq!(a.text("請求"), "SECRET-REQ");
+    a.pass(8 * 24 * HOUR);
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(61));
+    a.settle();
+    assert!(a.has("已過保存期限") && !a.has("請求"));
+    assert_eq!((a.api().get_request().as_str(), a.api().get_response().as_str()), ("", ""));
+}
+
+/// 停在後面的頁時,較舊的列離開滾動期間:筆數與列要一致。
+#[test]
+fn shrinking_total_reloads_a_page_that_no_longer_exists() {
+    let a = App::start("shrink", |c| {
+        for i in 1..=60 {
+            add(c, i, NOW - if i <= 30 { 23 * HOUR } else { HOUR }, &format!("r{i}"), None, "ok");
+        }
+    });
+    a.click("下一頁");
+    assert!(a.has("共 60 筆,第 51–60 筆"));
+    a.pass(2 * HOUR);
+    add(&a.conn, 100, NOW + HOUR, "fresh", None, "ok");
+    a.until("回到最後一頁", |a| a.has("共 31 筆,第 1–31 筆"));
+    assert_eq!((a.names().len(), a.names()[0].as_str()), (31, "fresh"));
+}
+
+/// 停在最後一頁時筆數增加:列不動,起訖仍是看得到的列。
+#[test]
+fn range_describes_the_rows_on_screen() {
+    let a = App::start("range", |c| many(c, 60));
+    a.click("下一頁");
+    add(&a.conn, 100, NOW - 1, "fresh", None, "ok");
+    a.until("總筆數", |a| a.has("共 61 筆,第 51–60 筆"));
+    assert_eq!(a.names().len(), 10);
+}
+
+#[test]
+fn deep_fallback_threshold_is_visible() {
+    let a = App::start("depth", |c| many(c, 1));
+    let box_ = |l| a.by(AccessibleRole::Checkbox, l).accessible_checked();
+    assert_eq!(box_("只看 fallback"), Some(false));
+    a.navigate(r#"{"min_depth":1}"#);
+    assert_eq!(box_("只看 fallback"), Some(true));
+    a.navigate(r#"{"min_depth":2}"#);
+    assert_eq!(box_("只看 fallback(深度 ≥ 2)"), Some(true));
+    a.navigate("{}");
+    assert_eq!(box_("只看 fallback"), Some(false));
+}
+
+#[test]
+fn deleted_member_is_marked_even_without_any_members() {
+    let a = App::start("no-members", |c| add(c, 1, NOW - 10, "x", Some("gone"), "ok"));
+    a.navigate(r#"{"deployment":"gone"}"#);
+    assert_eq!(a.picked()[0], "gone(已刪除)");
 }
 
 #[test]
@@ -469,6 +556,21 @@ fn failed_export_keeps_the_existing_file() {
     a.until("失敗訊息", |a| a.api().get_notice().starts_with("匯出失敗:資料庫錯誤:"));
     assert_eq!((files(&d), std::fs::read_to_string(&target).unwrap()), (vec!["x.csv".to_owned()], "原本的內容".to_owned()));
     std::fs::remove_dir_all(&d).ok();
+}
+
+/// 對話框開著時不能再開一個:按鈕停用,快速連按的第二次也不算。
+#[test]
+fn export_ignores_a_second_press_while_the_dialog_is_open() {
+    let waiting: Rc<RefCell<Vec<page::SaveDone>>> = Rc::default();
+    let w = waiting.clone();
+    let a = App::start_with("twice", Rc::new(move |_, done| w.borrow_mut().push(done)), |c| many(c, 2));
+    let enabled = || a.by(AccessibleRole::Button, "匯出 CSV").accessible_enabled();
+    a.click("匯出 CSV");
+    assert_eq!(enabled(), Some(false));
+    a.api().invoke_export_csv();
+    assert_eq!(waiting.borrow().len(), 1);
+    waiting.take().pop().unwrap()(Ok(None));
+    assert_eq!(enabled(), Some(true));
 }
 
 #[test]
