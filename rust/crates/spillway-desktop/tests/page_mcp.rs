@@ -428,6 +428,34 @@ fn reference_ask_lists_the_routes_of_the_group() {
     assert!(!ask("research", "ref-c").contains("\"review\""));
 }
 
+/// 錯誤碼列在工具頁(同 mockup);`ask` 以外的工具不會呼叫成員,只會回參數錯誤與內部錯誤。
+#[test]
+fn reference_lists_the_error_codes_of_each_tool() {
+    let tools = reference_of("ref-err", "coding").remove(1).items;
+    let codes = |i: usize| {
+        let (_, errors) = tools[i].text.split_once("可能的錯誤碼\n").expect("缺少錯誤碼");
+        errors.lines().filter(|l| !l.starts_with(' ') && !l.is_empty()).map(str::to_owned).collect::<Vec<_>>()
+    };
+    assert_eq!(codes(0), ["route_not_found", "no_candidate", "shutting_down", "internal_error", "validation_error"]);
+    assert_eq!(codes(1), ["internal_error", "validation_error"]);
+    assert_eq!(codes(2), codes(1));
+}
+
+/// 連續切換群組時,前一個群組的結果晚到不可蓋掉目前的選擇。
+#[test]
+fn late_reference_of_another_group_is_dropped() {
+    let fx = Fx::new("reflate", SEED);
+    let w = open_reference(&fx);
+    let api = w.global::<McpReferenceApi>();
+    api.invoke_group_selected(1);
+    api.invoke_group_selected(2);
+    fx.inbox.recv_timeout(Duration::from_secs(30)).unwrap()();
+    fx.ctl.on_gateway_status(&fx.ui, &GatewayStatus::Running { addr: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 9555) });
+    fx.settle();
+    assert_eq!(api.get_group_index(), 2);
+    assert!(api.get_content().contains("http://127.0.0.1:9555/mcp/research"));
+}
+
 /// 對話框開著時閘道換了埠:舊的預覽作廢,寫入的必須是新的內容。
 #[test]
 fn port_change_while_the_dialog_is_open_needs_a_new_preview() {

@@ -585,6 +585,7 @@ pub struct WritePlan {
     pub removed: usize,
     /// 勾選備份時會用的檔名;目標檔不存在時沒有備份。
     pub backup_name: Option<String>,
+    dir: PathBuf,
     before: Option<Vec<u8>>,
     after: Vec<u8>,
 }
@@ -667,14 +668,8 @@ pub fn writable(v: &Variant) -> bool {
 /// 讀取 `dir` 下的既有檔案並算出合併結果;不寫任何東西。
 pub fn plan_write(dir: &Path, group: &str, variant: &Variant) -> Result<WritePlan, WriteError> {
     let rel = variant.path.filter(|_| writable(variant)).ok_or(WriteError::NotWritable)?;
-    if !dir.is_absolute() || !dir.is_dir() {
-        return Err(WriteError::NoFolder);
-    }
     let path = dir.join(rel);
-    let parent = path.parent().unwrap_or(dir);
-    if parent != dir && std::fs::symlink_metadata(parent).is_ok_and(|m| !m.is_dir()) {
-        return Err(WriteError::NotRegularFile);
-    }
+    check_folders(dir, &path)?;
     let before = read_existing(&path)?;
     let after = match &before {
         None => fresh_file(&variant.content),
@@ -685,11 +680,24 @@ pub fn plan_write(dir: &Path, group: &str, variant: &Variant) -> Result<WritePla
     };
     let (diff, added, removed) = diff_lines(before.as_deref().unwrap_or_default(), &after);
     let backup_name = before.is_some().then(|| backup_candidates(&path).find(|p| !exists(p))).flatten();
-    Ok(WritePlan { diff, added, removed, backup_name: backup_name.as_deref().and_then(file_name), path, before, after })
+    Ok(WritePlan { diff, added, removed, backup_name: backup_name.as_deref().and_then(file_name), dir: dir.to_owned(), path, before, after })
+}
+
+/// 專案資料夾必須存在;其下的 `.cursor` 可以不存在,但不能是連結或檔案。預覽與寫入前各檢查一次。
+fn check_folders(dir: &Path, path: &Path) -> Result<(), WriteError> {
+    if !dir.is_absolute() || !dir.is_dir() {
+        return Err(WriteError::NoFolder);
+    }
+    let parent = path.parent().unwrap_or(dir);
+    if parent != dir && std::fs::symlink_metadata(parent).is_ok_and(|m| !m.is_dir()) {
+        return Err(WriteError::NotRegularFile);
+    }
+    Ok(())
 }
 
 /// 依計畫寫入:檔案與預覽時不同就不寫([`WriteError::Changed`]);先寫同資料夾的暫存檔再取代。失敗時原檔不變,不留下本次建立的檔案。
 pub fn apply(plan: &WritePlan, backup: bool) -> Result<Applied, WriteError> {
+    check_folders(&plan.dir, &plan.path)?;
     if read_existing(&plan.path)? != plan.before {
         return Err(WriteError::Changed);
     }
@@ -697,7 +705,7 @@ pub fn apply(plan: &WritePlan, backup: bool) -> Result<Applied, WriteError> {
         return Ok(Applied { path: plan.path.clone(), backup: None });
     }
     let parent = plan.path.parent().ok_or(WriteError::NoFolder)?;
-    let made_dir = !parent.exists();
+    let made_dir = parent != plan.dir && !parent.exists();
     if made_dir {
         std::fs::create_dir(parent).map_err(io_err("建立資料夾"))?;
     }
