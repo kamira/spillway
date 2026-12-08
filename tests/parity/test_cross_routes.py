@@ -17,6 +17,7 @@ import subprocess
 import sys
 import unicodedata
 from collections.abc import Iterator
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -84,7 +85,7 @@ OPS: list[dict[str, Any]] = [
 ]
 
 
-def _rust(test: str, **env: Path) -> None:
+def _rust(test: str, **env: Path | str) -> None:
     found = shutil.which("cargo") or str(Path.home() / ".cargo" / "bin" / "cargo")
     if not Path(found).exists():
         pytest.fail("找不到 cargo:雙實作閘必須能建置 Rust 側(DIR-5 規則 5 (c))")
@@ -105,7 +106,7 @@ def _add_members(s: Serve) -> None:
     for dep_id, kind, tags, enabled in MEMBERS:
         body: dict[str, Any] = {"id": dep_id, "model_name": f"m-{dep_id}", "kind": kind, "tags": tags, "enabled": enabled,
                                 "capabilities": CAPS, "model": "x", **{
-            "cli": {"provider": "claude"},
+            "cli": {"provider": "claude-cli"},
             "api": {"provider": "openai", "credential_ref": "env:SPILLWAY_CROSS_UNUSED"},
             "local": {"provider": "hosted_vllm", "params": {"api_base": "http://127.0.0.1:9/v1"}}}[kind]}
         _call(s, "POST", "/api/deployments", body)
@@ -193,6 +194,61 @@ def test_feature_orders(sides: dict[str, dict[str, Any]]) -> None:
     for view in (sides["python"]["api"], sides["rust"]["dump"]):
         got = {e["route"]: [[x["deployment"] for x in s["entries"]] for s in e["slots"]] for e in view["effective"]}
         assert {k: got[k] for k in want} == want
+
+
+DRY_NOW = "2026-12-08T10:00:00Z"
+SAMPLE = {"messages": [{"role": "user", "content": "這是一則 dry-run 範例訊息。"}]}
+
+
+def test_dry_run(tmp_path: Path) -> None:
+    """排除原因、各 slot 的成員與輸出 P50/P90 和 Python 版 `/dry-run` 相同;兩邊都不改資料庫。Rust 沒有檢查的條件(模組、同時執行數、
+    健康、預估花費)以不會觸發的資料設定。`f1` 的 api-a 有 50 筆以上 ok 列(AC-18)。"""
+    if second_impl_cmd() is None:
+        pytest.skip("未設 SPILLWAY_PARITY_CMD_B:沒有第二實作")
+    home, out = tmp_path / "home", tmp_path / "dry.json"
+    db = home / "spillway.db"
+    want: dict[str, Any] = {}
+    with Serve(home, cmd=python_cmd(), control=True, start_time=DRY_NOW) as s:
+        _add_members(s)
+        for op in OPS:
+            _via_api(s, op)
+        base = {"model_name": "m", "kind": "api", "provider": "openai", "model": "x", "tags": ["code"],
+                "credential_ref": "env:SPILLWAY_CROSS_UNUSED"}
+        for dep_id, caps, budget in [
+            ("tiny", {"ctx": 4}, None), ("fits", {"ctx": 5}, None), ("cool", {}, None),
+            ("spent", {}, {"type": "usd", "limit_amount": 1.0, "window": "monthly"}),
+            ("left", {}, {"type": "usd", "limit_amount": 10.0, "window": "daily"}),
+        ]:
+            _call(s, "POST", "/api/deployments", {**base, "id": dep_id, "capabilities": {**CAPS, **caps}, "budget": budget})
+        t = s.control.now()
+        rows = [{"ts": t, "route_name": "f1", "deployment_id": "api-a", "status": "ok", "tokens_out": (n * 37) % 1009}
+                for n in range(60)]
+        rows += [{"ts": t, "route_name": "f1", "deployment_id": "api-c", "status": "ok", "tokens_out": n} for n in range(4)]
+        rows += [{"ts": t, "route_name": "x", "deployment_id": d, "status": "ok", "cost_usd": 1.0} for d in ("spent", "left")]
+        s.control.ledger(rows)
+        s.control.cooldown("cool", t + timedelta(minutes=5), "rate_limited")
+        s.control.cooldown("fits", t, "rate_limited")      # 剛好到期
+        before = _all_rows(db)
+        for r in _call(s, "GET", "/api/routes")["routes"]:
+            plan = _call(s, "POST", f"/api/routes/{r['name']}/dry-run", SAMPLE)
+            want[r["name"]] = {
+                "slots": [[x["number"], sorted([e["deployment"], e["unsorted"], e["estimate"]["out_p50"], e["estimate"]["out_p90"]]
+                                               for e in x["entries"])] for x in plan["slots"]],
+                "excluded": [[e["deployment"], e["reason"]] for e in plan["excluded"]]}
+        _rust("cross_dry_run", SPILLWAY_CROSS_DB=db, SPILLWAY_CROSS_OUT=out, SPILLWAY_CROSS_NOW=DRY_NOW)
+        assert s.control.now() == t, "時間必須凍結"
+        assert _all_rows(db) == before
+    reasons = {e[1] for v in want.values() for e in v["excluded"]}
+    assert reasons == {"disabled", "mode_chat_excludes_cli", "ctx_exceeded", "cooling", "quota_exhausted"}
+    assert json.loads(out.read_text(encoding="utf-8")) == want
+
+
+def _all_rows(db: Path) -> list[str]:
+    conn = sqlite3.connect(db)
+    try:
+        return list(conn.iterdump())
+    finally:
+        conn.close()
 
 
 _PY_ACCEPTED = """

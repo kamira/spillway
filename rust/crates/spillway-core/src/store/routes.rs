@@ -10,8 +10,10 @@ use std::{fmt, io};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 use serde_json::Value;
+use time::OffsetDateTime;
 
 use super::catalog::{self, MemberEntry};
+use crate::quota::{self, MemberQuota};
 
 /// tag 條件(spec 1.2)。空清單不限制;`none` 排除。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -609,4 +611,200 @@ pub fn effective_order(conn: &Connection, route: &Route) -> RoutesResult<Vec<Pla
         })
         .filter(|s| !s.entries.is_empty())
         .collect())
+}
+
+// ---------------------------------------------------------------- 成員狀態與 dry-run(4.2、4.4、5.4.3)
+
+/// 編輯器顯示用的成員狀態。
+#[derive(Debug, Clone, PartialEq)]
+pub struct MemberStatus {
+    pub quota: MemberQuota,
+    /// `capabilities.efforts` 中認得的等級,依原順序。
+    pub efforts: Vec<Effort>,
+    /// `capabilities.ctx`;不是數字時不限制。
+    ctx: Option<f64>,
+}
+
+/// dry-run 能判斷的排除原因;代碼與 Python `EXCLUDE_REASONS` 相同。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExcludeReason {
+    Disabled,
+    ChatExcludesCli,
+    CtxExceeded,
+    Cooling,
+    QuotaExhausted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DryRunEntry {
+    pub deployment: String,
+    pub unsorted: bool,
+    /// 預估輸出 token(5.4.3)。
+    pub out_p50: i64,
+    pub out_p90: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DryRunSlot {
+    pub number: i64,
+    /// 依本次抽出的順序。
+    pub entries: Vec<DryRunEntry>,
+}
+
+/// 模組是否可用、CLI 同時執行數、local 健康、預估花費都沒有檢查(CHG-20261207-02 決策 10)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DryRun {
+    pub slots: Vec<DryRunSlot>,
+    pub excluded: Vec<(String, ExcludeReason)>,
+    /// route 勾選了預估額度檢查,但本次沒有套用。
+    pub precheck_skipped: bool,
+}
+
+impl DryRun {
+    pub fn first(&self) -> Option<&str> {
+        self.slots.first()?.entries.first().map(|e| e.deployment.as_str())
+    }
+}
+
+impl ExcludeReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ExcludeReason::Disabled => "disabled",
+            ExcludeReason::ChatExcludesCli => "mode_chat_excludes_cli",
+            ExcludeReason::CtxExceeded => "ctx_exceeded",
+            ExcludeReason::Cooling => "cooling",
+            ExcludeReason::QuotaExhausted => "quota_exhausted",
+        }
+    }
+}
+
+/// 全部成員的狀態,依 id 排序。
+pub fn member_status(conn: &Connection, now: OffsetDateTime) -> RoutesResult<Vec<MemberStatus>> {
+    let mut st = conn.prepare("SELECT id, capabilities FROM deployments")?;
+    let mut caps: BTreeMap<String, String> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    quota::member_quota_rows(conn, now)?
+        .into_iter()
+        .map(|quota| {
+            // 兩次查詢之間才新增的成員視為沒有能力資料
+            let text = caps.remove(&quota.id).unwrap_or_else(|| "{}".into());
+            let caps = column(&text, "deployments.capabilities", |v| Some(v.clone()))?;
+            let efforts = caps["efforts"].as_array().into_iter().flatten();
+            let efforts = efforts.filter_map(|e| Effort::parse(e.as_str()?)).collect();
+            Ok(MemberStatus { quota, efforts, ctx: caps["ctx"].as_f64() })
+        })
+        .collect()
+}
+
+/// 範例訊息「這是一則 dry-run 範例訊息。」的輸入 token 估計:18 字,每 4 字一個 token,進位(4.2.2)。
+const SAMPLE_TOKENS: f64 = 5.0;
+
+/// 依 4.2 的順序,第一個不符合的條件。範例訊息沒有 tools 與圖片,不會因此排除。
+fn exclusion(m: &MemberStatus, mode: Mode) -> Option<ExcludeReason> {
+    let cloud = m.quota.kind != "local";
+    if !m.quota.enabled {
+        Some(ExcludeReason::Disabled)
+    } else if mode == Mode::Chat && m.quota.kind == "cli" {
+        Some(ExcludeReason::ChatExcludesCli)
+    } else if m.ctx.is_some_and(|ctx| SAMPLE_TOKENS > ctx) {
+        Some(ExcludeReason::CtxExceeded)
+    } else if cloud && m.quota.cooling() {
+        Some(ExcludeReason::Cooling)
+    } else if cloud && m.quota.remaining.is_some_and(|r| r <= 0.0) {
+        Some(ExcludeReason::QuotaExhausted)
+    } else {
+        None
+    }
+}
+
+/// 以範例訊息試算已儲存的 route:不呼叫上游、不寫入。`rng` 給 0 以上、小於 1 的亂數。
+pub fn dry_run(conn: &Connection, name: &str, now: OffsetDateTime, rng: &mut dyn FnMut() -> f64) -> RoutesResult<DryRun> {
+    let route = load_route(conn, name)?;
+    let mode = route.settings.mode;
+    let status: BTreeMap<String, MemberStatus> =
+        member_status(conn, now)?.into_iter().map(|m| (m.quota.id.clone(), m)).collect();
+    let mut excluded = vec![];
+    let mut usable = BTreeSet::new();
+    for m in members_of(conn, &route.target)?.iter().filter_map(|m| status.get(&m.id)) {
+        match exclusion(m, mode) {
+            Some(reason) => excluded.push((m.quota.id.clone(), reason)),
+            None => {
+                usable.insert(m.quota.id.as_str());
+            }
+        }
+    }
+    let mut slots = vec![];
+    for mut slot in effective_order(conn, &route)? {
+        slot.entries.retain(|e| usable.contains(e.member.id.as_str()));
+        let mut entries = vec![];
+        for e in draw_order(slot.entries, &status, rng) {
+            let (out_p50, out_p90) = output_estimate(conn, name, &e.member.id)?;
+            entries.push(DryRunEntry { deployment: e.member.id, unsorted: e.unsorted, out_p50, out_p90 });
+        }
+        if !entries.is_empty() {
+            slots.push(DryRunSlot { number: slot.number, entries });
+        }
+    }
+    Ok(DryRun { slots, excluded, precheck_skipped: route.settings.budget_precheck })
+}
+
+/// slot 內的嘗試順序(4.4):雲端成員依「權重 × 剩餘比例」逐次抽出,之後依序是 local 成員。
+fn draw_order(
+    entries: Vec<PlannedEntry>,
+    status: &BTreeMap<String, MemberStatus>,
+    rng: &mut dyn FnMut() -> f64,
+) -> Vec<PlannedEntry> {
+    let (cloud, local): (Vec<_>, Vec<_>) = entries.into_iter().partition(|e| e.member.kind != "local");
+    let weight = |e: &PlannedEntry| {
+        let base = match e.weight {
+            Weight::High => 3.0,
+            Weight::Medium => 2.0,
+            Weight::Low => 1.0,
+        };
+        base * status.get(&e.member.id).map_or(1.0, |m| m.quota.ratio)
+    };
+    let mut pool: Vec<(f64, PlannedEntry)> = cloud.into_iter().map(|e| (weight(&e), e)).collect();
+    let mut out = vec![];
+    while !pool.is_empty() {
+        let total: f64 = pool.iter().map(|(w, _)| w).sum();
+        let mut pick = 0;
+        if total > 0.0 {
+            let r = rng() * total;
+            let mut acc = 0.0;
+            for (i, (w, _)) in pool.iter().enumerate().filter(|(_, (w, _))| *w > 0.0) {
+                acc += w;
+                pick = i;
+                if r < acc {
+                    break;
+                }
+            }
+        }
+        out.push(pool.remove(pick).1);
+    }
+    out.extend(local);
+    out
+}
+
+/// 輸出 token 的 P50、P90(5.4.3):同 route 與成員最近 50 筆成功紀錄;不足 5 筆用 500、2000。
+fn output_estimate(conn: &Connection, route: &str, member: &str) -> RoutesResult<(i64, i64)> {
+    let mut st = conn.prepare(
+        "SELECT tokens_out FROM usage_ledger WHERE deployment_id = ?1 AND status = 'ok' AND tokens_out IS NOT NULL \
+         AND route_name = ?2 ORDER BY ts DESC, id DESC LIMIT 50",
+    )?;
+    let mut samples: Vec<i64> = st.query_map([member, route], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    if samples.len() < 5 {
+        return Ok((500, 2000));
+    }
+    samples.sort_unstable();
+    // nearest-rank:第 ceil(p / 100 × n) 個,1 起算
+    let rank = |p: usize| samples[(p * samples.len()).div_ceil(100) - 1];
+    Ok((rank(50), rank(90)))
+}
+
+/// 0 以上、小於 1 的亂數;作業系統不給亂數時回 0(試算照常,只是固定取第一個)。
+pub fn random_unit() -> f64 {
+    let mut b = [0u8; 4];
+    if getrandom::fill(&mut b).is_err() {
+        return 0.0;
+    }
+    f64::from(u32::from_le_bytes(b)) / 4_294_967_296.0
 }
