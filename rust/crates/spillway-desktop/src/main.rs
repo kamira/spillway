@@ -10,7 +10,7 @@
 //! `--test-exit-on-stdin-eof`(L4 測試專用結束通道:照常顯示視窗,stdin 關閉時走與「結束」相同的正常關閉)。
 //! 本筆不簽發存取 token(由 D-6 / 首次設定精靈,GUI CHG;或 `spillway-rs init`)。
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::io::{Read, Write};
 use std::rc::Rc;
 use std::sync::{Arc, mpsc};
@@ -23,7 +23,7 @@ use spillway_desktop::gateway::{GRACE, Gateway, GatewayConfig, GatewayHost, Noti
 use spillway_desktop::pages::{PageContext, Pages};
 use spillway_desktop::settings::SettingsFile;
 use spillway_desktop::view::GatewayStatus;
-use spillway_desktop::{DesktopTray, MainWindow, apply_status, apply_tray, pages, tray_image, wire_full};
+use spillway_desktop::{DesktopTray, MainWindow, Quit, apply_status, apply_tray, pages, tray_image, wire_full};
 use spillway_platform::message_box;
 
 const TITLE: &str = "Spillway";
@@ -193,33 +193,36 @@ fn gui(
         gateway: Some(gateway.clone()),
         tray: Some(tray.as_weak()),
     };
-    wire_full(&ui, ctx, pages::registry());
+    let pages = wire_full(&ui, ctx, pages::registry());
 
-    // 結束:正常關閉閘道(背景執行緒等待,至多 30 秒),完成後才離開事件迴圈;等待中再按一次「結束」立即離開
-    let quitting = Rc::new(Cell::new(false));
-    let quit: Rc<dyn Fn()> = {
-        let (gateway, data, quitting) = (gateway.clone(), data.clone(), quitting.clone());
-        Rc::new(move || {
-            if quitting.replace(true) {
-                let _ = slint::quit_event_loop();
-            } else {
-                let (gw, data) = (gateway.clone(), data.clone());
-                std::thread::spawn(move || {
-                    if let Some(d) = data {
-                        d.shutdown();
-                    }
-                    gw.shutdown();
-                    let _ = slint::invoke_from_event_loop(|| {
-                        let _ = slint::quit_event_loop();
-                    });
+    // 結束:先問目前頁(CHG-20261207-07),再正常關閉閘道(背景執行緒等待,至多 30 秒),完成後才離開事件迴圈;
+    // 等待中再按一次「結束」立即離開
+    let quit = {
+        let (gateway, data) = (gateway.clone(), data.clone());
+        let begin = move || {
+            let (gw, data) = (gateway.clone(), data.clone());
+            std::thread::spawn(move || {
+                if let Some(d) = data {
+                    d.shutdown();
+                }
+                gw.shutdown();
+                let _ = slint::invoke_from_event_loop(|| {
+                    let _ = slint::quit_event_loop();
                 });
-            }
+            });
+        };
+        Quit::new(&ui, pages, begin, || {
+            let _ = slint::quit_event_loop();
         })
     };
     let q = quit.clone();
-    ui.on_quit(move || q());
+    ui.on_quit(move || {
+        q.request();
+    });
     let q = quit.clone();
-    tray.on_quit_app(move || q());
+    tray.on_quit_app(move || {
+        q.request();
+    });
     let w = ui.as_weak();
     tray.on_open_main(move || {
         if let Some(ui) = w.upgrade() {
@@ -239,17 +242,16 @@ fn gui(
         let q = quit.clone();
         timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(200), move || {
             if flag.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                q();
+                q.request();
             }
         });
         timer
     });
-    let q = quit;
+    let q = quit.clone();
     ui.window().on_close_requested(move || {
-        if !prefs.borrow().values.close_to_tray {
-            q();
-        }
-        slint::CloseRequestResponse::HideWindow
+        let to_tray = prefs.borrow().values.close_to_tray;
+        // 縮到系統匣不詢問(草稿還在);要結束而被目前頁擋下時,視窗留著顯示提示
+        if to_tray || q.request() { slint::CloseRequestResponse::HideWindow } else { slint::CloseRequestResponse::KeepWindowShown }
     });
 
     tray.show()?;
@@ -258,7 +260,7 @@ fn gui(
     }
     slint::run_event_loop_until_quit()?;
     // 正常路徑下閘道已在「結束」時關閉;其他路徑(例如事件迴圈自行結束)在此收尾
-    if !quitting.get() {
+    if !quit.started() {
         gateway.shutdown();
     }
     Ok(())
