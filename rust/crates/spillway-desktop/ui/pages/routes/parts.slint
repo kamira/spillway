@@ -2,6 +2,7 @@
 // RoutesMenu 取代標準 ComboBox:標準元件選取後會切斷 current-index 的繫結,之後復原或重新載入時顯示不會更新。
 import { Button, LineEdit, ScrollView } from "std-widgets.slint";
 import { Theme } from "../../theme.slint";
+import { RoutesApi } from "api.slint";
 
 export component RoutesMenu inherits Rectangle {
     in property <string> name;
@@ -226,6 +227,7 @@ export component RoutesTags inherits FlexboxLayout {
         height: Theme.control-height;
         text <=> root.typed;
         placeholder-text: "輸入 tag 後按 Enter";
+        read-only: RoutesApi.locked;
         accessible-label: root.name;
         edited => {
             root.edited();
@@ -258,7 +260,7 @@ export component RoutesDialog inherits Rectangle {
             if e.text == Key.Escape {
                 root.canceled();
             }
-            // Tab 留給焦點切換;其他按鍵不往下傳,頁面的快捷鍵在對話框開啟時無效
+            // Tab 留給焦點切換;其他按鍵不往下傳。焦點離開對話框後,由控制器忽略頁面的操作
             return e.text == Key.Tab || e.text == Key.Backtab ? reject : accept;
         }
         Rectangle {

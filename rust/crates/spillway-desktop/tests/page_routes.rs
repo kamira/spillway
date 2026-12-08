@@ -901,6 +901,227 @@ fn other_pages_can_open_a_route_or_a_group() {
     assert_eq!((app.api().get_dialog(), app.api().get_selected().as_str()), (RoutesDialogKind::Unsaved, "review"));
 }
 
+// ================================================================ 審查後補的測試
+
+impl App {
+    fn key(&self, text: impl Into<SharedString>) {
+        let text = text.into();
+        self.ui.window().dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        self.ui.window().dispatch_event(WindowEvent::KeyReleased { text });
+    }
+    /// 把資料執行緒卡住,直到回傳的值被丟棄;期間送出的寫入與查詢都還沒完成。
+    fn hold(&self) -> std::sync::mpsc::Sender<()> {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        self.data.as_ref().unwrap().query(
+            move |_| {
+                let _ = rx.recv();
+                Ok(())
+            },
+            |_| {},
+        );
+        tx
+    }
+}
+
+#[test]
+fn a_confirmation_only_acts_on_what_it_named() {
+    let app = start("confirm-target");
+    // 對話框開啟時,底下的清單與工具列無效
+    app.select("review");
+    app.press("刪除 route");
+    app.select("quick");
+    app.api().invoke_move_selection(-1);
+    app.settle();
+    assert_eq!(app.api().get_selected(), "review");
+    app.press("取消");
+    // 對象在別處被刪除:對話框關閉,不改刪別的 route
+    app.press("刪除 route");
+    store::delete_route(&app.db, "review").unwrap();
+    app.event(Domain::Routes);
+    assert_eq!((app.api().get_selected().as_str(), app.api().get_dialog()), ("quick", RoutesDialogKind::None));
+    assert!(app.api().get_notice_error(), "說明對話框為何關閉");
+    app.api().invoke_dialog_confirmed();
+    app.settle();
+    assert!(store::load_route(&app.db, "quick").is_ok());
+    // 其他頁帶著 route 切過來也一樣
+    store::create_route(&app.db, "third", &Target::Group("coding".into()), &settings()).unwrap();
+    app.press("刪除 route");
+    app.go(ROUTES, r#"{"route": "third"}"#);
+    assert_eq!((app.api().get_selected().as_str(), app.api().get_dialog()), ("third", RoutesDialogKind::None));
+    // 還原預設:對話框開啟後內容在別處變更,不覆蓋
+    app.pick("qwen 移到", "新 slot");
+    app.press("儲存");
+    app.press("還原預設順序");
+    store::save_route(&app.db, &app.stored("third"), &RouteSettings { mode: Mode::Chat, ..settings() }, None).unwrap();
+    app.press("確認還原");
+    assert!(app.saved("third").starts_with("qwen|") && app.sees("內容已在別處變更,沒有儲存"));
+}
+
+#[test]
+fn tabbing_out_of_a_dialog_does_not_reach_the_page() {
+    let app = start("dialog-tab");
+    app.select("review");
+    app.pick("qwen 移到", "新 slot");
+    app.select("quick");
+    for _ in 0..12 {
+        app.key(Key::Tab);
+        app.ctrl("z");
+        app.ctrl("n");
+    }
+    assert!(app.shape().starts_with("qwen|") && app.api().get_view() == RoutesView::Route);
+    assert_eq!(app.api().get_dialog(), RoutesDialogKind::Unsaved);
+}
+
+#[test]
+fn shortcuts_work_with_caps_lock() {
+    let app = start("caps");
+    app.select("review");
+    app.pick("qwen 移到", "新 slot");
+    app.ctrl("Z");
+    assert_eq!(app.shape(), DEFAULT);
+    app.pick("qwen 移到", "新 slot");
+    app.ctrl("S");
+    assert!(app.saved("review").starts_with("qwen|"));
+    app.ctrl("N");
+    assert_eq!(app.api().get_view(), RoutesView::Create);
+}
+
+#[test]
+fn a_new_or_opened_route_is_always_in_the_list() {
+    let app = start("reveal");
+    let listed = |a: &App, n: &str| a.api().get_routes().iter().any(|r| r == n);
+    app.pick("群組", "coding");
+    app.go(ROUTES, r#"{"route": "quick"}"#);
+    assert!(listed(&app, "quick") && app.value("群組") == "全部");
+    app.pick("群組", "coding");
+    app.press("新增 route");
+    app.type_in("名稱", "same");
+    app.press("新增");
+    assert_eq!(app.value("群組"), "coding", "在篩選內就保留篩選");
+    app.press("新增 route");
+    app.type_in("名稱", "by-tags");
+    app.radio("tag 條件");
+    app.press("新增");
+    assert!(listed(&app, "by-tags") && app.api().get_selected() == "by-tags");
+    // 自己選的篩選不因儲存而改變
+    app.pick("群組", "coding");
+    app.pick("模式", "task");
+    app.press("儲存");
+    assert_eq!(app.value("群組"), "coding");
+}
+
+#[test]
+fn while_saving_nothing_can_be_typed_or_submitted_again() {
+    let app = start("saving");
+    app.select("review");
+    app.pick("qwen 移到", "新 slot");
+    let field = app.get(AccessibleRole::TextInput, "Route tag");
+    let (p, s) = (field.absolute_position(), field.size());
+    let position = LogicalPosition::new(p.x + s.width / 2.0, p.y + s.height / 2.0);
+    app.ui.window().dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+    app.ui.window().dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+    app.key("a");
+    assert_eq!(app.api().get_typed_tags(), "a", "欄位有焦點");
+    let hold = app.hold();
+    app.api().invoke_save();
+    app.key("b");
+    assert_eq!(app.api().get_typed_tags(), "");
+    // 寫入中要求切頁:等寫入成功才離開
+    app.ui.invoke_navigate(0, "".into());
+    assert_eq!(app.ui.get_page(), ROUTES);
+    drop(hold);
+    app.settle();
+    assert_eq!((app.ui.get_page(), app.stored("review").settings.tags), (0, vec!["a".to_string()]));
+    // 取消後、重新載入完成前,舊表單不再送出
+    app.go(ROUTES, "");
+    app.press("新增 route");
+    app.type_in("名稱", "ghost");
+    let hold = app.hold();
+    app.api().invoke_cancel_form();
+    app.api().invoke_save();
+    drop(hold);
+    app.settle();
+    assert!(store::load_route(&app.db, "ghost").is_err());
+}
+
+#[test]
+fn a_failed_load_stays_visible_until_it_is_retried() {
+    let app = start("loadfail");
+    app.select("review");
+    app.pick("qwen 移到", "新 slot");
+    app.db.execute("UPDATE routes SET tags = '{' WHERE name = 'quick'", []).unwrap();
+    app.event(Domain::Routes);
+    assert_eq!(app.api().get_list_state(), ViewState::Error);
+    app.pick("qwen 權重", "低");
+    assert_eq!(app.api().get_list_state(), ViewState::Error);
+    assert!(app.api().get_list_message().starts_with("讀取失敗") && app.shape().starts_with("qwen|"));
+    app.db.execute("UPDATE routes SET tags = '[]' WHERE name = 'quick'", []).unwrap();
+    app.api().invoke_retry();
+    app.settle();
+    assert_eq!((app.api().get_list_state(), app.api().get_routes().row_count()), (ViewState::Ready, 2));
+    assert!(app.shape().starts_with("qwen|"));
+}
+
+#[test]
+fn without_the_data_service_forms_explain_and_close() {
+    let app = start_with("nodata-form", false, |_| {});
+    app.press("新增群組");
+    assert!(app.sees("無法讀取 route:資料服務未啟動"));
+    app.type_in("名稱", "x");
+    app.press("新增");
+    assert!(app.sees("無法儲存:資料服務未啟動"));
+    app.press("取消編輯");
+    assert_eq!(app.api().get_view(), RoutesView::None);
+}
+
+#[test]
+fn removing_a_tag_twice_is_harmless() {
+    let app = start("tag-twice");
+    app.select("review");
+    app.type_in("Route tag", "a");
+    app.api().invoke_add_tag();
+    app.api().invoke_remove_tag(0);
+    app.api().invoke_remove_tag(0);
+    assert_eq!(app.api().get_tags().row_count(), 0);
+    app.press("復原");
+    app.press("復原");
+    app.press("新增群組");
+    app.api().invoke_form_remove_tag(0, 0);
+    assert_eq!(app.api().get_view(), RoutesView::Group);
+}
+
+#[test]
+fn an_older_dry_run_is_not_shown_for_another_route() {
+    let app = start("dry-stale");
+    app.select("review");
+    let hold = app.hold();
+    app.api().invoke_dry_run();
+    app.api().invoke_select("quick".into());
+    drop(hold);
+    app.settle();
+    assert_eq!((app.api().get_selected().as_str(), app.lines().len()), ("quick", 0));
+}
+
+#[test]
+fn opening_a_member_names_it_and_group_writes_also_notify_mcp() {
+    let app = start("contract");
+    let seen: Arc<Mutex<Vec<Domain>>> = Arc::default();
+    let s = seen.clone();
+    app.data.as_ref().unwrap().subscribe(move |d| s.lock().unwrap().push(d));
+    app.press("新增群組");
+    app.type_in("名稱", "g2");
+    app.press("新增");
+    let domains = std::mem::take(&mut *seen.lock().unwrap());
+    assert!(domains.contains(&Domain::Routes) && domains.contains(&Domain::Mcp), "{domains:?}");
+    app.pick("群組", "全部");
+    app.select("review");
+    let sent: Rc<RefCell<Vec<(i32, String)>>> = Rc::default();
+    let s = sent.clone();
+    app.ui.on_navigate(move |page, filter| s.borrow_mut().push((page, filter.into())));
+    app.press("開啟成員 qwen");
+    assert_eq!(*sent.borrow(), [(1, r#"{"member":"qwen"}"#.to_string())]);
+}
+
 /// T6 L4:真實的 `spillway-desktop.exe` 與暫存資料目錄。產物在 `artifacts/chg-20261207-02/`。
 /// 執行時會開啟視窗、移動滑鼠並截圖,執行前先確認畫面空閒。
 ///
