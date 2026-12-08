@@ -838,6 +838,7 @@ impl Inner {
             self.request(Action::Resume(resume));
             return false;
         }
+        self.st.borrow_mut().confirm = None;
         self.close_dialog();
         self.stop_preview();
         self.say("", false, false);
