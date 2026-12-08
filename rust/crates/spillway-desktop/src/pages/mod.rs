@@ -7,7 +7,7 @@
 //! 命名:`ui/pages/` 下的 `struct`、`enum`、`global` 一律以頁名開頭(`LedgerRow`、`RoutesMode`)。Slint 把全部型別產生在
 //! 同一個 Rust 模組,不同頁同名時會默默改名(`Row2`),合併後才出錯;`tests/pages_contract.rs` 檢查。
 //!
-//! `ui.invoke_navigate` 在 `attach`、`on_navigate` 與由 navigate 觸發的 `on_shown` 裡呼叫會被忽略(外殼尚未接上,或 callback
+//! `ui.invoke_navigate` 在 `attach`、`can_leave`、`on_navigate` 與由 navigate 觸發的 `on_shown` 裡呼叫會被忽略(外殼尚未接上,或 callback
 //! 正在執行);需要時以 `slint::Timer::single_shot(Duration::ZERO, …)` 延後到下一輪事件迴圈。
 
 pub mod context_window;
@@ -105,6 +105,18 @@ pub trait PageController {
     fn on_shown(&self, _ui: &MainWindow) {}
     /// 其他頁經外殼的 `navigate(page, filter)` 要求切到本頁時呼叫;`filter` 是呼叫端給的 JSON 字串。
     fn on_navigate(&self, _ui: &MainWindow, _filter: &str) {}
+    /// 離開本頁前的詢問(CHG-20261207-07):切到別頁、`navigate` 到別頁、結束程式之前呼叫,只問目前頁。
+    ///
+    /// 有未儲存的變更時:保存 `resume`(取代先前保存的)、顯示自己的提示,回 `false`,外殼就不做這次動作。
+    /// 使用者選了儲存(寫入成功後)或捨棄,清掉草稿再呼叫 `resume()` 重做原動作;選取消就丟掉 `resume`。
+    /// `resume` 會再問一次本方法,草稿沒清掉仍會被擋。
+    ///
+    /// 呼叫 `resume()` 前先放開自己的 `RefCell` 借用(例如 `let r = cell.take();` 再呼叫),它會同步執行本方法與目標頁的
+    /// `on_navigate`、`on_shown`。不要在本方法內呼叫 `resume`:沒有東西要存就回 `true`。
+    /// 縮到系統匣、點目前頁的導覽項、結束進行中再按一次「結束」都不會詢問;登出與關機也不會。
+    fn can_leave(&self, _ui: &MainWindow, _resume: Rc<dyn Fn()>) -> bool {
+        true
+    }
     /// 資料變更事件(本程式的寫入或外部寫入)廣播給所有控制器。
     fn on_data_changed(&self, _ui: &MainWindow, _domain: Domain) {}
     /// 閘道狀態改變時廣播給所有控制器(狀態列與系統匣標題由外殼更新)。
@@ -161,6 +173,11 @@ impl Pages {
         for c in self.list.iter().filter(|c| c.id().nav() == Some(page)) {
             c.on_navigate(ui, filter);
         }
+    }
+
+    /// 目前頁 `page` 能不能離開;`resume` 重做被擋下的動作。
+    pub fn can_leave(&self, ui: &MainWindow, page: Page, resume: Rc<dyn Fn()>) -> bool {
+        self.list.iter().filter(|c| c.id().nav() == Some(page)).all(|c| c.can_leave(ui, resume.clone()))
     }
 
     pub fn data_changed(&self, ui: &MainWindow, domain: Domain) {
