@@ -170,7 +170,7 @@ Rust 桌面程式 `spillway-desktop` 自己的偏好,放在資料目錄 `<資料
 - 毀損(不是 JSON 物件、欄位型別錯或讀檔失敗):用預設值,且之後**一律不覆寫原檔**(留給使用者檢查或刪除)。
 - 寫入先寫 `desktop.json.tmp` 再改名,不留下寫到一半的檔案。
 
-## 日誌檔(CHG-20261207-06;spec 10.5;design D49)
+## 日誌檔(CHG-20261207-06;spec 10.5;design D50)
 
 Rust 版的閘道事件寫在 `<資料目錄>/logs/spillway-YYYYMMDD-NNN.jsonl`,不入資料庫。實作為 `spillway-core::store::logs`。目前只有讀取端(日誌頁)接上,寫入端由後續的協調 CHG 接上,在那之前正式程式不產生日誌檔。
 
