@@ -181,6 +181,18 @@ fn shared_credential_refs_are_counted() {
 }
 
 #[test]
+fn insert_and_update_validate_by_themselves() {
+    let (_t, c) = fresh("selfcheck");
+    let bad = |id: &str| Member { credential_ref: Some("nope".into()), ..api(id) };
+    assert_eq!(field(insert(&c, &bad("a")).unwrap_err()), "credential_ref");
+    assert!(members::list(&c).unwrap().is_empty());
+    insert(&c, &api("a")).unwrap();
+    let before = members::load(&c, "a").unwrap().unwrap();
+    assert_eq!(field(members::update(&c, &before, &bad("a"), members::modules()).unwrap_err()), "credential_ref");
+    assert_eq!(members::load(&c, "a").unwrap().unwrap(), before);
+}
+
+#[test]
 fn failed_write_leaves_nothing_behind() {
     let (_t, c) = fresh("atomic");
     insert(&c, &cli("one")).unwrap();
