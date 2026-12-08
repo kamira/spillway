@@ -234,6 +234,7 @@ fn serve(port: u16) -> Exit {
         data_dir: home,
         port,
         control: control.map(|c| spillway_http::ControlConfig { start_time: c.start_time, rng_seed: c.rng_seed }),
+        paused: Default::default(),
     };
     let grace = testctl::graceful_timeout(env(testctl::GRACEFUL_TIMEOUT_ENV).as_deref()).unwrap_or(GRACEFUL_TIMEOUT);
     let rt = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
