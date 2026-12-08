@@ -343,6 +343,19 @@ fn file_changed_after_preview_needs_a_second_confirmation() {
     assert!(fx.mcp_json().contains("later") && fx.mcp_json().contains("spillway-all"));
 }
 
+/// 預覽後專案資料夾消失:拒絕寫入,原因只顯示一次。
+#[test]
+fn folder_removed_after_preview_is_reported_once() {
+    let fx = Fx::new("removed", SEED);
+    fx.open_write();
+    std::fs::remove_dir(fx.project()).unwrap();
+    fx.click("寫入");
+    assert!(fx.api().get_dialog_error().contains("資料夾不存在"));
+    assert_eq!(fx.api().get_dialog_notice(), "");
+    assert!(!fx.project().exists());
+    assert_eq!(fx.button("寫入").accessible_enabled(), Some(false));
+}
+
 /// 預覽還沒回來就換了資料夾:先回來的舊結果不得蓋掉新的,也不得被寫入。
 #[test]
 fn late_preview_of_another_folder_is_dropped() {

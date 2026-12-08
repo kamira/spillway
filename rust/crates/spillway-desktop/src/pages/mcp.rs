@@ -468,7 +468,12 @@ impl Inner {
             Ok(p) => p,
             Err(e) => {
                 api.set_diff_title(format!("差異 · {rel}").into());
-                api.set_dialog_error(e.to_string().into());
+                let e = SharedString::from(e.to_string());
+                // 寫入被拒絕後重新預覽,原因相同時只顯示一次
+                if api.get_dialog_notice() == e {
+                    api.set_dialog_notice("".into());
+                }
+                api.set_dialog_error(e);
                 return;
             }
         };
