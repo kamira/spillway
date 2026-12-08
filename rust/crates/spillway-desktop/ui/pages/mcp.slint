@@ -1,16 +1,330 @@
-// D-4 MCP 設定(CHG-20261204-01 T1 建立的佔位)。歸屬:D-4 MCP 設定 的分頁 CHG——只有該 CHG 修改本檔與 ui/pages/mcp/**。
+// D-4 MCP 設定(CHG-20261207-03 T5)。歸屬:D-4 MCP 設定 的分頁 CHG——只有該 CHG 修改本檔與 ui/pages/mcp/**。
 // 契約(design D48):本檔匯出 `McpPage`(由外殼掛載,外殼只傳 title、note)與 `McpApi`(本頁的狀態與 callback,
-// Rust 控制器以 `ui.global::<McpApi>()` 存取)。外殼與 widgets 凍結;需要改共用檔時停下交協調 session。
-import { PagePlaceholder } from "../widgets/placeholder.slint";
+// Rust 控制器以 `ui.global::<McpApi>()` 存取)。mockup:docs/ui/desktop/Mcp.dc.html。
+import { ComboBox, ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { Toolbar, ToolbarButton, ToolbarSeparator } from "../widgets/toolbar.slint";
+import { Card } from "../widgets/card.slint";
+import { EmptyState, ViewState } from "../widgets/empty_state.slint";
+import { McpApi } from "mcp/api.slint";
+import { McpCodeView } from "mcp/code_view.slint";
+import { McpWriteDialog } from "mcp/write_dialog.slint";
 
-export global McpApi {
+export { McpApi }
+
+component McpTab inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    callback clicked;
+    height: 34px;
+    border-width: root.selected ? 1px : 0px;
+    border-color: Theme.control-line;
+    border-top-left-radius: 4px;
+    border-top-right-radius: 4px;
+    background: root.selected ? Theme.surface : ta.has-hover ? Theme.hover : transparent;
+    accessible-role: tab;
+    accessible-label: root.text;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.selected;
+    accessible-action-default => {
+        root.clicked();
+    }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        Text {
+            text: root.text;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    // 選取的分頁蓋住下方框線
+    if root.selected: Rectangle {
+        x: 1px;
+        y: parent.height - 1px;
+        width: parent.width - 2px;
+        height: 1px;
+        background: Theme.surface;
+    }
+
+    ta := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+component McpRadio inherits Rectangle {
+    in property <string> text;
+    in property <bool> checked;
+    in property <bool> focused;
+    callback clicked;
+    height: 24px;
+    accessible-role: radio-button;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => {
+        root.clicked();
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 16px;
+                height: 16px;
+                border-radius: 8px;
+                border-width: root.checked ? 5px : 1px;
+                border-color: root.checked || root.focused ? Theme.accent : Theme.muted;
+                background: Theme.surface;
+            }
+        }
+
+        Text {
+            text: root.text;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+    }
+
+    TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
 }
 
 export component McpPage inherits Rectangle {
     in property <string> title;
     in property <string> note;
-    PagePlaceholder {
-        title: root.title;
-        note: root.note;
+    property <bool> ready: McpApi.state == ViewState.ready;
+    property <bool> usable: root.ready && !McpApi.dialog-open && !McpApi.busy;
+    background: Theme.surface;
+
+    VerticalLayout {
+        Toolbar {
+            name: "MCP 工具列";
+            ToolbarButton {
+                glyph: "\u{E74E}";
+                text: "另存新檔…";
+                enabled: root.usable && McpApi.can-save;
+                clicked => {
+                    McpApi.save-as();
+                }
+            }
+
+            ToolbarButton {
+                glyph: "\u{E8F4}";
+                text: "寫入專案資料夾…";
+                enabled: root.usable && McpApi.can-write;
+                clicked => {
+                    McpApi.write();
+                }
+            }
+
+            ToolbarSeparator { }
+
+            ToolbarButton {
+                glyph: "\u{E897}";
+                text: "MCP 介面參考";
+                enabled: root.ready && !McpApi.dialog-open;
+                clicked => {
+                    McpApi.open-reference();
+                }
+            }
+        }
+
+        Rectangle {
+            if !root.ready: EmptyState {
+                state: McpApi.state;
+                message: McpApi.state-message;
+                retry => {
+                    McpApi.retry();
+                }
+            }
+
+            if root.ready: ScrollView {
+                content-width: self.visible-width;
+                content-height: max(self.visible-height, body.preferred-height);
+                body := VerticalLayout {
+                    alignment: start;
+                    padding: 16px;
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    spacing: 14px;
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Text {
+                            text: root.title;
+                            font-size: 20px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+
+                        Text {
+                            text: "群組";
+                            color: Theme.muted;
+                            vertical-alignment: center;
+                        }
+
+                        ComboBox {
+                            width: 180px;
+                            accessible-label: "群組";
+                            model: McpApi.groups;
+                            current-index <=> McpApi.group-index;
+                            enabled: !McpApi.dialog-open;
+                            selected => {
+                                McpApi.group-selected(self.current-index);
+                            }
+                        }
+                    }
+
+                    if McpApi.message != "": Rectangle {
+                        border-radius: 4px;
+                        background: McpApi.message-error ? Theme.danger-bg : Theme.success-bg;
+                        VerticalLayout {
+                            padding: 8px;
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            Text {
+                                text: McpApi.message;
+                                color: McpApi.message-error ? Theme.danger : Theme.success-ink;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+
+                    tabs := FocusScope {
+                        height: 34px;
+                        accessible-role: tab-list;
+                        accessible-label: "工具";
+                        enabled: !McpApi.dialog-open;
+                        key-pressed(e) => {
+                            if e.text == Key.LeftArrow && McpApi.tool-index > 0 {
+                                McpApi.tool-selected(McpApi.tool-index - 1);
+                                return accept;
+                            }
+                            if e.text == Key.RightArrow && McpApi.tool-index < McpApi.tools.length - 1 {
+                                McpApi.tool-selected(McpApi.tool-index + 1);
+                                return accept;
+                            }
+                            return reject;
+                        }
+                        Rectangle {
+                            y: parent.height - 1px;
+                            height: 1px;
+                            background: tabs.has-focus ? Theme.accent : Theme.control-line;
+                        }
+
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: 2px;
+                            for t[i] in McpApi.tools: McpTab {
+                                text: t;
+                                selected: i == McpApi.tool-index;
+                                clicked => {
+                                    tabs.focus();
+                                    McpApi.tool-selected(i);
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 16px;
+                        VerticalLayout {
+                            alignment: start;
+                            spacing: 12px;
+                            horizontal-stretch: 3;
+                            Card {
+                                title: "放置方式";
+                                radios := FocusScope {
+                                    height: rl.preferred-height;
+                                    accessible-role: radio-group;
+                                    accessible-label: "放置方式";
+                                    enabled: !McpApi.dialog-open;
+                                    key-pressed(e) => {
+                                        if e.text == Key.UpArrow && McpApi.variant-index > 0 {
+                                            McpApi.variant-selected(McpApi.variant-index - 1);
+                                            return accept;
+                                        }
+                                        if e.text == Key.DownArrow && McpApi.variant-index < McpApi.variants.length - 1 {
+                                            McpApi.variant-selected(McpApi.variant-index + 1);
+                                            return accept;
+                                        }
+                                        return reject;
+                                    }
+                                    rl := VerticalLayout {
+                                        spacing: 2px;
+                                        for v[i] in McpApi.variants: McpRadio {
+                                            text: v;
+                                            checked: i == McpApi.variant-index;
+                                            focused: radios.has-focus;
+                                            clicked => {
+                                                radios.focus();
+                                                McpApi.variant-selected(i);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 4px;
+                                alignment: start;
+                                Text {
+                                    text: "設定內容";
+                                    font-size: 15px;
+                                    font-weight: 600;
+                                }
+
+                                if McpApi.filename != "": Text {
+                                    text: "· " + McpApi.filename;
+                                    font-size: 15px;
+                                    color: Theme.muted;
+                                }
+                            }
+
+                            McpCodeView {
+                                height: 270px;
+                                min-width: 200px;
+                                name: "設定內容";
+                                copy-name: "複製設定內容";
+                                text: McpApi.content;
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: start;
+                            spacing: 12px;
+                            width: 250px;
+                            Card {
+                                title: "注意事項";
+                                for n in McpApi.notes: Text {
+                                    text: n.warn ? "注意:" + n.text : n.text;
+                                    color: n.warn ? Theme.warning-ink : Theme.ink;
+                                    wrap: word-wrap;
+                                }
+                            }
+
+                            Card {
+                                title: "連線狀態";
+                                Text {
+                                    text: McpApi.connection-text;
+                                    color: Theme.muted;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
+
+    if McpApi.dialog-open: McpWriteDialog { }
 }
