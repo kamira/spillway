@@ -3,7 +3,7 @@
 // Rust 控制器以 `ui.global::<McpApi>()` 存取)。mockup:docs/ui/desktop/Mcp.dc.html。
 import { ComboBox, ScrollView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
-import { Toolbar, ToolbarButton } from "../widgets/toolbar.slint";
+import { Toolbar, ToolbarButton, ToolbarSeparator } from "../widgets/toolbar.slint";
 import { Card } from "../widgets/card.slint";
 import { EmptyState, ViewState } from "../widgets/empty_state.slint";
 import { McpApi } from "mcp/api.slint";
@@ -122,6 +122,17 @@ export component McpPage inherits Rectangle {
                 enabled: root.usable && McpApi.can-write;
                 clicked => {
                     McpApi.write();
+                }
+            }
+
+            ToolbarSeparator { }
+
+            ToolbarButton {
+                glyph: "\u{E897}";
+                text: "MCP 介面參考";
+                enabled: root.ready && !McpApi.dialog-open;
+                clicked => {
+                    McpApi.open-reference();
                 }
             }
         }

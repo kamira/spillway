@@ -1,16 +1,223 @@
-// D-4 MCP 說明視窗(CHG-20261207-07 T3 建立的佔位;本筆不開啟)。歸屬:D-4 MCP 設定 的分頁 CHG(ui/pages/mcp/**)。
-// 契約(design D48):本檔匯出 `McpReferenceWindow`(獨立視窗,由該分頁的控制器建立與顯示)與 `McpReferenceApi`。
-import { PagePlaceholder } from "../../widgets/placeholder.slint";
+// D-4 MCP 介面參考視窗(CHG-20261207-03 T6)。歸屬:D-4 MCP 設定 的分頁 CHG(ui/pages/mcp/**)。
+// 契約(design D48):本檔匯出 `McpReferenceWindow`(獨立視窗,由 src/pages/mcp.rs 建立與顯示)與 `McpReferenceApi`。
+// mockup:docs/ui/desktop/McpReference.dc.html。
+import { Button, ComboBox, ScrollView } from "std-widgets.slint";
+import { Theme } from "../../theme.slint";
+import { EmptyState, ViewState } from "../../widgets/empty_state.slint";
+import { McpCodeView } from "code_view.slint";
+
+// 索引的一列;header 為分類(item 是 -1)
+export struct McpReferenceRow {
+    category: int,
+    item: int,
+    header: bool,
+    expanded: bool,
+    selected: bool,
+    text: string,
+}
 
 export global McpReferenceApi {
+    in property <ViewState> state: ViewState.loading;
+    in property <string> state-message;
+    in property <[string]> groups;
+    in-out property <int> group-index: 0;
+    in property <[McpReferenceRow]> rows;
+    in property <string> breadcrumb;
+    in property <string> content;
+    callback group-selected(int);
+    // (分類, 項目);項目 -1 為展開或折疊該分類
+    callback row-clicked(int, int);
+    // 鍵盤:選前一個(-1)或下一個(1)項目
+    callback step(int);
+    callback retry();
+    callback close();
+}
+
+component McpReferenceIndexRow inherits Rectangle {
+    in property <McpReferenceRow> entry;
+    callback clicked;
+    height: 28px;
+    border-radius: 4px;
+    background: root.entry.selected ? Theme.row-selected : ta.has-hover ? Theme.hover : transparent;
+    accessible-role: list-item;
+    accessible-label: root.entry.text;
+    accessible-expandable: root.entry.header;
+    accessible-expanded: root.entry.expanded;
+    accessible-item-selectable: !root.entry.header;
+    accessible-item-selected: root.entry.selected;
+    accessible-action-default => {
+        root.clicked();
+    }
+    HorizontalLayout {
+        padding-left: root.entry.header ? 6px : 24px;
+        padding-right: 6px;
+        Text {
+            text: root.entry.header ? (root.entry.expanded ? "▾ " : "▸ ") + root.entry.text : root.entry.text;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+    }
+
+    ta := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
 }
 
 export component McpReferenceWindow inherits Window {
-    title: "MCP 說明 — Spillway";
-    preferred-width: 720px;
-    preferred-height: 520px;
-    PagePlaceholder {
-        title: "MCP 說明";
-        note: "此畫面將於 GUI CHG 實作(D-4)。設計稿:docs/ui/desktop/";
+    title: "MCP 介面參考 — Spillway";
+    preferred-width: 900px;
+    preferred-height: 640px;
+    min-width: 560px;
+    min-height: 360px;
+    background: Theme.surface;
+    default-font-family: "Microsoft JhengHei UI";
+    VerticalLayout {
+        Rectangle {
+            height: 44px;
+            background: Theme.chrome;
+            HorizontalLayout {
+                padding: 6px;
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 8px;
+                Text {
+                    text: "群組";
+                    vertical-alignment: center;
+                }
+
+                ComboBox {
+                    width: 180px;
+                    accessible-label: "群組";
+                    model: McpReferenceApi.groups;
+                    current-index <=> McpReferenceApi.group-index;
+                    selected => {
+                        McpReferenceApi.group-selected(self.current-index);
+                    }
+                }
+
+                Text {
+                    text: "內容依目前設定產生,只列 MCP 介面";
+                    color: Theme.muted;
+                    horizontal-stretch: 1;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: Theme.line;
+            }
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+            if McpReferenceApi.state != ViewState.ready: EmptyState {
+                state: McpReferenceApi.state;
+                message: McpReferenceApi.state-message;
+                retry => {
+                    McpReferenceApi.retry();
+                }
+            }
+
+            if McpReferenceApi.state == ViewState.ready: HorizontalLayout {
+                index := FocusScope {
+                    width: 230px;
+                    accessible-role: AccessibleRole.list;
+                    accessible-label: "索引";
+                    key-pressed(e) => {
+                        if e.text == Key.UpArrow {
+                            McpReferenceApi.step(-1);
+                            return accept;
+                        }
+                        if e.text == Key.DownArrow {
+                            McpReferenceApi.step(1);
+                            return accept;
+                        }
+                        return reject;
+                    }
+                    ScrollView {
+                        content-width: self.visible-width;
+                        content-height: max(self.visible-height, list.preferred-height);
+                        list := VerticalLayout {
+                            alignment: start;
+                            padding: 8px;
+                            for r in McpReferenceApi.rows: McpReferenceIndexRow {
+                                entry: r;
+                                clicked => {
+                                    index.focus();
+                                    McpReferenceApi.row-clicked(r.category, r.item);
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        x: parent.width - 1px;
+                        width: 1px;
+                        background: index.has-focus ? Theme.accent : Theme.line;
+                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    padding: 14px;
+                    spacing: 10px;
+                    Text {
+                        text: McpReferenceApi.breadcrumb;
+                        font-size: 15px;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+
+                    view := McpCodeView {
+                        vertical-stretch: 1;
+                        name: "介面說明";
+                        text: McpReferenceApi.content;
+                        word-wrap: true;
+                        copy-button: false;
+                    }
+
+                    HorizontalLayout {
+                        alignment: end;
+                        spacing: 8px;
+                        Button {
+                            text: view.copied ? "已複製" : "複製";
+                            clicked => {
+                                view.copy();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            height: 50px;
+            background: Theme.chrome;
+            Rectangle {
+                y: 0;
+                height: 1px;
+                background: Theme.line;
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                padding: 9px;
+                padding-right: 12px;
+                Button {
+                    text: "關閉";
+                    primary: true;
+                    clicked => {
+                        McpReferenceApi.close();
+                    }
+                }
+            }
+        }
     }
 }

@@ -17,11 +17,12 @@ use slint::{ComponentHandle, LogicalSize, Model};
 use spillway_core::db;
 use spillway_core::store::mcp::{StdioCommand, catalog};
 use spillway_desktop::data::{DataService, Domain};
-use spillway_desktop::pages::mcp::{Job, McpController, McpDialogs, RefCategory, reference};
+use spillway_desktop::dialogs::{DialogError, DialogResult};
+use spillway_desktop::pages::mcp::{Job, McpController, McpDialogs, Picked, RefCategory, reference};
 use spillway_desktop::pages::{PageContext, PageController};
 use spillway_desktop::settings::SettingsFile;
 use spillway_desktop::view::GatewayStatus;
-use spillway_desktop::{MainWindow, McpApi, ViewState, wire_full};
+use spillway_desktop::{MainWindow, McpApi, McpReferenceApi, McpReferenceWindow, ViewState, wire_full};
 
 slint::slint! {
     #[edition = "1.19"]
@@ -33,35 +34,45 @@ slint::slint! {
     }
 }
 
-/// 依序回覆的假對話框。
+type Jobs = Rc<RefCell<VecDeque<Job>>>;
+
+/// 依序回覆的假對話框。和正式的一樣不在呼叫當下同步回覆:結果排進背景工作。
 #[derive(Default)]
 struct FakeDialogs {
-    folders: Mutex<VecDeque<Option<PathBuf>>>,
-    saves: Mutex<VecDeque<Option<PathBuf>>>,
-    asked: Mutex<Vec<String>>,
+    folders: RefCell<VecDeque<DialogResult>>,
+    saves: RefCell<VecDeque<DialogResult>>,
+    asked: RefCell<Vec<String>>,
+    jobs: Jobs,
+}
+
+impl FakeDialogs {
+    fn reply(&self, r: Option<DialogResult>, done: Picked) {
+        let r = r.unwrap_or(Ok(None));
+        self.jobs.borrow_mut().push_back(Box::new(move || Box::new(move || done(r))));
+    }
 }
 
 impl McpDialogs for FakeDialogs {
-    fn pick_folder(&self, initial: Option<&Path>) -> std::io::Result<Option<PathBuf>> {
-        self.asked.lock().unwrap().push(format!("folder {}", initial.is_some()));
-        Ok(self.folders.lock().unwrap().pop_front().flatten())
+    fn pick_folder(&self, initial: Option<&Path>, done: Picked) {
+        self.asked.borrow_mut().push(format!("folder {}", initial.is_some()));
+        self.reply(self.folders.borrow_mut().pop_front(), done);
     }
-    fn save_file(&self, default_name: &str) -> std::io::Result<Option<PathBuf>> {
-        self.asked.lock().unwrap().push(format!("save {default_name}"));
-        Ok(self.saves.lock().unwrap().pop_front().flatten())
+    fn save_file(&self, default_name: &str, done: Picked) {
+        self.asked.borrow_mut().push(format!("save {default_name}"));
+        self.reply(self.saves.borrow_mut().pop_front(), done);
     }
 }
 
 struct Fx {
     ui: MainWindow,
     dir: PathBuf,
-    dialogs: Arc<FakeDialogs>,
+    dialogs: Rc<FakeDialogs>,
     data: DataService,
     ctl: Rc<McpController>,
     /// 資料服務要送回 GUI 執行緒的工作。
     inbox: Receiver<Box<dyn FnOnce() + Send>>,
     /// 尚未執行的背景工作;`settle` 才會執行。
-    jobs: Rc<RefCell<VecDeque<Job>>>,
+    jobs: Jobs,
 }
 
 impl Fx {
@@ -82,8 +93,8 @@ impl Fx {
         .unwrap();
         let ui = MainWindow::new().unwrap();
         ui.window().set_size(LogicalSize::new(1040.0, 900.0));
-        let dialogs = Arc::new(FakeDialogs::default());
-        let jobs: Rc<RefCell<VecDeque<Job>>> = Rc::default();
+        let dialogs = Rc::new(FakeDialogs::default());
+        let jobs = dialogs.jobs.clone();
         let q = jobs.clone();
         let stdio = StdioCommand { command: r"C:\Spillway\spillway-rs.exe".into(), args_prefix: vec![] };
         let ctl = Rc::new(McpController::with_parts(dialogs.clone(), Rc::new(move |j| q.borrow_mut().push_back(j)), stdio));
@@ -170,7 +181,7 @@ impl Fx {
     }
     /// 開啟寫入對話框並選專案資料夾。
     fn open_write(&self) {
-        self.dialogs.folders.lock().unwrap().push_back(Some(self.project()));
+        self.dialogs.folders.borrow_mut().push_back(Ok(Some(self.project())));
         self.click("寫入專案資料夾…");
         assert!(self.api().get_dialog_open());
     }
@@ -268,7 +279,7 @@ fn nothing_is_written_until_confirmed() {
     std::fs::write(fx.project().join(".mcp.json"), "{\n  \"mcpServers\": {\n    \"github\": {}\n  }\n}\n").unwrap();
     let before = fx.mcp_json();
     fx.open_write();
-    assert_eq!(*fx.dialogs.asked.lock().unwrap(), ["folder false"]);
+    assert_eq!(*fx.dialogs.asked.borrow_mut(), ["folder false"]);
     assert!(fx.api().get_diff_title().contains(".mcp.json") && fx.api().get_diff_title().contains("+"));
     assert!(fx.api().get_diff().iter().any(|l| l.text.contains("\"spillway-all\"")));
     fx.click("取消");
@@ -291,7 +302,7 @@ fn confirm_merges_backs_up_and_then_reports_up_to_date() {
 
     // 第二次:記得資料夾,不再詢問;內容相同,不能寫入
     fx.click("寫入專案資料夾…");
-    assert_eq!(fx.dialogs.asked.lock().unwrap().len(), 1);
+    assert_eq!(fx.dialogs.asked.borrow_mut().len(), 1);
     assert_eq!(fx.button("寫入").accessible_enabled(), Some(false));
     assert!(fx.api().get_dialog_notice().contains("已是最新"));
 }
@@ -356,11 +367,11 @@ fn late_preview_of_another_folder_is_dropped() {
 fn save_as_writes_the_content_and_cancel_does_nothing() {
     let fx = Fx::new("save", SEED);
     fx.tab("Codex");
-    fx.dialogs.saves.lock().unwrap().extend([None, Some(fx.project().join("config.toml"))]);
+    fx.dialogs.saves.borrow_mut().extend([Ok(None), Ok(Some(fx.project().join("config.toml")))]);
     fx.click("另存新檔…");
     assert!(fx.files().is_empty() && fx.api().get_message().is_empty());
     fx.click("另存新檔…");
-    assert_eq!(*fx.dialogs.asked.lock().unwrap(), ["save config.toml", "save config.toml"]);
+    assert_eq!(*fx.dialogs.asked.borrow_mut(), ["save config.toml", "save config.toml"]);
     let saved = std::fs::read_to_string(fx.project().join("config.toml")).unwrap();
     assert_eq!(saved, format!("{}\n", fx.api().get_content()));
     assert!(fx.api().get_message().contains("已儲存"));
@@ -444,4 +455,98 @@ fn without_a_data_service_the_page_is_empty() {
     wire_full(&ui, ctx, vec![Rc::new(McpController::default())]);
     assert_eq!(ui.global::<McpApi>().get_state(), ViewState::Empty);
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn dialog_failures_are_shown_and_the_buttons_work_again() {
+    let fx = Fx::new("dialogfail", SEED);
+    fx.dialogs.saves.borrow_mut().push_back(Err(DialogError::Busy));
+    fx.click("另存新檔…");
+    assert!(fx.api().get_message_error() && fx.api().get_message().contains("已有對話框開啟"));
+    fx.dialogs.folders.borrow_mut().push_back(Err(DialogError::Failed("選取的路徑過長".into())));
+    fx.click("寫入專案資料夾…");
+    assert!(fx.api().get_message().contains("選取的路徑過長") && !fx.api().get_dialog_open());
+    fx.open_write();
+}
+
+// ---------------------------------------------------------------- T6 L2:介面參考視窗
+
+fn open_reference(fx: &Fx) -> McpReferenceWindow {
+    fx.click("MCP 介面參考");
+    fx.ctl.reference_window().expect("視窗沒有開啟")
+}
+
+fn rows(w: &McpReferenceWindow) -> Vec<String> {
+    let mark = |r: &spillway_desktop::McpReferenceRow| match (r.header, r.expanded, r.selected) {
+        (true, true, _) => "▾",
+        (true, false, _) => "▸",
+        (_, _, true) => ">",
+        _ => "-",
+    };
+    w.global::<McpReferenceApi>().get_rows().iter().map(|r| format!("{} {}", mark(&r), r.text)).collect()
+}
+
+fn press(w: &McpReferenceWindow, label: &str) {
+    let e = ElementHandle::find_by_accessible_label(w, label).next().unwrap_or_else(|| panic!("找不到「{label}」"));
+    e.invoke_accessible_default_action();
+}
+
+#[test]
+fn reference_index_folds_and_selects() {
+    let fx = Fx::new("refwin", SEED);
+    fx.group("coding");
+    let w = open_reference(&fx);
+    let api = w.global::<McpReferenceApi>();
+    assert!(w.window().is_visible());
+    assert_eq!(api.get_groups().row_data(api.get_group_index() as usize).unwrap(), "coding", "沿用主畫面的群組");
+    assert_eq!(
+        rows(&w),
+        ["▾ 連線", "> 端點 URL 與傳輸", "- 驗證(Bearer token)", "- stdio 橋接", "▾ 工具", "- ask", "- list_routes",
+         "- quota_status", "▸ 通知", "▸ 錯誤碼"]
+    );
+    press(&w, "連線");
+    assert_eq!(rows(&w)[..2], ["▸ 連線", "▾ 工具"]);
+    press(&w, "ask");
+    assert_eq!(api.get_breadcrumb(), "工具 › ask");
+    assert!(api.get_content().contains("\"review\""));
+    press(&w, "錯誤碼");
+    press(&w, "HTTP");
+    assert!(api.get_content().contains("host_not_allowed"));
+}
+
+#[test]
+fn reference_follows_group_port_and_route_changes() {
+    let fx = Fx::new("reffollow", SEED);
+    let w = open_reference(&fx);
+    let api = w.global::<McpReferenceApi>();
+    assert!(api.get_content().contains("http://127.0.0.1:9100/mcp/all"));
+    fx.ctl.on_gateway_status(&fx.ui, &GatewayStatus::Running { addr: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 9555) });
+    fx.settle();
+    assert!(api.get_content().contains("http://127.0.0.1:9555/mcp/all"));
+    press(&w, "ask");
+    assert!(api.get_content().contains("\"review\""));
+    api.invoke_group_selected(2);
+    fx.settle();
+    assert_eq!(api.get_breadcrumb(), "工具 › ask", "換群組後保留選取的項目");
+    assert!(!api.get_content().contains("\"review\""), "research 沒有 route");
+    fx.data.write(Domain::Routes, |t| Ok(t.execute("DELETE FROM groups WHERE name = 'research'", [])?), |_| {});
+    fx.settle();
+    assert_eq!((api.get_groups().row_count(), api.get_group_index()), (2, 0), "群組被刪除時退回 all");
+    assert!(api.get_content().contains("\"review\""));
+}
+
+#[test]
+fn reference_opens_once_and_copies_and_closes() {
+    let fx = Fx::new("refonce", SEED);
+    let w = open_reference(&fx);
+    press(&w, "ask");
+    let again = open_reference(&fx);
+    assert_eq!(again.global::<McpReferenceApi>().get_breadcrumb(), "工具 › ask", "同一個視窗");
+    press(&w, "複製");
+    let bin = PasteBin::new().unwrap();
+    bin.invoke_paste();
+    assert_eq!(bin.get_text(), w.global::<McpReferenceApi>().get_content());
+    press(&w, "關閉");
+    assert!(!w.window().is_visible());
+    assert!(open_reference(&fx).window().is_visible());
 }
