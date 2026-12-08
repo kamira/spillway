@@ -2,7 +2,7 @@
 // 狀態只由 Rust 控制器設定;輸入中的文字(typed-*)與核取方塊雙向連結,控制器讀取後寫回。
 import { ViewState } from "../../widgets/empty_state.slint";
 
-export enum RoutesView { none, route }
+export enum RoutesView { none, route, group, create }
 
 export enum RoutesDialogKind { none, unsaved, confirm }
 
@@ -24,6 +24,17 @@ export struct RoutesCard {
 export struct RoutesSlot {
     title: string,
     cards: [RoutesCard],
+}
+
+export struct RoutesPreview {
+    id: string,
+    kind: string,
+    disabled: bool,
+}
+
+export struct RoutesDryLine {
+    label: string,
+    text: string,
 }
 
 export global RoutesApi {
@@ -58,6 +69,26 @@ export global RoutesApi {
     in-out property <string> typed-tags;
     in-out property <[RoutesSlot]> slots;
     in-out property <[string]> move-targets;
+
+    // ---- 試算結果;沒有列就不顯示
+    in-out property <[RoutesDryLine]> dry-lines;
+
+    // ---- 群組編輯與新增 route(模式、tag、記錄 context、預估額度檢查與 slot 編輯共用)
+    in-out property <string> form-name;
+    // 編輯既有群組:名稱不可改
+    in-out property <bool> form-locked;
+    in-out property <[string]> form-all;
+    in-out property <[string]> form-any;
+    in-out property <[string]> form-none;
+    in-out property <string> typed-all;
+    in-out property <string> typed-any;
+    in-out property <string> typed-none;
+    in-out property <string> preview-title;
+    in-out property <[RoutesPreview]> preview;
+    in-out property <string> used-by;
+    in-out property <bool> form-by-tags;
+    in-out property <[string]> form-groups;
+    in-out property <int> form-group;
 
     // ---- 對話框
     in-out property <RoutesDialogKind> dialog;
@@ -102,6 +133,21 @@ export global RoutesApi {
     callback drop-card(data-transfer, int, int);
     callback drop-new(data-transfer);
     callback drop-slot(data-transfer, int);
+
+    callback dry-run();
+    callback close-dry-run();
+
+    callback new-route();
+    callback new-group();
+    callback edit-group();
+    callback delete-group();
+    callback cancel-form();
+    callback form-typed();
+    callback form-add-tags();
+    // 第一個參數:0 全部包含、1 任一包含、2 排除
+    callback form-remove-tag(int, int);
+    callback pick-target(bool);
+    callback pick-form-group(int);
 
     callback dialog-confirmed();
     callback dialog-discarded();

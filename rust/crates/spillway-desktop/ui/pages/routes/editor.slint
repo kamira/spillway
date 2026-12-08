@@ -1,10 +1,11 @@
 // D-3 slot 編輯(CHG-20261207-02)。歸屬:D-3 的分頁 CHG。mockup:docs/ui/desktop/Routes.dc.html 的主內容。
-import { Button, CheckBox } from "std-widgets.slint";
+import { Button } from "std-widgets.slint";
 import { Theme } from "../../theme.slint";
 import { Badge, BadgeKind } from "../../widgets/badge.slint";
 import { FormRow } from "../../widgets/form_row.slint";
 import { RoutesApi, RoutesCard, RoutesSlot } from "api.slint";
-import { RoutesMenu, RoutesTags } from "parts.slint";
+import { RoutesMenu } from "parts.slint";
+import { RoutesDryRun, RoutesSettingsForm } from "forms.slint";
 
 component Grip inherits Text {
     width: 14px;
@@ -326,61 +327,7 @@ export component RoutesEditor inherits VerticalLayout {
         }
     }
 
-    FormRow {
-        label: "模式";
-        RoutesMenu {
-            name: "模式";
-            width: 120px;
-            options: ["chat", "task"];
-            index: RoutesApi.mode;
-            picked(i) => {
-                RoutesApi.pick-mode(i);
-            }
-        }
-
-        Rectangle { }
-    }
-
-    FormRow {
-        label: "Route tag";
-        RoutesTags {
-            name: "Route tag";
-            tags: RoutesApi.tags;
-            typed <=> RoutesApi.typed-tags;
-            edited => {
-                RoutesApi.typed();
-            }
-            added => {
-                RoutesApi.add-tag();
-            }
-            removed(i) => {
-                RoutesApi.remove-tag(i);
-            }
-        }
-    }
-
-    FormRow {
-        label: "記錄 context";
-        RoutesMenu {
-            name: "記錄 context";
-            width: 160px;
-            options: ["依全域預設", "記錄", "不記錄"];
-            index: RoutesApi.record;
-            picked(i) => {
-                RoutesApi.pick-record(i);
-            }
-        }
-
-        Rectangle { }
-    }
-
-    CheckBox {
-        text: "預估額度檢查";
-        checked <=> RoutesApi.precheck;
-        toggled => {
-            RoutesApi.settings-edited();
-        }
-    }
+    RoutesSettingsForm { }
 
     Text {
         text: RoutesApi.order-source;
@@ -423,4 +370,6 @@ export component RoutesEditor inherits VerticalLayout {
         text: "目標沒有符合的成員。";
         color: Theme.muted;
     }
+
+    if RoutesApi.dry-lines.length > 0: RoutesDryRun { }
 }

@@ -7,6 +7,7 @@ import { Toolbar, ToolbarButton, ToolbarSeparator } from "../../widgets/toolbar.
 import { RoutesApi, RoutesDialogKind, RoutesView } from "api.slint";
 import { RoutesDialog, RoutesMenu } from "parts.slint";
 import { RoutesEditor } from "editor.slint";
+import { RoutesForm } from "forms.slint";
 
 component RouteList inherits Rectangle {
     border-width: 1px;
@@ -89,6 +90,10 @@ export component RoutesBody inherits Rectangle {
         }
         key-pressed(e) => {
             if e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift {
+                if e.text == "n" {
+                    RoutesApi.new-route();
+                    return accept;
+                }
                 if e.text == "s" {
                     RoutesApi.save();
                     return accept;
@@ -104,6 +109,15 @@ export component RoutesBody inherits Rectangle {
             Toolbar {
                 z: 1;
                 name: "Route 工具列";
+                ToolbarButton {
+                    glyph: "\u{E710}";
+                    name: "新增 route";
+                    tip: "新增 route(Ctrl+N)";
+                    clicked => {
+                        RoutesApi.new-route();
+                    }
+                }
+
                 ToolbarButton {
                     glyph: "\u{E7A7}";
                     name: "復原";
@@ -137,6 +151,17 @@ export component RoutesBody inherits Rectangle {
                 ToolbarSeparator { }
 
                 ToolbarButton {
+                    glyph: "\u{E768}";
+                    text: "試算(dry-run)";
+                    enabled: RoutesApi.view == RoutesView.route && !RoutesApi.busy;
+                    clicked => {
+                        RoutesApi.dry-run();
+                    }
+                }
+
+                ToolbarSeparator { }
+
+                ToolbarButton {
                     glyph: "\u{E74D}";
                     text: "刪除 route";
                     danger: true;
@@ -162,6 +187,24 @@ export component RoutesBody inherits Rectangle {
                         index: RoutesApi.filter;
                         picked(i) => {
                             RoutesApi.pick-filter(i);
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Button {
+                            text: "新增群組";
+                            clicked => {
+                                RoutesApi.new-group();
+                            }
+                        }
+
+                        Button {
+                            text: "編輯群組";
+                            enabled: RoutesApi.filter > 0;
+                            clicked => {
+                                RoutesApi.edit-group();
+                            }
                         }
                     }
 
@@ -211,6 +254,8 @@ export component RoutesBody inherits Rectangle {
                         }
 
                         if RoutesApi.view == RoutesView.route: RoutesEditor { }
+
+                        if RoutesApi.view == RoutesView.group || RoutesApi.view == RoutesView.create: RoutesForm { }
                     }
                 }
             }
