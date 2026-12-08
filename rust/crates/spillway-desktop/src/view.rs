@@ -79,6 +79,8 @@ impl Page {
 pub enum GatewayStatus {
     Starting,
     Running { addr: SocketAddrV4 },
+    /// 監聽中但暫停服務(CHG-20261208-02):新的 `/v1`、`/mcp` 請求回 503。
+    Paused { addr: SocketAddrV4 },
     /// 無法開始監聽(例如埠被占用);原因不含秘密。
     Failed(String),
     Stopping,
@@ -117,6 +119,7 @@ pub fn gateway_text(status: &GatewayStatus) -> (Dot, String) {
     match status {
         GatewayStatus::Starting => (Dot::Amber, "閘道啟動中".to_owned()),
         GatewayStatus::Running { addr } => (Dot::Green, format!("閘道執行中 {addr}")),
+        GatewayStatus::Paused { addr } => (Dot::Amber, format!("閘道已暫停 {addr}")),
         GatewayStatus::Failed(reason) => (Dot::Red, format!("閘道未啟動:{reason}")),
         GatewayStatus::Stopping => (Dot::Amber, "閘道關閉中".to_owned()),
         GatewayStatus::Stopped => (Dot::Gray, "閘道已停止".to_owned()),
@@ -141,6 +144,22 @@ pub fn tray_menu(status: &GatewayStatus) -> TrayMenu {
     let (_, text) = gateway_text(status);
     let closing = matches!(status, GatewayStatus::Stopping | GatewayStatus::Stopped);
     TrayMenu { header: format!("Spillway · {text}"), open_enabled: !closing, quit_enabled: !closing }
+}
+
+/// 功能表「閘道」的兩個項目(CHG-20261208-02 T1)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GatewayMenu {
+    /// 暫停中:項目顯示「恢復閘道」。
+    pub paused: bool,
+    pub pause_enabled: bool,
+    /// 沒能啟動時也可按(例如占用埠號的程式已結束)。
+    pub restart_enabled: bool,
+}
+
+pub fn gateway_menu(status: &GatewayStatus) -> GatewayMenu {
+    let paused = matches!(status, GatewayStatus::Paused { .. });
+    let pause_enabled = paused || matches!(status, GatewayStatus::Running { .. });
+    GatewayMenu { paused, pause_enabled, restart_enabled: pause_enabled || matches!(status, GatewayStatus::Failed(_)) }
 }
 
 #[cfg(test)]
@@ -172,6 +191,27 @@ mod tests {
         assert_eq!(gateway_text(&GatewayStatus::Failed("埠 8787 已被占用".into())).0, Dot::Red);
         assert_eq!(gateway_text(&GatewayStatus::Starting).0, Dot::Amber);
         assert_eq!(gateway_text(&GatewayStatus::Stopped).0, Dot::Gray);
+    }
+
+    #[test]
+    fn paused_texts_and_gateway_menu() {
+        let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 8787);
+        let paused = GatewayStatus::Paused { addr };
+        assert_eq!(gateway_text(&paused), (Dot::Amber, "閘道已暫停 127.0.0.1:8787".to_owned()));
+        let t = tray_menu(&paused);
+        assert_eq!(t.header, "Spillway · 閘道已暫停 127.0.0.1:8787");
+        assert!(t.open_enabled && t.quit_enabled);
+        for (s, want) in [
+            (paused, (true, true, true)),
+            (GatewayStatus::Running { addr }, (false, true, true)),
+            (GatewayStatus::Failed("x".into()), (false, false, true)),
+            (GatewayStatus::Starting, (false, false, false)),
+            (GatewayStatus::Stopping, (false, false, false)),
+            (GatewayStatus::Stopped, (false, false, false)),
+        ] {
+            let m = gateway_menu(&s);
+            assert_eq!((m.paused, m.pause_enabled, m.restart_enabled), want, "{s:?}");
+        }
     }
 
     #[test]

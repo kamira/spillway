@@ -9,10 +9,11 @@ use std::time::Duration;
 use i_slint_backend_testing::ElementHandle;
 use slint::platform::PointerEventButton;
 use slint::{ComponentHandle, LogicalSize, Model};
-use spillway_desktop::gateway::{Gateway, GatewayConfig};
+use spillway_desktop::gateway::{Gateway, GatewayConfig, GatewayHost};
+use spillway_desktop::pages::PageContext;
 use spillway_desktop::settings::SettingsFile;
 use spillway_desktop::view::GatewayStatus;
-use spillway_desktop::{MainWindow, apply_status, wire};
+use spillway_desktop::{MainWindow, apply_status, wire, wire_full};
 
 fn home(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("spillway-desktop-gui-{tag}-{}", std::process::id()));
@@ -117,5 +118,51 @@ fn about_dialog_closes() {
     ui.set_about_open(true);
     ElementHandle::find_by_accessible_label(&ui, "確定").next().expect("關於對話框的確定鈕").invoke_accessible_default_action();
     assert!(!ui.get_about_open());
+    std::fs::remove_dir_all(&d).ok();
+}
+
+/// CHG-20261208-02 T1:功能表「閘道」的兩個項目經 `wire_full` 接到 `GatewayHost`,狀態列與項目文字跟著改變。
+#[test]
+fn gateway_menu_pauses_resumes_and_restarts() {
+    i_slint_backend_testing::init_no_event_loop();
+    let d = home("menu");
+    let db_path = d.join(spillway_core::db::DB_FILENAME);
+    drop(spillway_core::db::open(&db_path).unwrap());
+    let ui = MainWindow::new().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let gw = GatewayHost::start(
+        GatewayConfig { db_path, data_dir: d.clone(), port: 0, grace: Duration::from_secs(30) },
+        Arc::new(move |s| {
+            let _ = tx.send(s);
+        }),
+    );
+    let ctx = PageContext {
+        data: None,
+        data_dir: d.clone(),
+        prefs: Rc::new(RefCell::new(SettingsFile::load(&d))),
+        gateway: Some(gw.clone()),
+        tray: None,
+    };
+    wire_full(&ui, ctx, Vec::new());
+    assert!(!ui.get_gateway_pause_enabled() && !ui.get_gateway_restart_enabled(), "啟動中不能按");
+    let until = |want: &str| loop {
+        apply_status(&ui, &rx.recv_timeout(Duration::from_secs(10)).expect("沒有收到閘道狀態"));
+        if ui.get_status_text().starts_with(want) {
+            break;
+        }
+    };
+    until("閘道執行中");
+    assert!(ui.get_gateway_pause_enabled() && ui.get_gateway_restart_enabled() && !ui.get_gateway_paused());
+    ui.invoke_gateway_pause_toggled();
+    until("閘道已暫停");
+    assert!(ui.get_gateway_paused() && ui.get_status_dot() == 1);
+    ui.invoke_gateway_restart();
+    until("閘道關閉中");
+    assert!(!ui.get_gateway_pause_enabled());
+    until("閘道已暫停");
+    ui.invoke_gateway_pause_toggled();
+    until("閘道執行中");
+    assert!(!ui.get_gateway_paused());
+    gw.shutdown();
     std::fs::remove_dir_all(&d).ok();
 }
