@@ -17,6 +17,7 @@ use spillway_core::store::ledger::{self, CsvError, LedgerFilter, LedgerOrder, Le
 
 use super::{PageContext, PageController, PageId, context_window};
 use crate::data::{DataError, DataResult, DataService, Domain};
+use crate::dialogs;
 use crate::view::Page;
 use crate::{LedgerApi, LedgerRowView, MainWindow, ViewState};
 
@@ -169,9 +170,9 @@ pub type SaveDone = Box<dyn FnOnce(Result<Option<PathBuf>, String>) + Send>;
 /// 開啟存檔對話框(參數為預設檔名);結果回到 GUI 執行緒。測試注入假的對話框。
 pub type SaveDialog = Rc<dyn Fn(&str, SaveDone)>;
 
-/// 系統的「另存新檔」由協調 CHG-20261207-07 提供,合併後改接 `crate::dialogs::save_file`。
-fn system_save_dialog(_name: &str, done: SaveDone) {
-    done(Err("存檔對話框尚未提供".to_owned()));
+/// 系統的「另存新檔」(CHG-20261207-07);立即返回,覆寫由系統詢問。
+fn system_save_dialog(name: &str, done: SaveDone) {
+    dialogs::save_file("匯出帳本", name, &[("CSV 檔案 (*.csv)", "*.csv")], move |r| done(r.map_err(|e| e.to_string())));
 }
 
 /// 匯出到 `path`:先寫同目錄的暫存檔,成功才改名;失敗時刪除暫存檔,不動既有檔案(決策 19)。
