@@ -1180,6 +1180,8 @@ fn results_and_messages_are_visible_in_a_small_window() {
     }
     try_run(&app);
     app.pick("qwen 權重", "低");
+    app.settle();
+    assert!(shown(&app, "有未儲存的變更"), "spec 10.1.3:標示在畫面頂端,不隨內容捲動");
     app.press("儲存");
     assert!(shown(&app, "已儲存。"), "往下捲時訊息仍看得到");
 }
@@ -1485,6 +1487,13 @@ switch ($Action) {
         app.press("刪除 route");
         app.press("確認刪除");
         app.see("已刪除 route nightly。");
+        assert!(store::load_route(&db, "nightly").is_err());
+        app.press("編輯群組");
+        app.see("沒有 route 使用此群組");
+        app.press("刪除群組");
+        app.press("確認刪除");
+        app.see("已刪除群組 fast。");
+        assert!(store::list_groups(&db).unwrap().iter().all(|g| g.name != "fast"));
 
         app.act(&["menu", TITLE, "群組", "全部"]);
         app.act(&["select", TITLE, "review"]);
