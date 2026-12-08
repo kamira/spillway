@@ -51,8 +51,20 @@ component McpReferenceIndexRow inherits Rectangle {
     HorizontalLayout {
         padding-left: root.entry.header ? 6px : 24px;
         padding-right: 6px;
+        spacing: 8px;
+        if root.entry.header: Text {
+            text: root.entry.expanded ? "\u{E70D}" : "\u{E76C}";
+            font-family: Theme.icons;
+            font-size: 10px;
+            color: Theme.muted;
+            horizontal-stretch: 0;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+
         Text {
-            text: root.entry.header ? (root.entry.expanded ? "▾ " : "▸ ") + root.entry.text : root.entry.text;
+            text: root.entry.text;
+            horizontal-stretch: 1;
             vertical-alignment: center;
             overflow: elide;
             accessible-role: none;
@@ -125,7 +137,8 @@ export component McpReferenceWindow inherits Window {
                 }
             }
 
-            if McpReferenceApi.state == ViewState.ready: HorizontalLayout {
+            HorizontalLayout {
+                visible: McpReferenceApi.state == ViewState.ready;
                 index := FocusScope {
                     width: 230px;
                     accessible-role: AccessibleRole.list;
@@ -182,17 +195,6 @@ export component McpReferenceWindow inherits Window {
                         word-wrap: true;
                         copy-button: false;
                     }
-
-                    HorizontalLayout {
-                        alignment: end;
-                        spacing: 8px;
-                        Button {
-                            text: view.copied ? "已複製" : "複製";
-                            clicked => {
-                                view.copy();
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -210,6 +212,15 @@ export component McpReferenceWindow inherits Window {
                 alignment: end;
                 padding: 9px;
                 padding-right: 12px;
+                spacing: 8px;
+                Button {
+                    text: view.copied ? "已複製" : "複製";
+                    enabled: McpReferenceApi.state == ViewState.ready;
+                    clicked => {
+                        view.copy();
+                    }
+                }
+
                 Button {
                     text: "關閉";
                     primary: true;
