@@ -1,0 +1,163 @@
+// CHG-20261207-06 T4:事件表(決策 15)。只建立看得到的列;等級上色、訊息欄隨視窗伸縮、帳本欄為連結。
+import { ListView } from "std-widgets.slint";
+import { Theme } from "../../theme.slint";
+import { LogsLedgerLink } from "parts.slint";
+
+// ledger 為帳本列 id 的數字文字,沒有時為空字串(Slint 的 int 只有 32 位元)。level-kind:0 資訊、1 警告、2 錯誤。
+export struct LogsRow {
+    time: string,
+    full-time: string,
+    level: string,
+    level-kind: int,
+    component: string,
+    message: string,
+    ledger: string,
+}
+
+component LogsHead inherits Rectangle {
+    in property <string> text;
+    Text {
+        x: 10px;
+        text: root.text;
+        color: Theme.ink;
+        vertical-alignment: center;
+    }
+}
+
+component LogsCell inherits Rectangle {
+    in property <string> text;
+    in property <color> ink: Theme.ink;
+    in property <bool> mono;
+    Text {
+        x: 10px;
+        width: parent.width - 14px;
+        text: root.text;
+        color: root.ink;
+        font-family: root.mono ? "Cascadia Mono" : "";
+        font-size: root.mono ? 12px : 13px;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+}
+
+export component LogsTable inherits Rectangle {
+    in property <[LogsRow]> rows;
+    in property <int> selected: -1;
+    // 數字改變時捲回最上面
+    in property <int> scroll-tick;
+    callback row-selected(int);
+    callback open-ledger(string);
+    property <length> time-width: 150px;
+    property <length> level-width: 56px;
+    property <length> component-width: 72px;
+    property <length> ledger-width: 92px;
+    border-width: 1px;
+    border-color: Theme.line;
+    border-radius: 4px;
+    clip: true;
+    accessible-role: table;
+    accessible-label: "日誌清單";
+    changed scroll-tick => {
+        list.content-y = 0;
+    }
+    VerticalLayout {
+        padding: 1px;
+        Rectangle {
+            height: 32px;
+            background: Theme.chrome;
+            HorizontalLayout {
+                LogsHead {
+                    width: root.time-width;
+                    text: "時間";
+                }
+
+                LogsHead {
+                    width: root.level-width;
+                    text: "等級";
+                }
+
+                LogsHead {
+                    width: root.component-width;
+                    text: "元件";
+                }
+
+                LogsHead {
+                    text: "訊息";
+                }
+
+                LogsHead {
+                    width: root.ledger-width;
+                    text: "帳本";
+                }
+            }
+
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: Theme.line;
+            }
+        }
+
+        list := ListView {
+            for row[i] in root.rows: Rectangle {
+                height: 30px;
+                background: root.selected == i ? Theme.row-selected : (ta.has-hover ? Theme.hover : transparent);
+                accessible-role: list-item;
+                accessible-label: row.time + " " + row.level + " " + row.component + " " + row.message;
+                accessible-item-index: i;
+                accessible-item-selectable: true;
+                accessible-item-selected: root.selected == i;
+                accessible-action-default => {
+                    root.row-selected(i);
+                }
+                ta := TouchArea {
+                    clicked => {
+                        root.row-selected(i);
+                    }
+                }
+
+                HorizontalLayout {
+                    LogsCell {
+                        width: root.time-width;
+                        text: row.time;
+                        mono: true;
+                    }
+
+                    LogsCell {
+                        width: root.level-width;
+                        text: row.level;
+                        ink: row.level-kind == 2 ? Theme.danger : (row.level-kind == 1 ? #9d5d00 : Theme.ink);
+                    }
+
+                    LogsCell {
+                        width: root.component-width;
+                        text: row.component;
+                    }
+
+                    LogsCell {
+                        text: row.message;
+                    }
+
+                    Rectangle {
+                        width: root.ledger-width;
+                        if row.ledger != "": LogsLedgerLink {
+                            x: 10px;
+                            height: parent.height;
+                            ledger: row.ledger;
+                            clicked => {
+                                root.open-ledger(row.ledger);
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    y: parent.height - 1px;
+                    height: 1px;
+                    background: Theme.row-line;
+                }
+            }
+        }
+    }
+}

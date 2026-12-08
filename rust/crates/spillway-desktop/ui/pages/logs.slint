@@ -1,16 +1,301 @@
-// D-8 日誌(CHG-20261204-01 T1 建立的佔位)。歸屬:D-8 日誌 的分頁 CHG——只有該 CHG 修改本檔與 ui/pages/logs/**。
+// D-8 日誌(CHG-20261207-06)。歸屬:D-8 日誌 的分頁 CHG——只有該 CHG 修改本檔與 ui/pages/logs/**。
 // 契約(design D48):本檔匯出 `LogsPage`(由外殼掛載,外殼只傳 title、note)與 `LogsApi`(本頁的狀態與 callback,
 // Rust 控制器以 `ui.global::<LogsApi>()` 存取)。外殼與 widgets 凍結;需要改共用檔時停下交協調 session。
-import { PagePlaceholder } from "../widgets/placeholder.slint";
+// 版面依 docs/ui/desktop/Logs.dc.html;今日筆數與保存資訊放在頁面最下方(決策 14)。
+import { ComboBox, ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { Card } from "../widgets/card.slint";
+import { EmptyState, ViewState } from "../widgets/empty_state.slint";
+import { SearchBox } from "../widgets/search_box.slint";
+import { Toolbar, ToolbarButton, ToolbarSeparator } from "../widgets/toolbar.slint";
+import { LogsToolButton, LogsLedgerLink, LogsFilterChip } from "logs/parts.slint";
+import { LogsTable, LogsRow } from "logs/table.slint";
 
 export global LogsApi {
+    // 由控制器寫入
+    in-out property <[LogsRow]> rows;
+    in-out property <int> selected: -1;
+    in-out property <LogsRow> detail;
+    in-out property <ViewState> state: ViewState.loading;
+    in-out property <string> message;
+    in-out property <string> notice;
+    in-out property <string> action-message;
+    in-out property <string> counts-text;
+    in-out property <string> retention-text;
+    in-out property <string> ledger-filter;
+    in-out property <int> scroll-tick;
+    // 使用者的選擇
+    in-out property <bool> follow: true;
+    in-out property <int> level-index;
+    in-out property <int> component-index;
+    in-out property <string> search;
+    callback filter-changed();
+    callback refresh();
+    callback follow-changed();
+    callback row-selected(int);
+    callback open-ledger(string);
+    callback clear-ledger-filter();
+    callback open-folder();
+}
+
+component LogsDetailLine inherits HorizontalLayout {
+    in property <string> name;
+    spacing: 10px;
+    Text {
+        width: 60px;
+        text: root.name;
+        color: Theme.muted;
+    }
+
+    @children
 }
 
 export component LogsPage inherits Rectangle {
     in property <string> title;
     in property <string> note;
-    PagePlaceholder {
-        title: root.title;
-        note: root.note;
+    FocusScope {
+        init => {
+            self.focus();
+        }
+        key-pressed(e) => {
+            if e.text == Key.F5 {
+                LogsApi.refresh();
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            Toolbar {
+                // 提示文字要蓋在下方內容上
+                z: 1;
+                name: "日誌工具列";
+                ToolbarButton {
+                    glyph: "\u{E72C}";
+                    name: "重新整理";
+                    tip: "重新整理(F5)";
+                    clicked => {
+                        LogsApi.refresh();
+                    }
+                }
+
+                ToolbarSeparator { }
+
+                LogsToolButton {
+                    glyph: "\u{E74B}";
+                    text: "跟隨最新";
+                    checkable: true;
+                    checked: LogsApi.follow;
+                    clicked => {
+                        LogsApi.follow = !LogsApi.follow;
+                        LogsApi.follow-changed();
+                    }
+                }
+
+                LogsToolButton {
+                    glyph: "\u{E838}";
+                    text: "開啟日誌資料夾";
+                    clicked => {
+                        LogsApi.open-folder();
+                    }
+                }
+
+                // 決策 13:共用存檔對話框(協調 CHG)合併後才接上
+                LogsToolButton {
+                    glyph: "\u{EDE1}";
+                    text: "匯出";
+                    name: "匯出(尚未提供:需要共用的存檔對話框)";
+                    tip: "尚未提供:需要共用的存檔對話框";
+                    enabled: false;
+                }
+            }
+
+            // 視窗很矮時整頁捲動,事件表至少留幾列
+            ScrollView {
+                content-width: self.visible-width;
+                content-height: max(self.visible-height, 440px);
+                VerticalLayout {
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    padding-top: 14px;
+                    padding-bottom: 10px;
+                    spacing: 10px;
+                    HorizontalLayout {
+                        spacing: 16px;
+                        Text {
+                            text: root.title;
+                            font-size: 20px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+
+                        Text {
+                            text: LogsApi.action-message != "" ? LogsApi.action-message : LogsApi.notice;
+                            color: LogsApi.action-message != "" ? Theme.danger : Theme.muted;
+                            horizontal-stretch: 1;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "等級";
+                            vertical-alignment: center;
+                            accessible-role: none;
+                        }
+
+                        ComboBox {
+                            width: 110px;
+                            height: Theme.control-height;
+                            accessible-label: "等級";
+                            model: ["資訊以上", "警告以上", "只有錯誤"];
+                            current-index <=> LogsApi.level-index;
+                            selected => {
+                                LogsApi.filter-changed();
+                            }
+                        }
+
+                        Text {
+                            text: "元件";
+                            vertical-alignment: center;
+                            accessible-role: none;
+                        }
+
+                        ComboBox {
+                            width: 96px;
+                            height: Theme.control-height;
+                            accessible-label: "元件";
+                            model: ["全部", "閘道", "路由", "MCP", "CLI", "資料庫", "設定"];
+                            current-index <=> LogsApi.component-index;
+                            selected => {
+                                LogsApi.filter-changed();
+                            }
+                        }
+
+                        Text {
+                            text: "搜尋";
+                            vertical-alignment: center;
+                            accessible-role: none;
+                        }
+
+                        SearchBox {
+                            min-width: 80px;
+                            horizontal-stretch: 1;
+                            name: "搜尋";
+                            placeholder: "訊息內容";
+                            text <=> LogsApi.search;
+                            edited => {
+                                LogsApi.filter-changed();
+                            }
+                        }
+
+                        if LogsApi.ledger-filter != "": VerticalLayout {
+                            alignment: center;
+                            LogsFilterChip {
+                                text: "帳本列 #" + LogsApi.ledger-filter;
+                                cleared => {
+                                    LogsApi.clear-ledger-filter();
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        vertical-stretch: 1;
+                        min-height: 120px;
+                        LogsTable {
+                            rows: LogsApi.rows;
+                            selected: LogsApi.selected;
+                            scroll-tick: LogsApi.scroll-tick;
+                            row-selected(i) => {
+                                LogsApi.row-selected(i);
+                            }
+                            open-ledger(id) => {
+                                LogsApi.open-ledger(id);
+                            }
+                        }
+
+                        EmptyState {
+                            y: 33px;
+                            height: parent.height - 33px;
+                            state: LogsApi.state;
+                            message: LogsApi.message;
+                            retry => {
+                                LogsApi.refresh();
+                            }
+                        }
+                    }
+
+                    Card {
+                        title: "事件細節";
+                        vertical-stretch: 0;
+                        if LogsApi.selected < 0: Text {
+                            text: "選取一筆事件以查看細節";
+                            color: Theme.muted;
+                        }
+                        if LogsApi.selected >= 0: VerticalLayout {
+                            spacing: 4px;
+                            LogsDetailLine {
+                                name: "時間";
+                                Text {
+                                    text: LogsApi.detail.full-time;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+
+                            LogsDetailLine {
+                                name: "元件";
+                                Text {
+                                    text: LogsApi.detail.component;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+
+                            LogsDetailLine {
+                                name: "訊息";
+                                Text {
+                                    text: LogsApi.detail.message;
+                                    horizontal-stretch: 1;
+                                    wrap: word-wrap;
+                                }
+                            }
+
+                            if LogsApi.detail.ledger != "": LogsDetailLine {
+                                name: "帳本列";
+                                HorizontalLayout {
+                                    alignment: start;
+                                    LogsLedgerLink {
+                                        ledger: LogsApi.detail.ledger;
+                                        clicked => {
+                                            LogsApi.open-ledger(LogsApi.detail.ledger);
+                                        }
+                                    }
+
+                                    Text {
+                                        text: "(跳至帳本)";
+                                        accessible-role: none;
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: "日誌不含 prompt、回應、存取 token 與金鑰;憑證參照的值一律遮罩。";
+                            color: Theme.muted;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    Text {
+                        text: (LogsApi.counts-text != "" ? LogsApi.counts-text + " · " : "") + LogsApi.retention-text;
+                        color: Theme.neutral-ink;
+                        font-size: 12px;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
     }
 }
