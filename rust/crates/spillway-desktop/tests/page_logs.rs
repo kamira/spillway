@@ -549,17 +549,31 @@ fn open_folder_creates_it_and_runs_in_background() {
 const SAVE_DIALOG: &str = r#"param([string]$Title, [string]$Path)
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type -Namespace W -Name U -MemberDefinition @'
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr w, string l);
+[DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageW")] public static extern IntPtr GetText(IntPtr h, uint m, IntPtr w, System.Text.StringBuilder l);
+[DllImport("user32.dll", EntryPoint = "SendMessageW")] public static extern IntPtr Send(IntPtr h, uint m, IntPtr w, IntPtr l);
+[DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+'@
 $AE = [System.Windows.Automation.AutomationElement]
 $Scope = [System.Windows.Automation.TreeScope]
-function ById($el, $id, $type) {
-  $a = New-Object System.Windows.Automation.PropertyCondition($AE::AutomationIdProperty, $id)
-  $b = New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, $type)
-  $el.FindFirst($Scope::Descendants, (New-Object System.Windows.Automation.AndCondition($a, $b)))
+$Invoke = [System.Windows.Automation.InvokePattern]::Pattern
+function Cond($prop, $value) { New-Object System.Windows.Automation.PropertyCondition($prop, $value) }
+# 傳統 Win32 控制項在這裡只顯示成 Pane,沒有 ValuePattern 與 InvokePattern:以類別名稱尋找,以視窗訊息操作
+function Find($el, $id, $class) {
+  $c = Cond $AE::AutomationIdProperty $id
+  if ($class) { $c = New-Object System.Windows.Automation.AndCondition($c, (Cond $AE::ClassNameProperty $class)) }
+  $el.FindFirst($Scope::Descendants, $c)
 }
-function Press($b) { $b.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
-$T = [System.Windows.Automation.ControlType]
-$main = New-Object System.Windows.Automation.PropertyCondition($AE::NameProperty, $Title)
-$name = New-Object System.Windows.Automation.PropertyCondition($AE::NameProperty, "匯出日誌")
+function Press($b) {
+  $p = $null
+  if ($b.TryGetCurrentPattern($Invoke, [ref]$p)) { $p.Invoke(); return }
+  $h = [IntPtr]$b.Current.NativeWindowHandle
+  if ($h -eq [IntPtr]::Zero) { throw "button has no window: $($b.Current.AutomationId)" }
+  [void][W.U]::PostMessageW($h, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+}
+$main = Cond $AE::NameProperty $Title
+$name = Cond $AE::NameProperty "匯出日誌"
 function Dialog {
   $d = $AE::RootElement.FindFirst($Scope::Children, $name)
   if (-not $d) { $w = $AE::RootElement.FindFirst($Scope::Children, $main); if ($w) { $d = $w.FindFirst($Scope::Children, $name) } }
@@ -567,17 +581,27 @@ function Dialog {
 }
 for ($i = 0; $i -lt 40 -and -not ($d = Dialog); $i++) { Start-Sleep -Milliseconds 250 }
 if (-not $d) { throw "dialog not found" }
-for ($i = 0; $i -lt 40 -and -not ($e = ById $d "1001" $T::Edit); $i++) { Start-Sleep -Milliseconds 250 }
-$e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Path)
-Press (ById $d "1" $T::Button)
+for ($i = 0; $i -lt 40 -and -not ($e = Find $d "1001" "Edit"); $i++) { Start-Sleep -Milliseconds 250 }
+if (-not $e) { throw "file name box not found" }
+$box = [IntPtr]$e.Current.NativeWindowHandle
+function Text { $b = New-Object System.Text.StringBuilder 1024; [void][W.U]::GetText($box, 0x000D, [IntPtr]1024, $b); $b.ToString() }
+# 對話框稍後才填入預設檔名,太早輸入會被蓋掉;讀回一致才存檔,否則取消,不把檔案存到別的資料夾
+for ($i = 0; $i -lt 40 -and -not (Text).StartsWith("spillway-logs"); $i++) { Start-Sleep -Milliseconds 250 }
+Start-Sleep -Milliseconds 500
+[void][W.U]::Send($box, 0x00B1, [IntPtr]::Zero, [IntPtr](-1))
+[void][W.U]::SendMessageW($box, 0x00C2, [IntPtr]1, $Path)
+Start-Sleep -Milliseconds 1000
+if ((Text) -ne $Path) { $got = Text; Press (Find $d "2" "Button"); throw "file name box holds: $got" }
+Press (Find $d "1" "Button")
+$asked = $false
 for ($i = 0; $i -lt 40; $i++) {
   Start-Sleep -Milliseconds 250
   $d = Dialog
-  if (-not $d) { exit 0 }
-  $yes = ById $d "CommandButton_6" $T::Button
-  if ($yes) { Press $yes }
+  if (-not $d) { "overwrite=$asked"; exit 0 }
+  if (-not $asked -and ($yes = Find $d "CommandButton_6")) { Press $yes; $asked = $true }
 }
-throw "dialog still open"
+$all = $d.FindAll($Scope::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+throw "dialog still open: $(($all | ForEach-Object { "$($_.Current.AutomationId)|$($_.Current.ClassName)" }) -join ', ')"
 "#;
 
 /// 暫存 `SPILLWAY_HOME` 放測試日誌,啟動真實的 `spillway-desktop.exe`,經 UI Automation 確認事件列、執行中追加的事件出現、
@@ -674,7 +698,7 @@ fn real_exe_logs_page() {
 
     // 匯出:在真的存檔對話框輸入沒有副檔名的路徑,系統補上 .jsonl;再匯出一次,回答覆寫詢問
     let dest = home.join("匯出 測試");
-    for _ in 0..2 {
+    for asked in ["overwrite=False", "overwrite=True"] {
         uia(&["invoke", TITLE, "匯出"]);
         let o = Command::new("powershell")
             .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
@@ -685,6 +709,9 @@ fn real_exe_logs_page() {
             .unwrap();
         assert!(o.status.success(), "存檔對話框:{}", String::from_utf8_lossy(&o.stderr));
         walk_until("匯出完成", &|t| t.contains("已匯出 5 筆"));
+        let names: Vec<_> = std::fs::read_dir(&home).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert!(dest.with_extension("jsonl").is_file(), "沒有存到指定的路徑(副檔名由系統補上):{names:?}");
+        assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), asked);
         // 重新整理清掉訊息,下一輪才看得出是新的結果
         uia(&["invoke", TITLE, "重新整理"]);
         walk_until("訊息清除", &|t| !t.contains("已匯出"));
