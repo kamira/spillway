@@ -74,6 +74,8 @@ export global RoutesApi {
 
     // ---- 試算結果;沒有列就不顯示
     in-out property <[RoutesDryLine]> dry-lines;
+    // 有新結果時變動:頁面捲到結果
+    in-out property <int> dry-token;
 
     // ---- 群組編輯與新增 route(模式、tag、記錄 context、預估額度檢查與 slot 編輯共用)
     in-out property <string> form-name;

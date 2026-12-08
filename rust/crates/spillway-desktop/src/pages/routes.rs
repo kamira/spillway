@@ -125,7 +125,7 @@ impl Content {
             Edit::Weight { id, weight } => {
                 let (s, i) = self.find(&id)?;
                 next.slots[s][i].weight = weight;
-                format!("{id} 的權重已改為 {}。", weight.as_str())
+                format!("{id} 的權重已改為{}。", ["高", "中", "低"][index_of(Weight::ALL, weight) as usize])
             }
             Edit::Settings(settings) => {
                 next.settings = settings;
@@ -1397,7 +1397,10 @@ impl Inner {
             Ok(l) => {
                 let rows = l.iter().map(|(label, text)| RoutesDryLine { label: label.into(), text: text.into() });
                 let model = ModelRc::new(VecModel::from_iter(rows));
-                self.api(|a| a.set_dry_lines(model));
+                self.api(|a| {
+                    a.set_dry_lines(model);
+                    a.set_dry_token(a.get_dry_token() + 1);
+                });
             }
             Err(e) => self.say(&format!("無法試算:{e}"), true, false),
         }

@@ -83,6 +83,20 @@ export component RoutesBody inherits Rectangle {
     changed focus-token => {
         keys.focus();
     }
+    property <int> dry-token: RoutesApi.dry-token;
+    changed dry-token => {
+        to-result.running = true;
+    }
+    // 試算結果在最下方(CHG「畫面草稿」);等結果排入版面、內容高度更新後才捲
+    to-result := Timer {
+        interval: 30ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            content.viewport-y = min(0px, content.visible-height - content.viewport-height);
+        }
+    }
+
     background: Theme.surface;
     keys := FocusScope {
         init => {
@@ -214,13 +228,14 @@ export component RoutesBody inherits Rectangle {
                     }
                 }
 
-                ScrollView {
+                VerticalLayout {
                     horizontal-stretch: 1;
+                    // 標題與訊息不隨內容捲動
                     VerticalLayout {
-                        alignment: start;
                         padding: 16px;
                         padding-left: 20px;
                         padding-right: 20px;
+                        padding-bottom: 0px;
                         spacing: 12px;
                         if RoutesApi.title != "": Text {
                             text: RoutesApi.title;
@@ -253,10 +268,20 @@ export component RoutesBody inherits Rectangle {
                                 }
                             }
                         }
+                    }
 
-                        if RoutesApi.view == RoutesView.route: RoutesEditor { }
+                    content := ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            alignment: start;
+                            padding: 16px;
+                            padding-top: 12px;
+                            padding-left: 20px;
+                            padding-right: 20px;
+                            if RoutesApi.view == RoutesView.route: RoutesEditor { }
 
-                        if RoutesApi.view == RoutesView.group || RoutesApi.view == RoutesView.create: RoutesForm { }
+                            if RoutesApi.view == RoutesView.group || RoutesApi.view == RoutesView.create: RoutesForm { }
+                        }
                     }
                 }
             }
