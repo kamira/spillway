@@ -1,23 +1,32 @@
-//! D-6 設定頁的控制器(CHG-20261207-05 T5)。歸屬:D-6 設定 + D-7 系統匣 的分頁 CHG——只有該 CHG 修改本檔。
+//! D-6 設定頁的控制器(CHG-20261207-05 T5、T6)。歸屬:D-6 設定 + D-7 系統匣 的分頁 CHG——只有該 CHG 修改本檔。
 //!
 //! 畫面狀態在 `SettingsApi`:`form` 是草稿,`base` 是目前生效的值。外部變更只更新使用者沒動過的欄位(決策 1)。
 //! 套用依決策 2:驗證與試綁 → 資料庫 → `desktop.json` → 登入啟動 → 重新啟動閘道;某一步失敗就停下並列出未生效的項目。
+//!
+//! token 明文只存在於 `Secret` 與 `SettingsApi.token-value`(決策 9);外殼沒有「離開分頁」的通知,所以顯示期間以計時器
+//! 檢查分頁與視窗,離開或隱藏時清空。
 
 use std::cell::{Cell, RefCell};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
+use std::time::Duration;
 
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use spillway_core::store::settings::{self as store, ContextSettings, Overview};
+use spillway_core::token;
+use spillway_platform::Secret;
 use spillway_platform::autostart::{Autostart, AutostartState};
 
 use super::{PageContext, PageController, PageId};
 use crate::data::{DataError, DataResult, Domain};
 use crate::settings::{LOG_DAYS, LOG_FILE_MB, Origin};
 use crate::view::{self, GatewayStatus, Page};
-use crate::{MainWindow, SettingsApi, SettingsForm};
+use crate::{MainWindow, SettingsApi, SettingsForm, SettingsTokenDialog};
+
+/// 顯示 token 時檢查分頁與視窗的間隔。
+const TOKEN_CHECK: Duration = Duration::from_millis(250);
 
 type OpenDir = Box<dyn Fn(&Path) -> std::io::Result<()>>;
 
@@ -62,6 +71,7 @@ impl PageController for SettingsController {
             ctx: ctx.clone(),
             max_bytes: RefCell::new(MENU_BYTES.to_vec()),
             running: Cell::new(None),
+            token_timer: Timer::default(),
         });
         CURRENT.with(|c| *c.borrow_mut() = Rc::downgrade(&state));
 
@@ -98,11 +108,32 @@ impl PageController for SettingsController {
                 s.open_data_dir();
             }
         });
+        let s = Rc::downgrade(&state);
+        api.on_token_request(move || {
+            if let Some(s) = s.upgrade() {
+                s.token_request();
+            }
+        });
+        let s = Rc::downgrade(&state);
+        api.on_token_confirm(move || {
+            if let Some(s) = s.upgrade() {
+                s.issue_token(true);
+            }
+        });
+        let s = Rc::downgrade(&state);
+        api.on_token_close(move || {
+            if let Some(s) = s.upgrade() {
+                s.close_token();
+            }
+        });
         *self.state.borrow_mut() = Some(state);
     }
 
-    fn on_shown(&self, _ui: &MainWindow) {
+    fn on_shown(&self, ui: &MainWindow) {
         if let Some(s) = self.state() {
+            if ui.global::<SettingsApi>().get_token_dialog() == SettingsTokenDialog::Confirm {
+                s.close_token();
+            }
             s.refresh_local();
             s.reload();
         }
@@ -148,6 +179,7 @@ struct State {
     max_bytes: RefCell<Vec<i64>>,
     /// 閘道目前監聽的埠;不在執行中或正要重新啟動時為 `None`。
     running: Cell<Option<u16>>,
+    token_timer: Timer,
 }
 
 /// 一次套用的內容:驗證過的值與要做的步驟。
@@ -255,6 +287,8 @@ impl State {
         match r {
             Ok(o) => {
                 api.set_token_text(if o.token_issued { "已設定(資料庫只存雜湊)" } else { "尚未產生" }.into());
+                api.set_token_issued(o.token_issued);
+                api.set_token_ok(true);
                 self.set_context(&api, &o.context);
             }
             Err(DataError::Closed) => {}
@@ -296,6 +330,81 @@ impl State {
             Ok(()) => say(&api, "", false),
             Err(e) => say(&api, &format!("無法開啟資料目錄:{e}"), true),
         }
+    }
+
+    // ------------------------------------------------------------ 存取 token
+
+    fn token_request(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let api = ui.global::<SettingsApi>();
+        if api.get_token_issued() {
+            api.set_token_dialog(SettingsTokenDialog::Confirm);
+        } else {
+            self.issue_token(false);
+        }
+    }
+
+    /// `replace` 為 false 時只在尚未產生的情況下產生;別處已產生就改開確認對話框,不使它失效。
+    fn issue_token(&self, replace: bool) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let api = ui.global::<SettingsApi>();
+        let Some(data) = &self.ctx.data else { return };
+        if api.get_token_busy() {
+            return;
+        }
+        api.set_token_busy(true);
+        data.write(
+            Domain::Settings,
+            move |tx| {
+                let r = if replace { token::rotate_access_token(tx).map(Some) } else { token::ensure_access_token(tx) };
+                r.map_err(|e| DataError::Invalid(e.to_string()))
+            },
+            |r| {
+                if let Some(s) = current() {
+                    s.token_issued(r);
+                }
+            },
+        );
+    }
+
+    fn token_issued(&self, r: DataResult<Option<Secret>>) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let api = ui.global::<SettingsApi>();
+        api.set_token_busy(false);
+        match r {
+            Ok(Some(_)) if !on_screen(&ui) => {
+                api.set_token_dialog(SettingsTokenDialog::None);
+                say(&api, "新 token 已產生,但顯示前已離開本頁。請重新產生一次。", true);
+            }
+            Ok(Some(t)) => {
+                say(&api, "", false);
+                api.set_token_value(t.expose().into());
+                api.set_token_dialog(SettingsTokenDialog::Show);
+                self.token_timer.start(TimerMode::Repeated, TOKEN_CHECK, || {
+                    if let Some(s) = current()
+                        && s.ui.upgrade().is_none_or(|ui| !on_screen(&ui))
+                    {
+                        s.close_token();
+                    }
+                });
+            }
+            Ok(None) => {
+                api.set_token_issued(true);
+                api.set_token_dialog(SettingsTokenDialog::Confirm);
+            }
+            Err(e) => {
+                api.set_token_dialog(SettingsTokenDialog::None);
+                say(&api, &format!("無法產生 token:{e}"), true);
+            }
+        }
+    }
+
+    fn close_token(&self) {
+        self.token_timer.stop();
+        let Some(ui) = self.ui.upgrade() else { return };
+        let api = ui.global::<SettingsApi>();
+        api.set_token_value(SharedString::new());
+        api.set_token_dialog(SettingsTokenDialog::None);
     }
 
     // ------------------------------------------------------------ 套用
@@ -493,6 +602,11 @@ fn rebase(api: &SettingsApi, new: SettingsForm) {
     let form = merge(api.get_form(), &api.get_base(), &new);
     api.set_base(new);
     api.set_form(form);
+}
+
+/// 設定頁是目前頁,而且視窗沒有隱藏(縮到系統匣)。
+fn on_screen(ui: &MainWindow) -> bool {
+    Page::from_index(ui.get_page()) == Page::Settings && ui.window().is_visible()
 }
 
 fn say(api: &SettingsApi, text: &str, error: bool) {
