@@ -726,8 +726,8 @@ impl Inner {
                     }
                 }
             } else {
-                // 只更新了筆數,但畫面上的列已超出總筆數(較舊的列離開滾動期間):整頁重新載入
-                gone = (st.page - 1) * PAGE_SIZE + st.rows.len() as i64 > st.total;
+                // 只更新了筆數,但畫面上的列已超出總筆數(較舊的列離開滾動期間),或上次讀取失敗而沒有列:整頁重新載入
+                gone = (st.page - 1) * PAGE_SIZE + st.rows.len() as i64 > st.total || (st.rows.is_empty() && st.total > 0);
             }
             api.set_retention_text(
                 if l.retention > 0 { format!("context 保存 {} 天", l.retention) } else { "context 不保存".to_owned() }.into(),
