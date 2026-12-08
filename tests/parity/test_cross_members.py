@@ -1,10 +1,11 @@
-"""成員:Python 版與 Rust `spillway_core::store::members` 對同一個資料庫的讀寫、驗證、剩餘額度與模組清單一致(CHG-20261207-01 T4)。
+"""成員:Python 版與 Rust `spillway_core::store::members` 對同一個資料庫的讀寫、驗證與模組清單一致(CHG-20261207-01 T4)。
 
 不 import spillway,只經 Python 版的 HTTP 介面;Rust 側是
 `cargo test -p spillway-core --test store_members -- --ignored cross_with_python`,輸入放在 `SPILLWAY_CROSS_MEMBERS` 指向的 JSON。
 
 ① Python 建立 → Rust 讀出等於 `GET /api/deployments`;② Rust 寫入 → Python 讀出相同,JSON 欄與 Python 寫入時逐位元組相同;
-③ 同一份驗證語料,兩邊接受或拒絕一致;④ 凍結時鐘下剩餘額度與冷卻等於 `GET /api/dashboard`;⑤ 模組清單等於 `GET /api/adapters`。
+③ 同一份驗證語料,兩邊接受或拒絕一致;④ 模組清單等於 `GET /api/adapters`。
+剩餘額度與冷卻由 `test_cross_quota.py` 驗證(CHG-20261207-07)。
 
 與 `test_cross_catalog.py` 相同:未設 `SPILLWAY_PARITY_CMD_B` 時 skip,設了卻找不到 cargo 判失敗。一律使用暫存 `SPILLWAY_HOME`。
 """
@@ -24,7 +25,6 @@ from tests.blackbox.harness import Serve, python_cmd
 from tests.parity.runner import second_impl_cmd
 
 REPO = Path(__file__).resolve().parents[2]
-NOW = "2026-12-07T10:00:00Z"
 # litellm 的 list_models 會查 local 端點;指向必定連不上的埠,只留 models.yaml 的清單
 NO_LOCAL = {"SPILLWAY_LOCAL_API_BASE": "http://127.0.0.1:9/v1"}
 FIELDS = ("id", "model_name", "kind", "provider", "model", "params", "credential_ref", "capabilities", "enabled", "tags", "budget")
@@ -52,10 +52,6 @@ MEMBERS: list[dict[str, Any]] = [
     {**BASE, "id": "cool-only", "budget": usd(None, "none", kind="none")},
     {**BASE, "id": "no-budget", "params": {"signals": {"quota": [{"http_status": [402, 429], "match": {"message": "a|b"}}]}}},
 ]
-
-LEDGER = [("2026-12-04T23:59:59Z", 9.0), ("2026-12-05T00:00:00Z", 1.5), ("2026-12-06T23:59:59Z", 0.1), ("2026-12-07T00:00:00Z", 0.2),
-          ("2026-11-30T23:59:59Z", 2.0), ("2026-12-01T00:00:00Z", 4.0), ("2026-12-07T09:00:00Z", None)]
-COOLDOWNS = [("zeta", NOW, "quota_exhausted"), ("alpha", "2026-12-07T10:00:01Z", "rate_limited"), ("cool-only", "2026-12-08T00:00:00Z", "rate_limited")]
 
 
 def _corpus() -> list[tuple[str, dict[str, Any]]]:
@@ -127,23 +123,12 @@ def test_rust_members_match_python(tmp_path: Path) -> None:
     cargo = _cargo()
     py_home, rust_home, corpus_home = tmp_path / "py", tmp_path / "rust", tmp_path / "corpus"
 
-    with Serve(py_home, cmd=python_cmd(), start_time=NOW, extra_env=NO_LOCAL) as s:
+    with Serve(py_home, cmd=python_cmd(), control=False, extra_env=NO_LOCAL) as s:
         for body in MEMBERS:
             r = s.request("POST", "/api/deployments", json=body)
             assert r.status_code == 201, (body["id"], r.text)
-        rows = [{"ts": ts, "deployment_id": m["id"], "status": "ok", "cost_usd": cost} for m in MEMBERS for ts, cost in LEDGER]
-        r = s.request("POST", "/__test__/ledger", json={"rows": rows})
-        assert r.status_code == 200, r.text
-        for dep, until, reason in COOLDOWNS:
-            r = s.request("POST", "/__test__/cooldowns", json={"deployment": dep, "until": until, "reason": reason})
-            assert r.status_code == 200, r.text
         expect = _pick(s.request("GET", "/api/deployments").json()["deployments"])
-        dash = s.request("GET", "/api/dashboard").json()["deployments"]
         mods = s.request("GET", "/api/adapters").json()["modules"]
-    quota_keys = ("id", "budget_type", "limit_amount", "window", "period_start", "next_reset", "period_spend", "remaining", "unlimited", "ratio",
-                  "cooling_until", "cooling_reason")
-    dashboard = [{k: d[k] for k in quota_keys} for d in dash]
-    assert sum(d["cooling_until"] is not None for d in dashboard) == 2
     adapters = [{k: m[k] for k in ("module", "providers", "kinds", "access", "cardinality", "fallback_for_kinds", "models")} for m in mods]
 
     corpus = []
@@ -161,7 +146,7 @@ def test_rust_members_match_python(tmp_path: Path) -> None:
         pass
 
     job = tmp_path / "job.json"
-    job.write_text(json.dumps({"db": str(py_home / "spillway.db"), "expect": expect, "now": NOW, "dashboard": dashboard, "adapters": adapters,
+    job.write_text(json.dumps({"db": str(py_home / "spillway.db"), "expect": expect, "adapters": adapters,
                                "corpus": corpus, "write": {"db": str(rust_home / "spillway.db"), "bodies": MEMBERS}}, ensure_ascii=False), encoding="utf-8")
     env = {**os.environ, "SPILLWAY_CROSS_MEMBERS": str(job), "RUSTUP_AUTO_INSTALL": "0"}
     r = subprocess.run([cargo, "test", "-p", "spillway-core", "--test", "store_members", "--offline", "--locked", "--",

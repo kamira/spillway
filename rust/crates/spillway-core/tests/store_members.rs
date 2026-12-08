@@ -6,7 +6,6 @@ use serde_json::{Map, Value, json};
 use spillway_core::db;
 use spillway_core::rusqlite::{Connection, params};
 use spillway_core::store::members::{self, Budget, Cardinality, Member, MemberError};
-use time::macros::datetime;
 
 struct Tmp(PathBuf);
 impl Drop for Tmp {
@@ -193,49 +192,6 @@ fn failed_write_leaves_nothing_behind() {
     assert!(matches!(insert(&c, &api("three")), Err(MemberError::Sql(_))));
     c.execute_batch("COMMIT").unwrap();
     assert_eq!(members::list(&c).unwrap().len(), 1, "deployments 列已隨 budgets 失敗撤回");
-}
-
-fn b(window: &str, anchor: Option<i64>) -> Budget {
-    Budget { kind: "usd".into(), limit_amount: Some(10.0), window: window.into(), reset_anchor: anchor }
-}
-
-#[test]
-fn period_bounds_follow_spec_5_1() {
-    let p = |w: &str, a, now| members::period(&b(w, a), now).map(|(s, e)| (members::iso(s), members::iso(e)));
-    let s = |a: &str, b: &str| Some((format!("{a}T00:00:00Z"), format!("{b}T00:00:00Z")));
-    assert_eq!(p("daily", None, datetime!(2026-12-31 23:59:59 UTC)), s("2026-12-31", "2027-01-01"));
-    assert_eq!(p("weekly", None, datetime!(2026-12-07 00:00 UTC)), s("2026-12-07", "2026-12-14")); // 週一
-    assert_eq!(p("weekly", None, datetime!(2027-01-03 12:00 UTC)), s("2026-12-28", "2027-01-04")); // 週日跨年
-    assert_eq!(p("monthly", None, datetime!(2026-12-07 01:00 UTC)), s("2026-12-01", "2027-01-01"));
-    assert_eq!(p("monthly", Some(5), datetime!(2026-12-05 00:00 UTC)), s("2026-12-05", "2027-01-05"));
-    assert_eq!(p("monthly", Some(5), datetime!(2027-01-04 23:59:59 UTC)), s("2026-12-05", "2027-01-05"));
-    assert_eq!(p("monthly", Some(28), datetime!(2027-03-01 00:00 UTC)), s("2027-02-28", "2027-03-28"));
-    assert_eq!(p("none", None, datetime!(2026-12-07 00:00 UTC)), None);
-}
-
-#[test]
-fn quota_rows_remaining_and_cooling() {
-    let (_t, c) = fresh("quota");
-    insert(&c, &api("a")).unwrap(); // 每月 5 日、上限 50
-    insert(&c, &Member { budget: None, ..api("b") }).unwrap();
-    insert(&c, &Member { budget: Some(Budget { limit_amount: Some(0.0), ..b("none", None) }), ..api("z") }).unwrap();
-    let add = |ts: &str, id: &str, cost: Option<f64>| {
-        c.execute("INSERT INTO usage_ledger (ts, deployment_id, status, cost_usd) VALUES (?1, ?2, 'ok', ?3)", params![ts, id, cost]).unwrap();
-    };
-    add("2026-12-04T23:59:59Z", "a", Some(9.0)); // 上期
-    add("2026-12-05T00:00:00Z", "a", Some(1.5));
-    add("2026-12-06T00:00:00Z", "a", None);
-    add("2026-12-06T00:00:00Z", "a", Some(2.0));
-    c.execute_batch("INSERT INTO cooldowns VALUES ('a', '2026-12-07T10:00:00Z', 'quota_exhausted'), ('b', '2026-12-07T10:00:01Z', 'rate_limited');").unwrap();
-    let rows = members::quota_rows(&c, datetime!(2026-12-07 10:00 UTC)).unwrap();
-    let a = &rows[0];
-    assert_eq!((a.id.as_str(), a.remaining, a.unlimited, a.period_spend), ("a", Some(46.5), false, 3.5));
-    assert!((a.ratio - 0.93).abs() < 1e-12);
-    assert_eq!(a.cooling_until, None, "剛好到期即恢復");
-    let b = &rows[1];
-    assert_eq!((b.remaining, b.unlimited, b.ratio), (None, true, 1.0));
-    assert_eq!((b.cooling_until.as_deref(), b.cooling_reason.as_deref()), (Some("2026-12-07T10:00:01Z"), Some("rate_limited")));
-    assert_eq!((rows[2].ratio, rows[2].remaining), (0.0, Some(0.0)), "上限 0");
 }
 
 // ---------------------------------------------------------------- T2
@@ -435,7 +391,7 @@ fn assert_same(got: &Value, want: &Value, what: &str) {
     assert!(same(got, want), "{what}\n  Rust:   {got}\n  Python: {want}");
 }
 
-/// `SPILLWAY_CROSS_MEMBERS` 指向 JSON:`{db, expect, now, dashboard, adapters, corpus: [{name, body, accepted}], write: {db, bodies}}`。
+/// `SPILLWAY_CROSS_MEMBERS` 指向 JSON:`{db, expect, adapters, corpus: [{name, body, accepted}], write: {db, bodies}}`。
 #[test]
 #[ignore = "由 tests/parity/test_cross_members.py 以環境變數驅動"]
 fn cross_with_python() {
@@ -448,20 +404,7 @@ fn cross_with_python() {
     assert!(got.len() >= 4);
     assert_same(&Value::Array(got), &job["expect"], "成員清單");
 
-    // ④ 剩餘額度與冷卻
-    let now = time::OffsetDateTime::parse(job["now"].as_str().unwrap(), &time::format_description::well_known::Rfc3339).unwrap();
-    let rows: Vec<Value> = members::quota_rows(&conn, now)
-        .unwrap()
-        .iter()
-        .map(|q| {
-            json!({"id": q.id, "budget_type": q.budget_type, "limit_amount": q.limit_amount, "window": q.window, "period_start": q.period_start,
-                   "next_reset": q.next_reset, "period_spend": q.period_spend, "remaining": q.remaining, "unlimited": q.unlimited, "ratio": q.ratio,
-                   "cooling_until": q.cooling_until, "cooling_reason": q.cooling_reason})
-        })
-        .collect();
-    assert_same(&Value::Array(rows), &job["dashboard"], "剩餘額度");
-
-    // ⑤ 模組與模型清單
+    // ④ 模組與模型清單
     let mods: Vec<Value> = members::modules()
         .iter()
         .map(|m| {
