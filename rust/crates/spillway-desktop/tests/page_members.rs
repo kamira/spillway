@@ -757,7 +757,7 @@ fn edit_preserves_unknown_settings_and_changes_only_what_was_edited() {
     app.press("套用");
     assert_eq!(app.message(), "重置日必須是 1–28 的整數");
     app.type_in("重置日", "28");
-    app.type_in("Tag", "z, y,y,");
+    app.type_in("Tag", "z\u{ff0c} y,y,"); // 全形逗號也是分隔
     app.type_in("Context 長度", "2,000");
     app.press("套用");
     let got = app.member("a").unwrap();
@@ -870,4 +870,395 @@ fn duplicate_name_is_rejected() {
     app.press("套用");
     assert!(app.message().contains("已有同名的成員"));
     assert!(app.creds.mem.targets().is_empty(), "同名被拒時不覆寫既有成員的金鑰");
+}
+
+// ---------------------------------------------------------------- 審查發現的情境
+
+impl App {
+    fn key(&self, text: impl Into<slint::SharedString>) {
+        use slint::platform::WindowEvent;
+        let text = text.into();
+        self.ui.window().dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        self.ui.window().dispatch_event(WindowEvent::KeyReleased { text });
+        self.settle();
+    }
+}
+
+#[test]
+fn key_only_change_keeps_the_conflict_message() {
+    let app = start("keyconflict", &[api_member("a")]);
+    app.creds.put("keyring:spillway:a", KEY);
+    app.select("a");
+    app.press("更換…");
+    app.type_in("新金鑰", KEY2);
+    app.other.execute("UPDATE deployments SET model_name = 'outside'", []).unwrap();
+    app.press("套用");
+    assert!(app.message().contains("已被別處修改") && app.message().contains("金鑰請重新輸入"), "{}", app.message());
+    assert!(app.creds.is("keyring:spillway:a", KEY), "金鑰沒有更換");
+    app.press("取消");
+    assert_eq!(app.value(AccessibleRole::TextInput, "對外模型名"), "outside");
+}
+
+#[test]
+fn choosing_the_current_page_again_keeps_the_typed_key() {
+    let app = start("samepage", &[]);
+    app.press("新增成員");
+    app.type_in("名稱", "b");
+    app.type_in("新金鑰", KEY);
+    app.ui.invoke_page_selected(1);
+    app.settle();
+    app.press("套用");
+    assert_eq!(app.message(), "已套用");
+    assert!(app.creds.is("keyring:spillway:b", KEY), "畫面上還在的金鑰要存入");
+    // 真的換頁:輸入框重建,是空的,也不算有未套用的變更
+    app.press("更換…");
+    app.type_in("新金鑰", KEY2);
+    app.ui.invoke_navigate(0, "".into());
+    app.settle();
+    assert!(app.find(AccessibleRole::TextInput, "新金鑰").is_none());
+    app.ui.invoke_navigate(1, "".into());
+    app.settle();
+    assert_eq!(app.value(AccessibleRole::TextInput, "新金鑰"), "");
+    app.press("套用");
+    assert_eq!(app.message(), "沒有變更");
+}
+
+#[test]
+fn nothing_behind_a_dialog_can_be_operated() {
+    let app = start("behind", &[api_member("a"), api_member("b")]);
+    app.select("a");
+    app.type_in("對外模型名", "edited");
+    app.press("更換…");
+    let off = |role, label: &str| assert_eq!(app.get(role, label).accessible_enabled(), Some(false), "{label}");
+    app.select("b");
+    assert_eq!(app.api().get_dialog(), MembersDialogKind::Discard);
+    for b in ["套用", "取消", "停用", "刪除"] {
+        off(AccessibleRole::Button, b);
+    }
+    off(AccessibleRole::TextInput, "對外模型名");
+    off(AccessibleRole::TextInput, "新金鑰");
+    assert_eq!(app.member("a").unwrap().model_name, "claude-sonnet-5-5");
+    app.press("繼續編輯");
+    app.press("套用");
+    assert_eq!(app.member("a").unwrap().model_name, "edited");
+}
+
+#[test]
+fn delete_dialog_closes_when_the_member_is_deleted_elsewhere() {
+    let app = start("gone", &[api_member("a")]);
+    app.select("a");
+    app.press("刪除");
+    assert_eq!(app.api().get_dialog(), MembersDialogKind::Delete);
+    members::delete(&app.other, "a").unwrap();
+    app.press("重新整理");
+    assert_eq!(app.api().get_dialog(), MembersDialogKind::None);
+    assert_eq!(app.message(), "成員 a 已被刪除");
+}
+
+#[test]
+fn tags_containing_a_comma_are_noted_before_editing() {
+    let mut m = api_member("a");
+    m.tags = vec!["x,y".into(), "z".into()];
+    let app = start("comma", &[m, api_member("b")]);
+    let note = "有 tag 本身含逗號:不改此欄會原樣保留,修改後會被拆開";
+    app.select("a");
+    assert!(app.find(AccessibleRole::Text, note).is_some());
+    app.select("b");
+    assert!(app.find(AccessibleRole::Text, note).is_none());
+}
+
+#[test]
+fn renaming_leaves_the_params_text_untouched() {
+    let app = start("rawparams", &[api_member("a")]);
+    // 這些數字經 serde_json 再解析一次會改變
+    let raw = r#"{"x":   8.447179488895175e-08, "n": 981981992580278057578890447302}"#;
+    app.other.execute("UPDATE deployments SET params = ?1", [raw]).unwrap();
+    app.press("重新整理");
+    app.select("a");
+    app.type_in("對外模型名", "renamed");
+    app.press("套用");
+    assert_eq!(app.message(), "已套用");
+    let got: String = app.other.query_row("SELECT params FROM deployments", [], |r| r.get(0)).unwrap();
+    assert_eq!(got, raw);
+}
+
+#[test]
+fn arrow_keys_work_after_clicking_a_row() {
+    use slint::platform::{Key, PointerEventButton, WindowEvent};
+    let app = start("arrows", &three());
+    let row = app.get(AccessibleRole::ListItem, "my-claude");
+    let (p, s) = (row.absolute_position(), row.size());
+    let position = slint::LogicalPosition::new(p.x + s.width / 2.0, p.y + s.height / 2.0);
+    app.ui.window().dispatch_event(WindowEvent::PointerMoved { position });
+    app.ui.window().dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+    app.ui.window().dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+    app.settle();
+    assert_eq!(app.api().get_selected(), "my-claude");
+    app.key(Key::DownArrow);
+    assert_eq!(app.api().get_selected(), "main-api");
+    app.key(Key::UpArrow);
+    assert_eq!(app.api().get_selected(), "my-claude");
+}
+
+#[test]
+fn form_fits_the_default_window_width() {
+    let app = start("width", &[Member { id: "a-rather-long-member-name".into(), ..api_member("x") }]);
+    app.other
+        .execute_batch("INSERT INTO cooldowns VALUES ('a-rather-long-member-name', '2999-12-07T10:00:00Z', 'quota_exhausted');")
+        .unwrap();
+    app.ui.window().set_size(LogicalSize::new(1040.0, 700.0));
+    app.press("重新整理");
+    app.select("a-rather-long-member-name");
+    assert!(app.api().get_detail().contains("冷卻至"), "{}", app.api().get_detail());
+    for e in ElementHandle::query_from_window(&app.ui) {
+        let right = e.absolute_position().x + e.size().width;
+        assert!(e.accessible_role().is_none() || right <= 1040.5, "{:?} 超出視窗:{right}", e.accessible_label());
+    }
+}
+
+/// T7 L4:真實的 `spillway-desktop.exe`、暫存資料目錄、真實的 Windows 認證管理員(只用 `spillway-test-<隨機>` 服務)。
+/// 產物在 `artifacts/chg-20261207-01/`。執行時會在桌面開啟視窗並截圖,執行前先確認畫面空閒。
+#[cfg(windows)]
+mod real_exe {
+    use super::*;
+    use std::io::Write;
+    use std::os::windows::process::CommandExt;
+    use std::path::Path;
+    use std::process::{Child, Command, Stdio};
+
+    use spillway_platform::credentials::WindowsCredentials;
+
+    const TITLE: &str = "Spillway 溢流閘";
+    /// 走訪與截圖沿用 spillway-desktop-e2e 的腳本(唯讀引用)。
+    const UIA: &str = include_str!("../../spillway-desktop-e2e/src/uia.ps1");
+    /// 該腳本沒有「選取清單項目」與「填值」。這裡只用 UIA 的 pattern,不移動滑鼠、不送按鍵;要填的值由 stdin 傳入。
+    const ACT: &str = r#"param([string]$Action, [string]$Title, [string]$Name)
+$ErrorActionPreference = "Stop"
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$AE = [System.Windows.Automation.AutomationElement]
+$S = [System.Windows.Automation.TreeScope]
+$win = $AE::RootElement.FindFirst($S::Children, (New-Object System.Windows.Automation.PropertyCondition($AE::NameProperty, $Title)))
+if (-not $win) { throw "window not found" }
+$pattern = switch ($Action) {
+  "press" { [System.Windows.Automation.InvokePattern]::Pattern }
+  "select" { [System.Windows.Automation.SelectionItemPattern]::Pattern }
+  "set" { [System.Windows.Automation.ValuePattern]::Pattern }
+}
+$cond = New-Object System.Windows.Automation.PropertyCondition($AE::NameProperty, $Name)
+for ($i = 0; $i -lt 40; $i++) {
+  foreach ($el in $win.FindAll($S::Descendants, $cond)) {
+    $p = $null
+    if ($el.Current.IsEnabled -and $el.TryGetCurrentPattern($pattern, [ref]$p)) {
+      switch ($Action) {
+        "press" { $p.Invoke() }
+        "select" { $p.Select() }
+        "set" { $p.SetValue([Console]::In.ReadToEnd()) }
+      }
+      exit 0
+    }
+  }
+  Start-Sleep -Milliseconds 250
+}
+throw "no enabled element with that pattern: $Action $Name"
+"#;
+
+    struct Proc(Child);
+    impl Drop for Proc {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// 結束時(含失敗)刪除測試用的認證項目。
+    struct TestCred(KeyringRef);
+    impl Drop for TestCred {
+        fn drop(&mut self) {
+            let _ = WindowsCredentials.remove(self.0.primary_target());
+            let _ = WindowsCredentials.remove(&self.0.compound_target());
+        }
+    }
+
+    fn script(dir: &Path, name: &str, text: &str) -> PathBuf {
+        let p = dir.join(name);
+        // PowerShell 5.1 以系統字碼頁讀取沒有 BOM 的檔案
+        std::fs::write(&p, format!("\u{feff}{text}")).unwrap();
+        p
+    }
+
+    #[track_caller]
+    fn powershell(script: &Path, args: &[&str], stdin: &str) -> String {
+        let mut c = Command::new("powershell")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(script)
+            .args(args)
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        c.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+        let out = c.wait_with_output().unwrap();
+        assert!(out.status.success(), "{args:?} 失敗:{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    #[track_caller]
+    fn wait(what: &str, mut f: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !f() {
+            assert!(Instant::now() < deadline, "等待逾時:{what}");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    fn walk_text(n: &Value, depth: usize, out: &mut String) {
+        let s = |k: &str| n[k].as_str().unwrap_or_default();
+        out.push_str(&format!("{}{} \"{}\"\n", "  ".repeat(depth), s("role"), s("name")));
+        match &n["children"] {
+            Value::Array(a) => a.iter().for_each(|c| walk_text(c, depth + 1, out)),
+            // PowerShell 把單一元素的陣列展開成物件
+            c @ Value::Object(_) => walk_text(c, depth + 1, out),
+            _ => {}
+        }
+    }
+
+    fn files(dir: &Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() { files(&p, out) } else { out.push(p) }
+        }
+    }
+
+    #[test]
+    #[ignore = "會在桌面開啟視窗並使用真實的認證管理員(測試專用項目);以 --ignored 執行"]
+    fn real_exe_select_replace_key_disable_and_delete() {
+        let nonce = format!(
+            "{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        );
+        let scratch = Scratch(home("exe"));
+        let data = scratch.0.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let (uia, act) = (script(&scratch.0, "uia.ps1", UIA), script(&scratch.0, "act.ps1", ACT));
+        let art = Path::new("../../../artifacts/chg-20261207-01");
+        std::fs::create_dir_all(art).unwrap();
+        // .NET Framework 的 Image.Save 不接受 `\\?\` 前綴
+        let art = PathBuf::from(std::fs::canonicalize(art).unwrap().to_string_lossy().trim_start_matches(r"\\?\").to_owned());
+
+        let reference = format!("keyring:spillway-test-{nonce}:main-api");
+        let cred = TestCred(KeyringRef::parse(&reference).unwrap());
+        let store = KeyringStore(WindowsCredentials);
+        store.set(&cred.0, &Secret::new(KEY.into())).unwrap();
+        let db = db::open(&data.join(db::DB_FILENAME)).unwrap();
+        for mut m in three() {
+            if m.id == "main-api" {
+                m.credential_ref = Some(reference.clone());
+            }
+            members::insert(&db, &m, members::modules()).unwrap();
+        }
+
+        let exe = std::env::current_exe().unwrap();
+        let exe = exe.ancestors().skip(1).map(|d| d.join("spillway-desktop.exe")).find(|p| p.is_file()).expect("找不到 spillway-desktop.exe");
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let mut app = Proc(
+            Command::new(exe)
+                .args(["--port", &port.to_string(), "--test-exit-on-stdin-eof"])
+                .env("SPILLWAY_HOME", &data)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        wait("閘道就緒", || std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
+
+        let mut log = String::new();
+        let mut walk = |step: &str| {
+            let tree: Value = serde_json::from_str(&powershell(&uia, &["walk", TITLE], "")).unwrap();
+            let mut text = String::new();
+            walk_text(&tree, 0, &mut text);
+            log.push_str(&format!("== {step}\n{text}"));
+            text
+        };
+        let shot = |name: &str| {
+            let p = art.join(name);
+            powershell(&uia, &["shot", TITLE, p.to_str().unwrap()], "");
+            assert!(std::fs::metadata(&p).unwrap().len() > 1000, "{name} 太小");
+        };
+        let press = |name: &str| drop(powershell(&act, &["press", TITLE, name], ""));
+        let load = |id: &str| members::load(&db, id).unwrap().map(|s| s.member);
+
+        walk("啟動");
+        press("成員");
+        let mut text = String::new();
+        wait("成員清單", || {
+            text = walk("成員清單");
+            text.contains("\"qwen\"")
+        });
+        for id in ["my-claude", "main-api", "qwen"] {
+            assert!(text.contains(&format!("ListItem \"{id}\"")), "清單沒有 {id}");
+        }
+        shot("members-list.png");
+
+        // 選取,更換真實認證管理員中的金鑰
+        powershell(&act, &["select", TITLE, "main-api"], "");
+        wait("金鑰狀態", || walk("選取 main-api").contains("\"已儲存\""));
+        press("更換…");
+        powershell(&act, &["set", TITLE, "新金鑰"], KEY2);
+        shot("members-edit.png");
+        press("套用");
+        let is_new = || store.get(&cred.0).unwrap().is_some_and(|s| s.expose() == KEY2);
+        wait("認證管理員的金鑰已更換", is_new);
+        wait("已套用", || walk("套用後").contains("\"已套用\""));
+        assert!(WindowsCredentials.read(&cred.0.compound_target()).unwrap().is_none(), "舊金鑰的副本還在");
+        assert_eq!(load("main-api").unwrap().credential_ref.as_deref(), Some(reference.as_str()));
+
+        // 停用
+        press("停用");
+        wait("停用寫入資料庫", || !load("main-api").unwrap().enabled);
+
+        // 刪除(預設不刪金鑰)
+        press("刪除");
+        wait("刪除確認", || walk("刪除確認").contains("\"刪除成員\""));
+        shot("members-delete.png");
+        press("刪除成員");
+        wait("刪除寫入資料庫", || load("main-api").is_none());
+        assert!(load("my-claude").is_some() && load("qwen").is_some());
+        assert!(is_new(), "沒勾選時金鑰要保留");
+        walk("刪除後");
+
+        drop(app.0.stdin.take());
+        let mut code = None;
+        wait("程式結束", || {
+            code = app.0.try_wait().unwrap();
+            code.is_some()
+        });
+        assert_eq!(code.unwrap().code(), Some(0));
+
+        // 元件樹與資料目錄都找不到假金鑰
+        assert!(!log.contains(KEY) && !log.contains(KEY2), "元件樹含金鑰");
+        std::fs::write(art.join("uia-walk.txt"), &log).unwrap();
+        drop(db);
+        let mut all = Vec::new();
+        files(&data, &mut all);
+        assert!(!all.is_empty());
+        for p in all {
+            let bytes = std::fs::read(&p).unwrap();
+            for k in [KEY, KEY2] {
+                let wide: Vec<u8> = k.encode_utf16().flat_map(u16::to_le_bytes).collect();
+                let hit = |n: &[u8]| bytes.windows(n.len()).any(|w| w == n);
+                assert!(!hit(k.as_bytes()) && !hit(&wide), "{} 含金鑰", p.display());
+            }
+        }
+    }
 }

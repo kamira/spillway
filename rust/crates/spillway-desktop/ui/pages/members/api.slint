@@ -70,6 +70,8 @@ export global MembersApi {
     in property <bool> is-new;
     // false:資料庫中的 JSON 損壞,只能檢視、停用、刪除
     in property <bool> editable: true;
+    // 寫入中或對話框開著時,底下的欄位與按鈕一律停用(Tab 可以離開對話框,只遮住畫面不夠)
+    out property <bool> can-edit: self.editable && !self.busy && self.dialog == MembersDialogKind.none;
     in property <bool> member-enabled: true;
     in property <string> title;
     in property <string> badge;
@@ -83,6 +85,7 @@ export global MembersApi {
     in property <string> cred-ref;
     in property <string> key-status;
     in property <string> cred-note;
+    in property <string> tag-note;
     in-out property <bool> key-open;
     // 每次開啟、關閉表單或換憑證方式時加一;金鑰輸入框據此清空
     in property <int> key-round;

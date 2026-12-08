@@ -30,6 +30,7 @@ const BUDGETS: [&str; 3] = ["none", "usd", "credit_pool"];
 const WINDOWS: [&str; 4] = ["monthly", "weekly", "daily", "none"];
 const CLI: i32 = 0;
 const LOCAL: i32 = 2;
+const TAG_SEPARATORS: [char; 2] = [',', '\u{ff0c}'];
 const CRED_KEYRING: i32 = 0;
 const CRED_ENV: i32 = 1;
 const CRED_NONE: i32 = 2;
@@ -108,8 +109,6 @@ impl PageController for MembersController {
     }
 
     fn on_shown(&self, ui: &MainWindow) {
-        // 換頁時畫面元件重建,金鑰輸入框已是空的
-        self.inner.st().key_entered = false;
         self.inner.refresh(ui);
     }
 
@@ -161,6 +160,8 @@ struct State {
     /// 使用者選過憑證存放方式(新增時換類型不再改預設)。
     cred_touched: bool,
     key_entered: bool,
+    /// 上次套用失敗:保留表單與錯誤訊息,重新整理時不以新內容蓋掉。
+    failed: bool,
     busy: bool,
     /// 「捨棄變更」確認後要做的事。
     pending: Option<Target>,
@@ -260,10 +261,10 @@ impl Inner {
                 return;
             }
         };
-        let dirty = self.dirty(ui);
+        let dirty = self.dirty(ui) || self.st().failed;
         enum Next {
             Keep,
-            Reopen(Stored),
+            Reopen(Box<Stored>),
             Gone(String),
         }
         let next = {
@@ -272,7 +273,7 @@ impl Inner {
             match &st.original {
                 // 寫入進行中:由寫入的回呼更新表單
                 Some(o) if !st.busy => match st.rows.iter().find(|r| r.stored.member.id == o.member.id) {
-                    Some(r) if r.stored != *o && !dirty => Next::Reopen(r.stored.clone()),
+                    Some(r) if r.stored != *o && !dirty => Next::Reopen(Box::new(r.stored.clone())),
                     None => Next::Gone(o.member.id.clone()),
                     _ => Next::Keep,
                 },
@@ -281,8 +282,9 @@ impl Inner {
         };
         self.render_list(ui);
         match next {
-            Next::Reopen(s) => self.open(ui, s),
+            Next::Reopen(s) => self.open(ui, *s),
             Next::Gone(id) if !dirty => {
+                self.close_dialog(ui);
                 self.close(ui);
                 say(ui, &format!("成員 {id} 已被刪除"), true);
             }
@@ -419,12 +421,14 @@ impl Inner {
         api.set_editable(original.as_ref().is_none_or(|o| o.problem.is_none()));
         api.set_selected(original.as_ref().map(|o| o.member.id.as_str()).unwrap_or_default().into());
         let broken = original.as_ref().and_then(|o| o.problem);
+        let comma = original.as_ref().is_some_and(|o| o.member.tags.iter().any(|t| t.contains(TAG_SEPARATORS)));
+        api.set_tag_note(if comma { "有 tag 本身含逗號:不改此欄會原樣保留,修改後會被拆開" } else { "" }.into());
         {
             let mut st = self.st();
             if mode == Mode::Edit {
                 (st.auto_name, st.cred_touched) = (false, true);
             }
-            (st.mode, st.original, st.baseline, st.key_entered) = (mode, original, f.clone(), false);
+            (st.mode, st.original, st.baseline, st.key_entered, st.failed) = (mode, original, f.clone(), false, false);
         }
         api.set_form(f);
         api.set_key_open(key_open);
@@ -443,7 +447,7 @@ impl Inner {
         let api = ui.global::<MembersApi>();
         {
             let mut st = self.st();
-            (st.mode, st.original, st.baseline, st.key_entered) = (Mode::Closed, None, MembersForm::default(), false);
+            (st.mode, st.original, st.baseline, st.key_entered, st.failed) = (Mode::Closed, None, MembersForm::default(), false, false);
         }
         api.set_form(MembersForm::default());
         api.set_form_open(false);
@@ -797,6 +801,7 @@ impl Inner {
                         } else if had_key {
                             text.push_str(";金鑰請重新輸入");
                         }
+                        me.st().failed = true;
                         say(&ui, &text, true);
                         me.refresh(&ui);
                     }
@@ -1241,6 +1246,10 @@ fn compose_params(f: &MembersForm) -> Result<Map<String, Value>, String> {
     Ok(map)
 }
 
+fn param_fields(f: &MembersForm) -> (i32, [&str; 6]) {
+    (f.kind, [&f.upstream, &f.extra_args, &f.effort_args, &f.timeout, &f.concurrency, &f.advanced])
+}
+
 fn form_of(m: &Member, modules: &[Module]) -> MembersForm {
     let mut f = MembersForm {
         kind: KINDS.iter().position(|k| *k == m.kind).unwrap_or(1) as i32,
@@ -1324,7 +1333,11 @@ fn build(f: &MembersForm, base: &MembersForm, original: Option<&Stored>, modules
     if f.kind == LOCAL && f.upstream.trim().is_empty() {
         return Err("local 成員必須填寫上游網址".into());
     }
-    let params = compose_params(f)?;
+    // 沒改過就沿用原值:再解析一次可能改變浮點數的最後一位,原文會被重寫
+    let params = match old {
+        Some(m) if param_fields(f) == param_fields(base) => m.params.clone(),
+        _ => compose_params(f)?,
+    };
 
     let mut capabilities = old.map(|m| m.capabilities.clone()).unwrap_or_default();
     let changed = |same: bool| old.is_none() || !same;
@@ -1359,7 +1372,7 @@ fn build(f: &MembersForm, base: &MembersForm, original: Option<&Stored>, modules
     let tags = match old {
         Some(m) if f.tags == base.tags => m.tags.clone(), // 含逗號的 tag 未改時保留
         _ => {
-            let set: BTreeSet<&str> = f.tags.split([',', ',']).map(str::trim).filter(|t| !t.is_empty()).collect();
+            let set: BTreeSet<&str> = f.tags.split(TAG_SEPARATORS).map(str::trim).filter(|t| !t.is_empty()).collect();
             set.into_iter().map(str::to_owned).collect()
         }
     };
