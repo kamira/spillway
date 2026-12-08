@@ -499,7 +499,7 @@ export component MembersEditor inherits Rectangle {
                 HorizontalLayout {
                     alignment: start;
                     Button {
-                        text: root.advanced-open ? "▾ 進階 params(JSON)" : "▸ 進階 params(JSON)";
+                        text: root.advanced-open ? "收合進階 params(JSON)" : "展開進階 params(JSON)";
                         clicked => {
                             root.advanced-open = !root.advanced-open;
                         }
