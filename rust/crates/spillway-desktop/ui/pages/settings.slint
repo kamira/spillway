@@ -44,6 +44,7 @@ export global SettingsApi {
     in property <string> data-dir;
     // 為 false 時停用對應的欄位
     in property <bool> prefs-ok: true;
+    in property <bool> data-ok;
     in property <bool> context-ok;
     in property <bool> autostart-ok;
     in property <string> context-note;
@@ -54,6 +55,8 @@ export global SettingsApi {
 
     callback apply();
     callback cancel();
+    in property <bool> export-busy;
+    callback export-config();
     callback open-data-dir();
     // 尚未產生時直接產生;已產生時先開確認對話框
     callback token-request();
@@ -137,6 +140,15 @@ export component SettingsPage inherits Rectangle {
     VerticalLayout {
         Toolbar {
             name: "設定工具列";
+            ToolbarButton {
+                glyph: "\u{EDE1}";
+                text: "匯出設定…";
+                enabled: SettingsApi.data-ok && !SettingsApi.export-busy;
+                clicked => {
+                    SettingsApi.export-config();
+                }
+            }
+
             ToolbarButton {
                 glyph: "\u{E8B7}";
                 text: "開啟資料目錄";
