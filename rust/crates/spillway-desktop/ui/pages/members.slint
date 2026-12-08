@@ -15,7 +15,7 @@ export { MembersApi }
 export component MembersPage inherits Rectangle {
     in property <string> title;
     in property <string> note;
-    property <bool> has-member: MembersApi.form-open && !MembersApi.is-new && !MembersApi.busy;
+    property <bool> has-member: MembersApi.form-open && !MembersApi.is-new && !MembersApi.busy && MembersApi.dialog == MembersDialogKind.none;
     background: Theme.surface;
     keys := FocusScope {
         init => {

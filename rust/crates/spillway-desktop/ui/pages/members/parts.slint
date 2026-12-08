@@ -239,6 +239,7 @@ export component MembersRadio inherits Rectangle {
 export component MembersKeyInput inherits Rectangle {
     in property <string> name;
     in property <string> placeholder;
+    in property <bool> enabled: true;
     in-out property <string> text <=> input.text;
     callback edited;
     callback accepted;
@@ -253,14 +254,18 @@ export component MembersKeyInput inherits Rectangle {
     accessible-role: text-input;
     accessible-label: root.name;
     accessible-value: input.text == "" ? "" : "已輸入";
+    accessible-enabled: root.enabled;
     accessible-action-set-value(v) => {
-        input.text = v;
-        root.edited();
+        if root.enabled {
+            input.text = v;
+            root.edited();
+        }
     }
     input := TextInput {
         x: 8px;
         width: parent.width - 16px;
         input-type: InputType.password;
+        enabled: root.enabled;
         single-line: true;
         vertical-alignment: center;
         color: Theme.ink;

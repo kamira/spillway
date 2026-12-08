@@ -26,7 +26,7 @@ export component MembersList inherits SidePane {
 
     Rectangle {
         vertical-stretch: 1;
-        FocusScope {
+        keys := FocusScope {
             key-pressed(e) => {
                 if e.text == Key.DownArrow {
                     MembersApi.move-selection(1);
@@ -97,6 +97,8 @@ export component MembersList inherits SidePane {
 
                             ita := TouchArea {
                                 clicked => {
+                                    // 先取得焦點(之後可用方向鍵),選取若開啟對話框再由它接手
+                                    keys.focus();
                                     MembersApi.select(it.id);
                                 }
                             }
