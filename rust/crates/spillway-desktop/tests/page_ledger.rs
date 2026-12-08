@@ -649,3 +649,24 @@ fn every_scenario_has_exactly_one_test() {
     assert!(!want.is_empty());
     assert_eq!(got, want);
 }
+
+#[test]
+fn smallest_window_keeps_everything_reachable() {
+    let a = App::start("small", |c| {
+        many(c, 60);
+        payload(c, 60, "請求內容", Some("回應內容"));
+    });
+    // 主視窗最小 640×420,扣掉系統功能表列
+    a.ui.window().set_size(LogicalSize::new(640.0, 400.0));
+    a.select("r60");
+    a.settle();
+    let check = a.by(AccessibleRole::Checkbox, "只看 fallback");
+    assert!(check.absolute_position().x + check.size().width <= 640.0, "核取方塊超出視窗 {:?}", check.absolute_position());
+    assert!(!a.has("回應"), "一開始在可視範圍外");
+    let position = slint::LogicalPosition::new(300.0, 98.0);
+    a.ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: -2000.0 });
+    a.settle();
+    let r = a.by(AccessibleRole::TextInput, "回應");
+    let bottom = r.absolute_position().y + r.size().height;
+    assert!(r.size().height >= 60.0 && bottom <= 374.0, "捲到底看得到整個回應:高 {}、底 {bottom}", r.size().height);
+}

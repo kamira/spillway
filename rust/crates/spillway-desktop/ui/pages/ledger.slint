@@ -1,7 +1,7 @@
 // D-5 帳本(CHG-20261207-04)。歸屬:D-5 帳本 + D-9 Context 視窗 的分頁 CHG——只有該 CHG 修改本檔與 ui/pages/ledger/**。
 // 契約(design D48):本檔匯出 `LedgerPage`(由外殼掛載)與 `LedgerApi`(狀態與 callback;控制器 src/pages/ledger.rs)。
 // mockup:docs/ui/desktop/Ledger.dc.html。
-import { Button, CheckBox, ComboBox } from "std-widgets.slint";
+import { Button, CheckBox, ComboBox, ScrollView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { EmptyState, ViewState } from "../widgets/empty_state.slint";
 import { Toolbar, ToolbarButton, ToolbarSeparator } from "../widgets/toolbar.slint";
@@ -88,10 +88,21 @@ component LedgerFilter inherits HorizontalLayout {
     }
 }
 
+component FallbackCheck inherits CheckBox {
+    horizontal-stretch: 0;
+    text: LedgerApi.fallback-text;
+    checked <=> LedgerApi.fallback-only;
+    toggled => {
+        LedgerApi.fallback-toggled(self.checked);
+    }
+}
+
 export component LedgerPage inherits Rectangle {
     in property <string> title;
     in property <string> note;
     background: Theme.surface;
+    // 篩選列放不下核取方塊時,改放標題列
+    property <bool> narrow: self.width < 720px;
 
     keys := FocusScope {
         init => {
@@ -147,169 +158,169 @@ export component LedgerPage inherits Rectangle {
                 }
             }
 
-            VerticalLayout {
-                padding: 16px;
-                padding-left: 20px;
-                padding-right: 20px;
-                spacing: 10px;
-                HorizontalLayout {
-                    spacing: 16px;
-                    Text {
-                        text: root.title;
-                        font-size: 20px;
-                        font-weight: 600;
-                        color: Theme.ink;
-                    }
-
-                    Text {
-                        horizontal-stretch: 1;
-                        text: LedgerApi.notice;
-                        color: LedgerApi.notice-error ? Theme.danger : Theme.success-ink;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                }
-
-                HorizontalLayout {
-                    spacing: 12px;
-                    LedgerFilter {
-                        label: "成員";
-                        options: LedgerApi.members;
-                        index <=> LedgerApi.member;
-                        picked(i) => {
-                            LedgerApi.member-picked(i);
+            // 視窗太小時整頁可以捲動,平常各區依大小伸縮
+            ScrollView {
+                content-width: max(self.visible-width, body.min-width);
+                content-height: max(self.visible-height, body.min-height);
+                body := VerticalLayout {
+                    padding: 16px;
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    spacing: 10px;
+                    HorizontalLayout {
+                        spacing: 16px;
+                        Text {
+                            text: root.title;
+                            font-size: 20px;
+                            font-weight: 600;
+                            color: Theme.ink;
                         }
-                    }
 
-                    LedgerFilter {
-                        label: "Route";
-                        options: LedgerApi.routes;
-                        index <=> LedgerApi.route;
-                        picked(i) => {
-                            LedgerApi.route-picked(i);
-                        }
-                    }
-
-                    LedgerFilter {
-                        label: "結果";
-                        options: LedgerApi.statuses;
-                        index <=> LedgerApi.status;
-                        picked(i) => {
-                            LedgerApi.status-picked(i);
-                        }
-                    }
-
-                    LedgerFilter {
-                        label: "期間";
-                        options: LedgerApi.periods;
-                        index <=> LedgerApi.period;
-                        picked(i) => {
-                            LedgerApi.period-picked(i);
-                        }
-                    }
-
-                    CheckBox {
-                        horizontal-stretch: 0;
-                        text: LedgerApi.fallback-text;
-                        checked <=> LedgerApi.fallback-only;
-                        toggled => {
-                            LedgerApi.fallback-toggled(self.checked);
-                        }
-                    }
-                }
-
-                Rectangle {
-                    vertical-stretch: 3;
-                    min-height: 120px;
-                    preferred-height: 240px;
-                    LedgerTable {
-                        width: 100%;
-                        height: 100%;
-                        rows: LedgerApi.rows;
-                        selected: LedgerApi.selected;
-                        oldest-first: LedgerApi.oldest-first;
-                        reveal-row: LedgerApi.reveal-row;
-                        reveal-seq: LedgerApi.reveal-seq;
-                        row-clicked(i) => {
-                            LedgerApi.row-clicked(i);
-                        }
-                        sort-clicked => {
-                            LedgerApi.sort-clicked();
-                        }
-                    }
-
-                    if LedgerApi.list-state != ViewState.ready: EmptyState {
-                        y: 33px;
-                        width: 100%;
-                        height: parent.height - 33px;
-                        state: LedgerApi.list-state;
-                        message: LedgerApi.list-message;
-                        retry => {
-                            LedgerApi.refresh();
-                        }
-                    }
-                }
-
-                HorizontalLayout {
-                    vertical-stretch: 0;
-                    spacing: 8px;
-                    Text {
-                        horizontal-stretch: 1;
-                        text: LedgerApi.range-text;
-                        color: Theme.muted;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-
-                    Button {
-                        text: "上一頁";
-                        enabled: LedgerApi.has-prev;
-                        clicked => {
-                            LedgerApi.page-step(-1);
-                        }
-                    }
-
-                    Button {
-                        text: "下一頁";
-                        enabled: LedgerApi.has-next;
-                        clicked => {
-                            LedgerApi.page-step(1);
-                        }
-                    }
-                }
-
-                Rectangle {
-                    vertical-stretch: 2;
-                    min-height: 130px;
-                    preferred-height: 180px;
-                    LedgerContext {
-                        width: 100%;
-                        height: 100%;
-                        title: LedgerApi.context-title;
-                        has-row: LedgerApi.has-row;
-                        has-content: LedgerApi.has-content;
-                        message: LedgerApi.context-message;
-                        details: LedgerApi.details;
-                        error: LedgerApi.error;
-                        redacted: LedgerApi.redacted;
-                        truncated: LedgerApi.truncated;
-                        request <=> LedgerApi.request;
-                        response <=> LedgerApi.response;
-                    }
-
-                    // 待決 C1:保存天數放在窗格右上,壓在框線上(與左側標題同高)
-                    if LedgerApi.retention-text != "": Rectangle {
-                        x: parent.width - self.width - 10px;
-                        y: 0;
-                        width: keep.preferred-width + 12px;
-                        height: 18px;
-                        background: Theme.surface;
-                        keep := Text {
-                            text: LedgerApi.retention-text;
-                            font-size: 12px;
-                            color: Theme.muted;
-                            horizontal-alignment: center;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: LedgerApi.notice;
+                            color: LedgerApi.notice-error ? Theme.danger : Theme.success-ink;
                             vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        if root.narrow: FallbackCheck { }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 12px;
+                        LedgerFilter {
+                            label: "成員";
+                            options: LedgerApi.members;
+                            index <=> LedgerApi.member;
+                            picked(i) => {
+                                LedgerApi.member-picked(i);
+                            }
+                        }
+
+                        LedgerFilter {
+                            label: "Route";
+                            options: LedgerApi.routes;
+                            index <=> LedgerApi.route;
+                            picked(i) => {
+                                LedgerApi.route-picked(i);
+                            }
+                        }
+
+                        LedgerFilter {
+                            label: "結果";
+                            options: LedgerApi.statuses;
+                            index <=> LedgerApi.status;
+                            picked(i) => {
+                                LedgerApi.status-picked(i);
+                            }
+                        }
+
+                        LedgerFilter {
+                            label: "期間";
+                            options: LedgerApi.periods;
+                            index <=> LedgerApi.period;
+                            picked(i) => {
+                                LedgerApi.period-picked(i);
+                            }
+                        }
+
+                        if !root.narrow: FallbackCheck { }
+                    }
+
+                    Rectangle {
+                        vertical-stretch: 3;
+                        min-height: 120px;
+                        preferred-height: 240px;
+                        LedgerTable {
+                            width: 100%;
+                            height: 100%;
+                            rows: LedgerApi.rows;
+                            selected: LedgerApi.selected;
+                            oldest-first: LedgerApi.oldest-first;
+                            reveal-row: LedgerApi.reveal-row;
+                            reveal-seq: LedgerApi.reveal-seq;
+                            row-clicked(i) => {
+                                LedgerApi.row-clicked(i);
+                            }
+                            sort-clicked => {
+                                LedgerApi.sort-clicked();
+                            }
+                        }
+
+                        if LedgerApi.list-state != ViewState.ready: EmptyState {
+                            y: 33px;
+                            width: 100%;
+                            height: parent.height - 33px;
+                            state: LedgerApi.list-state;
+                            message: LedgerApi.list-message;
+                            retry => {
+                                LedgerApi.refresh();
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        vertical-stretch: 0;
+                        spacing: 8px;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: LedgerApi.range-text;
+                            color: Theme.muted;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        Button {
+                            text: "上一頁";
+                            enabled: LedgerApi.has-prev;
+                            clicked => {
+                                LedgerApi.page-step(-1);
+                            }
+                        }
+
+                        Button {
+                            text: "下一頁";
+                            enabled: LedgerApi.has-next;
+                            clicked => {
+                                LedgerApi.page-step(1);
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        vertical-stretch: 2;
+                        min-height: max(130px, context.min-height);
+                        preferred-height: 180px;
+                        context := LedgerContext {
+                            width: 100%;
+                            height: 100%;
+                            title: LedgerApi.context-title;
+                            has-row: LedgerApi.has-row;
+                            has-content: LedgerApi.has-content;
+                            message: LedgerApi.context-message;
+                            details: LedgerApi.details;
+                            error: LedgerApi.error;
+                            redacted: LedgerApi.redacted;
+                            truncated: LedgerApi.truncated;
+                            request <=> LedgerApi.request;
+                            response <=> LedgerApi.response;
+                        }
+
+                        // 待決 C1:保存天數放在窗格右上,壓在框線上(與左側標題同高)
+                        if LedgerApi.retention-text != "": Rectangle {
+                            x: parent.width - self.width - 10px;
+                            y: 0;
+                            width: keep.preferred-width + 12px;
+                            height: 18px;
+                            background: Theme.surface;
+                            keep := Text {
+                                text: LedgerApi.retention-text;
+                                font-size: 12px;
+                                color: Theme.muted;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
                         }
                     }
                 }
