@@ -3,6 +3,7 @@
 
 pub mod db;
 pub mod dirs;
+pub mod quota;
 pub mod store;
 pub mod token;
 
@@ -10,6 +11,8 @@ pub mod token;
 pub use spillway_platform::Secret;
 /// 讓上層 crate(`spillway-http`)直接查詢資料庫而不另加相依(相依只經核准清單)。
 pub use rusqlite;
+/// 同上:桌面程式以它取得與傳遞時間(`quota` 的參數與回傳型別)。
+pub use time;
 pub use spillway_platform::{DataDirLock, LOCK_FILENAME, LockError};
 
 use std::path::Path;
