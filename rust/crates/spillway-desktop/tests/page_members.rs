@@ -72,7 +72,12 @@ struct App {
 impl Drop for App {
     fn drop(&mut self) {
         self.data.shutdown();
-        let _ = std::fs::remove_dir_all(&self.dir);
+        // Windows 刪不掉仍開啟的檔案:先關閉「別處」的連線
+        self.other = Connection::open_in_memory().unwrap();
+        let gone = std::fs::remove_dir_all(&self.dir);
+        if !std::thread::panicking() {
+            gone.expect("暫存資料目錄沒有清掉");
+        }
     }
 }
 
@@ -941,6 +946,171 @@ fn nothing_behind_a_dialog_can_be_operated() {
     app.press("繼續編輯");
     app.press("套用");
     assert_eq!(app.member("a").unwrap().model_name, "edited");
+    // 新增表單的名稱欄也一樣
+    app.press("新增成員");
+    app.type_in("名稱", "c");
+    app.select("b");
+    assert_eq!(app.api().get_dialog(), MembersDialogKind::Discard);
+    off(AccessibleRole::TextInput, "名稱");
+}
+
+// ---------------------------------------------------------------- 獨立驗收發現的情境
+
+/// 讓成員資料表的下一次寫入在提交時失敗(延後檢查的外鍵),寫入本身成功。
+fn fail_commit(app: &App, event: &str) {
+    app.other
+        .execute_batch(&format!(
+            "CREATE TABLE t_parent (id INTEGER PRIMARY KEY);
+             CREATE TABLE t_child (p INTEGER REFERENCES t_parent (id) DEFERRABLE INITIALLY DEFERRED);
+             CREATE TRIGGER t_boom AFTER {event} ON deployments BEGIN INSERT INTO t_child VALUES (1); END;"
+        ))
+        .unwrap();
+}
+
+#[test]
+fn names_differing_only_in_case_cannot_share_the_vault() {
+    let app = start("case", &[api_member("foo")]);
+    app.creds.put("keyring:spillway:foo", KEY);
+    app.press("新增成員");
+    app.type_in("名稱", "Foo");
+    assert!(app.api().get_cred_note().contains("與成員 foo 只差大小寫"), "{}", app.api().get_cred_note());
+    assert!(app.find(AccessibleRole::Text, "已儲存").is_none(), "讀到的可能是 foo 的金鑰");
+    // 不論有沒有輸入金鑰都擋下
+    app.press("套用");
+    assert!(app.message().contains("與成員 foo 只差大小寫"), "{}", app.message());
+    app.type_in("新金鑰", KEY2);
+    app.press("套用");
+    assert!(app.message().contains("與成員 foo 只差大小寫"), "{}", app.message());
+    assert!(app.member("Foo").is_none());
+    assert!(app.creds.is("keyring:spillway:foo", KEY));
+    assert!(!app.creds.is("keyring:spillway:Foo", KEY2));
+    app.assert_absent(KEY2);
+    // 改用環境變數就可以
+    app.get(AccessibleRole::RadioButton, "環境變數").invoke_accessible_default_action();
+    app.settle();
+    app.type_in("變數名稱", "SPILLWAY_TEST_NONE");
+    app.press("套用");
+    assert_eq!(app.message(), "已套用");
+}
+
+#[test]
+fn existing_members_differing_only_in_case_are_flagged_and_keep_their_keys() {
+    let app = start("case2", &[api_member("Foo"), api_member("foo")]);
+    app.creds.put("keyring:spillway:Foo", KEY);
+    app.select("Foo");
+    assert!(app.api().get_cred_note().contains("與成員 foo 只差大小寫"));
+    // 其他欄位照常可改
+    app.type_in("對外模型名", "edited");
+    app.press("套用");
+    assert_eq!(app.message(), "已套用");
+    app.press("更換…");
+    app.type_in("新金鑰", KEY2);
+    app.press("套用");
+    assert!(app.message().contains("與成員 foo 只差大小寫"), "{}", app.message());
+    assert!(app.creds.is("keyring:spillway:Foo", KEY));
+    app.press("取消");
+    app.press("刪除");
+    assert!(!app.api().get_delete_key_offered(), "可能刪到另一個成員的金鑰");
+}
+
+#[test]
+fn typed_key_is_dropped_when_the_kind_changes_the_credential_mode() {
+    let app = start("kindkey", &[]);
+    app.press("新增成員");
+    app.type_in("名稱", "b");
+    app.type_in("新金鑰", KEY);
+    app.pick("類型", "cli");
+    app.pick("類型", "api");
+    assert_eq!(app.value(AccessibleRole::TextInput, "新金鑰"), "", "換類型後輸入框是空的");
+    app.type_in("名稱", "b");
+    app.press("套用");
+    assert_eq!(app.message(), "已套用");
+    assert!(app.creds.mem.targets().is_empty());
+}
+
+#[test]
+fn failed_commit_after_the_key_was_written_is_reported() {
+    let app = start("commit", &[api_member("a")]);
+    fail_commit(&app, "UPDATE");
+    app.select("a");
+    app.press("更換…");
+    app.type_in("新金鑰", KEY);
+    app.press("套用");
+    // 只更換金鑰:沒有別的設定要存,不能叫使用者再按一次
+    assert!(app.message().starts_with("金鑰已更新"), "{}", app.message());
+    assert!(!app.message().contains("再按一次"), "{}", app.message());
+    assert!(app.creds.is("keyring:spillway:a", KEY));
+
+    app.type_in("對外模型名", "edited");
+    app.press("更換…");
+    app.type_in("新金鑰", KEY2);
+    app.press("套用");
+    assert!(app.message().contains("成員設定未儲存,請再按一次「套用」"), "{}", app.message());
+    assert!(app.creds.is("keyring:spillway:a", KEY2));
+    assert_eq!(app.member("a").unwrap().model_name, "claude-sonnet-5-5");
+    app.other.execute_batch("DROP TRIGGER t_boom").unwrap();
+    app.press("套用");
+    assert_eq!(app.message(), "已套用");
+    assert_eq!(app.member("a").unwrap().model_name, "edited");
+}
+
+#[test]
+fn failed_commit_after_the_key_was_deleted_is_reported() {
+    let app = start("commitdel", &[api_member("a")]);
+    app.creds.put("keyring:spillway:a", KEY);
+    fail_commit(&app, "DELETE");
+    app.select("a");
+    app.press("刪除");
+    app.get(AccessibleRole::Checkbox, "同時刪除認證管理員中的金鑰(無法復原)").invoke_accessible_default_action();
+    app.press("刪除成員");
+    assert!(app.message().starts_with("金鑰已刪除,但成員未刪除"), "{}", app.message());
+    assert!(app.member("a").is_some());
+}
+
+#[test]
+fn key_taken_over_by_another_member_while_the_dialog_is_open_is_kept() {
+    let app = start("recheck", &[api_member("a"), api_member("b")]);
+    app.creds.put("keyring:spillway:a", KEY);
+    app.select("a");
+    app.press("刪除");
+    app.get(AccessibleRole::Checkbox, "同時刪除認證管理員中的金鑰(無法復原)").invoke_accessible_default_action();
+    app.other.execute("UPDATE deployments SET credential_ref = 'keyring:spillway:a' WHERE id = 'b'", []).unwrap();
+    app.press("刪除成員");
+    assert_eq!(app.message(), "已刪除成員 a;金鑰仍被其他成員使用,未刪除");
+    assert!(app.creds.is("keyring:spillway:a", KEY));
+}
+
+#[test]
+fn toggle_does_not_hide_a_change_made_elsewhere() {
+    let app = start("togglebase", &[api_member("a")]);
+    app.select("a");
+    app.type_in("對外模型名", "mine");
+    app.other.execute("UPDATE deployments SET model = 'outside'", []).unwrap();
+    app.press("停用");
+    app.press("套用");
+    assert!(app.message().contains("已被別處修改"), "{}", app.message());
+    assert_eq!(app.member("a").unwrap().model, "outside");
+}
+
+#[test]
+fn commas_are_accepted_only_as_thousands_separators() {
+    let app = start("comma", &[api_member("a")]);
+    app.select("a");
+    for bad in ["1,5", "1,50", "1,0000", ",100", "1.5,000", "1234,567"] {
+        app.type_in("上限(美元)", bad);
+        app.press("套用");
+        assert_eq!(app.message(), "上限必須是 0 以上的數字", "{bad}");
+    }
+    app.type_in("上限(美元)", "1,234.5");
+    app.type_in("Context 長度", "1,5");
+    app.press("套用");
+    assert_eq!(app.message(), "Context 長度必須是正整數");
+    app.type_in("Context 長度", "200,000");
+    app.press("套用");
+    assert_eq!(app.message(), "已套用");
+    let m = app.member("a").unwrap();
+    assert_eq!(m.budget.unwrap().limit_amount, Some(1234.5));
+    assert_eq!(m.capabilities["ctx"], json!(200000));
 }
 
 #[test]
