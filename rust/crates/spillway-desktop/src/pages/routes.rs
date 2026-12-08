@@ -304,10 +304,11 @@ enum Action {
     Resume(Rc<dyn Fn()>),
 }
 
+/// 等待確認的動作與它的對象;確認時只對這個對象執行。
 enum Confirm {
-    Restore,
-    DeleteRoute,
-    DeleteGroup,
+    Restore(Box<Route>),
+    DeleteRoute(String),
+    DeleteGroup(String),
 }
 
 /// 重新載入後右側要顯示的內容。
@@ -345,6 +346,13 @@ struct Form {
 impl Form {
     fn conditions_shown(&self) -> bool {
         self.now.by_tags || !matches!(self.kind, FormKind::NewRoute)
+    }
+}
+
+/// 畫面還沒更新時可能帶著過期的索引。
+fn remove_tag(tags: &mut Vec<String>, i: i32) {
+    if let Some(i) = usize::try_from(i).ok().filter(|i| *i < tags.len()) {
+        tags.remove(i);
     }
 }
 
@@ -424,6 +432,10 @@ struct State {
     /// 目前畫面上的 slot;只更新有變的列,避免捲動與焦點跳動。
     shown: Vec<SlotRow>,
     slots: Rc<VecModel<RoutesSlot>>,
+    /// 讀取失敗的說明;讀取成功才清除。
+    problem: Option<(ViewState, String)>,
+    /// 下次載入後,所選 route 不在篩選內就改為「全部」。
+    reveal: bool,
 }
 
 impl State {
@@ -447,6 +459,26 @@ impl State {
             (_, None) => self.view = View::None,
         }
         (true, None)
+    }
+
+    /// 顯示中的 route 不在篩選內時,清單改為「全部」。
+    fn reveal_route(&mut self) {
+        if let View::Route(d) = &self.view
+            && !in_group(d.base(), self.filter.as_deref())
+        {
+            self.filter = None;
+        }
+    }
+
+    /// 右側仍是確認對話框所指的對象。
+    fn confirm_stands(&self) -> bool {
+        match (&self.confirm, &self.view) {
+            (None, _) => true,
+            (Some(Confirm::Restore(r)), View::Route(d)) => d.base().name == r.name,
+            (Some(Confirm::DeleteRoute(n)), View::Route(d)) => d.base().name == *n,
+            (Some(Confirm::DeleteGroup(n)), View::Form(f)) => matches!(&f.kind, FormKind::EditGroup(g) if g.name == *n),
+            _ => false,
+        }
     }
 
     fn label(&self) -> String {
@@ -539,7 +571,17 @@ fn payload(d: &DataTransfer) -> Option<Rc<Payload>> {
 impl Inner {
     fn wire(self: &Rc<Self>, ui: &MainWindow) {
         let api = ui.global::<RoutesApi>();
+        // 頁面的操作:對話框開啟時忽略(焦點可以用 Tab 移到對話框之外)
         macro_rules! on {
+            ($on:ident, |$me:ident $(, $a:ident)*| $body:expr) => {
+                on_dialog!($on, |$me $(, $a)*| if $me.dialog_open() {
+                    $me.render() // 核取方塊等已自行改變的元件恢復原狀
+                } else {
+                    $body;
+                })
+            };
+        }
+        macro_rules! on_dialog {
             ($on:ident, |$me:ident $(, $a:ident)*| $body:expr) => {{
                 // 弱參照:元件持有 callback,callback 不再持有元件的控制器
                 let weak = Rc::downgrade(self);
@@ -557,12 +599,7 @@ impl Inner {
         on!(on_reload, |me| me.reload());
         on!(on_save, |me| me.save());
         on!(on_undo, |me| me.undo());
-        on!(on_restore_default, |me| me.ask(
-            Confirm::Restore,
-            "還原預設順序",
-            "會清除手動順序與各成員的 effort、權重;未儲存的變更也會捨棄。",
-            "還原"
-        ));
+        on!(on_restore_default, |me| me.ask_restore());
         on!(on_delete_route, |me| me.ask_delete_route());
         on!(on_open_member, |me, id| me.open_member(&id));
         on!(on_pick_mode, |me, i| me.edit_settings(|s| s.mode = Mode::ALL[i as usize]));
@@ -573,7 +610,7 @@ impl Inner {
         });
         on!(on_typed, |me| me.render());
         on!(on_add_tag, |me| me.flush_typed());
-        on!(on_remove_tag, |me, i| me.edit_settings(|s| drop(s.tags.remove(i as usize))));
+        on!(on_remove_tag, |me, i| me.edit_settings(|s| remove_tag(&mut s.tags, i)));
         on!(on_pick_effort, |me, id, i| me.pick_effort(&id, i));
         on!(on_pick_weight, |me, id, i| me.edit(Edit::Weight { id: id.into(), weight: Weight::ALL[i as usize] }));
         on!(on_pick_move, |me, id, i| me.edit(match i {
@@ -617,16 +654,16 @@ impl Inner {
                 1 => &mut f.selector.any,
                 _ => &mut f.selector.none,
             };
-            tags.remove(i as usize);
+            remove_tag(tags, i);
         }));
         on!(on_pick_target, |me, by_tags| me.edit_form(|f| f.by_tags = by_tags));
         on!(on_pick_form_group, |me, i| {
             let name = me.st.borrow().groups.get(i as usize).map(|g| g.name.clone());
             me.edit_form(|f| f.group = name)
         });
-        on!(on_dialog_confirmed, |me| me.dialog_confirmed());
-        on!(on_dialog_discarded, |me| me.dialog_discarded());
-        on!(on_dialog_canceled, |me| me.dialog_canceled());
+        on_dialog!(on_dialog_confirmed, |me| me.dialog_confirmed());
+        on_dialog!(on_dialog_discarded, |me| me.dialog_discarded());
+        on_dialog!(on_dialog_canceled, |me| me.dialog_canceled());
     }
 
     /// 在 GUI 執行緒讀寫畫面狀態;視窗已關閉時不執行。
@@ -638,11 +675,14 @@ impl Inner {
 
     fn load(&self) {
         let Some(data) = &self.data else {
-            self.api(|a| {
-                a.set_list_state(ViewState::Empty);
-                a.set_list_message("無法讀取 route:資料服務未啟動".into());
-            });
-            return;
+            {
+                let mut st = self.st.borrow_mut();
+                st.problem = Some((ViewState::Empty, "無法讀取 route:資料服務未啟動".into()));
+                if std::mem::take(&mut st.replace) {
+                    st.view = View::None;
+                }
+            }
+            return self.render();
         };
         let (seq, selected, filter) = {
             let mut st = self.st.borrow_mut();
@@ -673,29 +713,27 @@ impl Inner {
                     st.view = View::None;
                 }
                 st.routes.clear();
+                st.problem = Some((ViewState::Error, format!("讀取失敗:{e}")));
                 drop(st);
-                self.render();
-                self.api(|a| {
-                    a.set_list_state(ViewState::Error);
-                    a.set_list_message(format!("讀取失敗:{e}").into());
-                });
-                return;
+                self.drop_stale_confirm();
+                return self.render();
             }
         };
         let (replaced, group) = {
             let mut st = self.st.borrow_mut();
             let replace = std::mem::take(&mut st.replace);
+            st.problem = None;
             st.groups = loaded.groups;
             st.routes = loaded.routes;
             st.status = loaded.status;
             if !st.filter.as_ref().is_none_or(|f| st.groups.iter().any(|g| g.name == *f)) {
                 st.filter = None;
             }
-            if dirty {
-                (false, None)
-            } else {
-                st.show(loaded.current, replace)
+            let shown = if dirty { (false, None) } else { st.show(loaded.current, replace) };
+            if std::mem::take(&mut st.reveal) {
+                st.reveal_route();
             }
+            shown
         };
         if replaced {
             self.clear_typed();
@@ -707,6 +745,7 @@ impl Inner {
             self.render();
             self.preview_now();
         }
+        self.drop_stale_confirm();
         let want = self.st.borrow_mut().want.take();
         let missing = match &want {
             Some(Action::Select(n)) if !self.st.borrow().routes.iter().any(|r| r.name == *n) => Some(format!("找不到 route {n}")),
@@ -775,6 +814,7 @@ impl Inner {
                     let mut st = self.st.borrow_mut();
                     st.selected = Some(name);
                     st.show = Show::Route;
+                    st.reveal = true;
                 }
                 self.reload();
             }
@@ -809,9 +849,11 @@ impl Inner {
             let st = self.st.borrow();
             st.show == Show::Route && !matches!(st.view, View::Form(_)) && st.selected.as_ref() == Some(&name)
         };
-        if !here {
-            self.request(Action::Select(name));
+        if here {
+            self.st.borrow_mut().reveal_route();
+            return self.render();
         }
+        self.request(Action::Select(name));
     }
 
     fn visible(&self) -> Vec<String> {
@@ -857,14 +899,51 @@ impl Inner {
         });
     }
 
+    /// 目前顯示的 route;即將換成別的內容時沒有。
+    fn shown_route(&self) -> Option<Route> {
+        let st = self.st.borrow();
+        match &st.view {
+            View::Route(d) if !st.replace => Some(d.base().clone()),
+            _ => None,
+        }
+    }
+
+    fn ask_restore(&self) {
+        let Some(r) = self.shown_route() else { return };
+        let text = "會清除手動順序與各成員的 effort、權重;未儲存的變更也會捨棄。";
+        self.ask(Confirm::Restore(Box::new(r)), "還原預設順序", text, "還原");
+    }
+
     fn ask_delete_route(&self) {
-        let name = self.st.borrow().selected.clone().unwrap_or_default();
-        self.ask(Confirm::DeleteRoute, "刪除 route", &format!("要刪除 route {name} 嗎?"), "刪除");
+        let Some(r) = self.shown_route() else { return };
+        let text = format!("要刪除 route {} 嗎?", r.name);
+        self.ask(Confirm::DeleteRoute(r.name), "刪除 route", &text, "刪除");
     }
 
     fn ask_delete_group(&self) {
-        let name = self.st.borrow().label();
-        self.ask(Confirm::DeleteGroup, "刪除群組", &format!("要刪除{name} 嗎?"), "刪除");
+        let name = match &self.st.borrow().view {
+            View::Form(f) => match &f.kind {
+                FormKind::EditGroup(g) => g.name.clone(),
+                _ => return,
+            },
+            _ => return,
+        };
+        let text = format!("要刪除群組 {name} 嗎?");
+        self.ask(Confirm::DeleteGroup(name), "刪除群組", &text, "刪除");
+    }
+
+    fn dialog_open(&self) -> bool {
+        self.api(|a| a.get_dialog() != RoutesDialogKind::None).unwrap_or_default()
+    }
+
+    /// 右側已換成別的內容:關閉針對舊內容的確認對話框。
+    fn drop_stale_confirm(&self) {
+        if self.st.borrow().confirm_stands() {
+            return;
+        }
+        self.st.borrow_mut().confirm = None;
+        self.close_dialog();
+        self.say("內容已變更,剛才的確認已取消", true, false);
     }
 
     fn close_dialog(&self) {
@@ -879,34 +958,25 @@ impl Inner {
     fn dialog_confirmed(self: &Rc<Self>) {
         self.close_dialog();
         let confirm = self.st.borrow_mut().confirm.take();
-        let Some(confirm) = confirm else { return self.save() };
-        let (route, group) = match &self.st.borrow().view {
-            View::Route(d) => (Some(d.base().clone()), None),
-            View::Form(f) => match &f.kind {
-                FormKind::EditGroup(g) => (None, Some(g.name.clone())),
-                _ => (None, None),
-            },
-            View::None => (None, None),
-        };
-        match (confirm, route, group) {
-            (Confirm::Restore, Some(base), _) => self.write(
+        match confirm {
+            None => self.save(),
+            Some(Confirm::Restore(base)) => self.write(
                 [Domain::Routes],
                 "已還原預設順序。",
                 move |c| store::save_route(c, &base, &base.settings, Some(&[])),
                 |_| {},
             ),
-            (Confirm::DeleteRoute, Some(base), _) => {
-                let done = format!("已刪除 route {}。", base.name);
-                self.write([Domain::Routes], &done, move |c| store::delete_route(c, &base.name), |st| st.selected = None)
+            Some(Confirm::DeleteRoute(name)) => {
+                let done = format!("已刪除 route {name}。");
+                self.write([Domain::Routes], &done, move |c| store::delete_route(c, &name), |st| st.selected = None)
             }
-            (Confirm::DeleteGroup, _, Some(name)) => {
+            Some(Confirm::DeleteGroup(name)) => {
                 let done = format!("已刪除群組 {name}。");
                 self.write(GROUP_DOMAINS, &done, move |c| store::delete_group(c, &name), |st| {
                     st.show = Show::Route;
                     st.filter = None;
                 })
             }
-            _ => {}
         }
     }
 
@@ -940,8 +1010,11 @@ impl Inner {
 
     /// 儲存目前的變更;`pending` 有動作時,成功後接著做。
     fn save(self: &Rc<Self>) {
-        if self.st.borrow().writing || self.api(|a| a.get_dialog()) != Some(RoutesDialogKind::None) {
-            return;
+        {
+            let st = self.st.borrow();
+            if st.writing || st.replace {
+                return;
+            }
         }
         if matches!(self.st.borrow().view, View::Form(_)) {
             return self.save_form();
@@ -1000,6 +1073,7 @@ impl Inner {
                 self.write([Domain::Routes], &done, move |c| store::create_route(c, &name, &target, &settings), move |st| {
                     st.selected = Some(picked);
                     st.show = Show::Route;
+                    st.reveal = true;
                 })
             }
         }
@@ -1012,7 +1086,10 @@ impl Inner {
         f: impl FnOnce(&Connection) -> RoutesResult<()> + Send + 'static,
         after: impl FnOnce(&mut State) + Send + 'static,
     ) {
-        let Some(data) = &self.data else { return };
+        let Some(data) = &self.data else {
+            self.st.borrow_mut().pending = None;
+            return self.say("無法儲存:資料服務未啟動", true, false);
+        };
         self.st.borrow_mut().writing = true;
         self.render();
         let message = message.to_owned();
@@ -1180,6 +1257,7 @@ impl Inner {
                 self.say("", false, false);
             }
             st.replace = false;
+            st.reveal = false;
             st.view = View::Form(Box::new(Form { kind, initial: input.clone(), now: input }));
             name
         };
@@ -1342,12 +1420,17 @@ impl Inner {
         let filters: Vec<String> = std::iter::once("全部".to_owned()).chain(st.groups.iter().map(|g| g.name.clone())).collect();
         a.set_filter(st.filter.as_ref().and_then(|f| st.groups.iter().position(|g| g.name == *f)).map_or(0, |i| i as i32 + 1));
         set_strings(a.get_filters(), &filters, |m| a.set_filters(m));
-        a.set_list_state(if names.is_empty() { ViewState::Empty } else { ViewState::Ready });
-        a.set_list_message(if st.routes.is_empty() { "還沒有 route" } else { "這個群組沒有 route" }.into());
+        let (state, message) = match &st.problem {
+            Some((state, text)) => (*state, text.as_str()),
+            None if names.is_empty() => (ViewState::Empty, if st.routes.is_empty() { "還沒有 route" } else { "這個群組沒有 route" }),
+            None => (ViewState::Ready, ""),
+        };
+        a.set_list_state(state);
+        a.set_list_message(message.into());
         set_strings(a.get_routes(), &names, |m| a.set_routes(m));
         let on_route = matches!(st.view, View::Route(_));
         a.set_selected(st.selected.as_deref().filter(|_| on_route).unwrap_or_default().into());
-        a.set_busy(st.writing);
+        a.set_busy(st.writing || st.replace);
         a.set_dirty(dirty);
         let st = &mut *st;
         let rows = match &st.view {

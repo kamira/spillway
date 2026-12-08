@@ -90,15 +90,16 @@ export component RoutesBody inherits Rectangle {
         }
         key-pressed(e) => {
             if e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift {
-                if e.text == "n" {
+                // Caps Lock 開啟時收到的是大寫
+                if e.text.to-lowercase() == "n" {
                     RoutesApi.new-route();
                     return accept;
                 }
-                if e.text == "s" {
+                if e.text.to-lowercase() == "s" {
                     RoutesApi.save();
                     return accept;
                 }
-                if e.text == "z" {
+                if e.text.to-lowercase() == "z" {
                     RoutesApi.undo();
                     return accept;
                 }

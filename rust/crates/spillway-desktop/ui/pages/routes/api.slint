@@ -54,6 +54,8 @@ export global RoutesApi {
     // 內容已在別處變更:提供捨棄並重新載入
     in-out property <bool> notice-reload;
     in-out property <bool> busy;
+    // 寫入中或對話框開啟:輸入欄唯讀
+    out property <bool> locked: root.busy || root.dialog != RoutesDialogKind.none;
     in-out property <bool> dirty;
     in-out property <string> note;
     in-out property <bool> can-undo;
