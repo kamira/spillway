@@ -19,7 +19,10 @@ export global LogsApi {
     in-out property <ViewState> state: ViewState.loading;
     in-out property <string> message;
     in-out property <string> notice;
+    // 開啟資料夾與匯出的結果
     in-out property <string> action-message;
+    in-out property <bool> action-failed;
+    in-out property <bool> exporting;
     in-out property <string> counts-text;
     in-out property <string> retention-text;
     in-out property <string> ledger-filter;
@@ -36,6 +39,7 @@ export global LogsApi {
     callback open-ledger(string);
     callback clear-ledger-filter();
     callback open-folder();
+    callback export();
 }
 
 component LogsDetailLine inherits HorizontalLayout {
@@ -100,13 +104,14 @@ export component LogsPage inherits Rectangle {
                     }
                 }
 
-                // 決策 13:共用存檔對話框(協調 CHG)合併後才接上
                 LogsToolButton {
                     glyph: "\u{EDE1}";
                     text: "匯出";
-                    name: "匯出(尚未提供:需要共用的存檔對話框)";
-                    tip: "尚未提供:需要共用的存檔對話框";
-                    enabled: false;
+                    tip: LogsApi.exporting ? "匯出中…" : LogsApi.state == ViewState.ready ? "匯出目前條件下的全部事件" : "沒有可匯出的事件";
+                    enabled: !LogsApi.exporting && LogsApi.state == ViewState.ready;
+                    clicked => {
+                        LogsApi.export();
+                    }
                 }
             }
 
@@ -131,7 +136,7 @@ export component LogsPage inherits Rectangle {
 
                         Text {
                             text: LogsApi.action-message != "" ? LogsApi.action-message : LogsApi.notice;
-                            color: LogsApi.action-message != "" ? Theme.danger : Theme.muted;
+                            color: LogsApi.action-message != "" && LogsApi.action-failed ? Theme.danger : Theme.muted;
                             horizontal-stretch: 1;
                             horizontal-alignment: right;
                             vertical-alignment: center;

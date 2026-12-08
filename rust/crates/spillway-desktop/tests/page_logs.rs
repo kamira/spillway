@@ -12,12 +12,14 @@ use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalSize, Model, SharedString};
 use spillway_core::store::logs::{LogEvent, LogPolicy, LogWriter, SkipReason, logs_dir};
+use spillway_desktop::dialogs::{DialogError, DialogResult};
 use spillway_desktop::pages::logs::LogsController;
 use spillway_desktop::pages::{PageContext, PageController, PageId};
 use spillway_desktop::settings::SettingsFile;
 use spillway_desktop::{LogsApi, MainWindow, ViewState, wire_full};
 
 type Job = Box<dyn FnOnce() + Send>;
+type Done = Box<dyn FnOnce(DialogResult) + Send>;
 
 /// 記錄跳到帳本頁的篩選。
 struct LedgerSpy(Rc<RefCell<Vec<String>>>);
@@ -35,6 +37,8 @@ struct Rig {
     dir: PathBuf,
     jobs: mpsc::Receiver<Job>,
     opened: Arc<Mutex<Vec<PathBuf>>>,
+    /// 開著的存檔對話框:預設檔名與回呼。
+    saving: Rc<RefCell<Option<(String, Done)>>>,
     ledger: Rc<RefCell<Vec<String>>>,
     prefs: Rc<RefCell<SettingsFile>>,
 }
@@ -61,11 +65,17 @@ impl Rig {
         let tx = Mutex::new(tx);
         let opened: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
         let o = opened.clone();
+        let saving = Rc::new(RefCell::new(None));
+        let s = saving.clone();
         let logs = LogsController::with(
             Arc::new(move |job| drop(tx.lock().unwrap().send(job))),
             Arc::new(move |p: &Path| {
                 o.lock().unwrap().push(p.to_path_buf());
                 Ok(())
+            }),
+            Rc::new(move |name, done| {
+                assert!(s.borrow().is_none(), "同時開兩個對話框");
+                *s.borrow_mut() = Some((name.to_owned(), done));
             }),
         );
         let ledger = Rc::new(RefCell::new(Vec::new()));
@@ -75,7 +85,7 @@ impl Rig {
         let ctx = PageContext { data: None, data_dir: dir.clone(), prefs: prefs.clone(), gateway: None, tray: None };
         ui.show().unwrap();
         wire_full(&ui, ctx, vec![Rc::new(LedgerSpy(ledger.clone())), Rc::new(logs)]);
-        Rig { ui, dir, jobs, opened, ledger, prefs }
+        Rig { ui, dir, jobs, opened, saving, ledger, prefs }
     }
 
     fn api(&self) -> LogsApi<'_> {
@@ -103,6 +113,13 @@ impl Rig {
         while let Ok(job) = self.jobs.recv_timeout(Duration::from_millis(300)) {
             job();
         }
+    }
+
+    /// 回答開著的存檔對話框,回傳它的預設檔名。
+    fn answer(&self, result: DialogResult) -> String {
+        let (name, done) = self.saving.borrow_mut().take().expect("沒有開啟對話框");
+        done(result);
+        name
     }
 
     fn messages(&self) -> Vec<String> {
@@ -237,10 +254,12 @@ fn read_error_can_be_retried() {
 }
 
 #[test]
-fn export_is_disabled_with_a_reason() {
-    let (r, _w) = seeded("export");
-    let e = ElementHandle::find_by_accessible_label(&r.ui, "匯出(尚未提供:需要共用的存檔對話框)").next().expect("匯出鈕");
-    assert_eq!(e.accessible_enabled(), Some(false));
+fn export_is_disabled_without_events() {
+    let r = Rig::new(home("export-empty"), "");
+    r.until("空", |r| r.api().get_state() == ViewState::Empty);
+    assert_eq!(r.find("匯出").accessible_enabled(), Some(false));
+    r.click("匯出");
+    assert!(r.saving.borrow().is_none());
 }
 
 #[test]
@@ -469,6 +488,46 @@ fn navigate_filters_by_ledger_row_and_can_be_cleared() {
 }
 
 #[test]
+fn export_writes_the_filtered_events_to_the_chosen_file() {
+    let (r, _w) = seeded("export");
+    r.api().set_level_index(1);
+    r.api().invoke_filter_changed();
+    r.until_messages(&[CLI_TIMEOUT, CLI_BAD]);
+    r.settle();
+    r.click("匯出");
+    assert_eq!(r.find("匯出").accessible_enabled(), Some(false), "對話框開著時不能再按");
+    let dest = r.dir.join("選的 檔案.jsonl");
+    let name = r.answer(Ok(Some(dest.clone())));
+    assert_eq!((name.len(), &name[..14], &name[29..]), (35, "spillway-logs-", ".jsonl"), "{name}");
+    assert_eq!(r.find("匯出").accessible_enabled(), Some(false), "寫檔中不能再按");
+    assert!(r.api().get_action_message().is_empty(), "寫檔在背景進行");
+    r.until("匯出完成", |r| !r.api().get_action_message().is_empty());
+    assert_eq!(r.api().get_action_message(), format!("已匯出 2 筆到 {}", dest.display()));
+    assert!(!r.api().get_action_failed());
+    let text = std::fs::read_to_string(&dest).unwrap();
+    assert_eq!((text.lines().count(), text.contains("mcp")), (2, false), "{text}");
+    assert_eq!(r.find("匯出").accessible_enabled(), Some(true));
+}
+
+#[test]
+fn export_cancel_and_failures() {
+    let (r, _w) = seeded("export-fail");
+    r.settle();
+    r.click("匯出");
+    r.answer(Ok(None));
+    assert_eq!((r.api().get_action_message().as_str(), r.find("匯出").accessible_enabled()), ("", Some(true)), "取消不是錯誤");
+    r.click("匯出");
+    r.answer(Err(DialogError::Busy));
+    assert_eq!((r.api().get_action_message().as_str(), r.api().get_action_failed()), ("匯出失敗:已有對話框開啟", true));
+    r.click("匯出");
+    assert_eq!(r.api().get_action_message(), "", "重新開始時清除舊訊息");
+    r.answer(Ok(Some(r.dir.join("no-dir").join("x.jsonl"))));
+    r.until("寫檔失敗", |r| r.api().get_action_message().starts_with("匯出失敗:"));
+    assert!(r.api().get_action_failed());
+    assert_eq!(r.find("匯出").accessible_enabled(), Some(true));
+}
+
+#[test]
 fn open_folder_creates_it_and_runs_in_background() {
     let r = Rig::new(home("folder"), "");
     r.settle();
@@ -485,6 +544,42 @@ fn open_folder_creates_it_and_runs_in_background() {
 
 // ── 第 4 層:真實執行檔 ───────────────────────────────────
 
+/// 操作標題為「匯出日誌」的系統存檔對話框:填入路徑、按存檔;出現覆寫詢問時按「是」,直到對話框關閉。
+#[cfg(windows)]
+const SAVE_DIALOG: &str = r#"param([string]$Title, [string]$Path)
+$ErrorActionPreference = "Stop"
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$AE = [System.Windows.Automation.AutomationElement]
+$Scope = [System.Windows.Automation.TreeScope]
+function ById($el, $id, $type) {
+  $a = New-Object System.Windows.Automation.PropertyCondition($AE::AutomationIdProperty, $id)
+  $b = New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, $type)
+  $el.FindFirst($Scope::Descendants, (New-Object System.Windows.Automation.AndCondition($a, $b)))
+}
+function Press($b) { $b.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
+$T = [System.Windows.Automation.ControlType]
+$main = New-Object System.Windows.Automation.PropertyCondition($AE::NameProperty, $Title)
+$name = New-Object System.Windows.Automation.PropertyCondition($AE::NameProperty, "匯出日誌")
+function Dialog {
+  $d = $AE::RootElement.FindFirst($Scope::Children, $name)
+  if (-not $d) { $w = $AE::RootElement.FindFirst($Scope::Children, $main); if ($w) { $d = $w.FindFirst($Scope::Children, $name) } }
+  $d
+}
+for ($i = 0; $i -lt 40 -and -not ($d = Dialog); $i++) { Start-Sleep -Milliseconds 250 }
+if (-not $d) { throw "dialog not found" }
+for ($i = 0; $i -lt 40 -and -not ($e = ById $d "1001" $T::Edit); $i++) { Start-Sleep -Milliseconds 250 }
+$e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Path)
+Press (ById $d "1" $T::Button)
+for ($i = 0; $i -lt 40; $i++) {
+  Start-Sleep -Milliseconds 250
+  $d = Dialog
+  if (-not $d) { exit 0 }
+  $yes = ById $d "CommandButton_6" $T::Button
+  if ($yes) { Press $yes }
+}
+throw "dialog still open"
+"#;
+
 /// 暫存 `SPILLWAY_HOME` 放測試日誌,啟動真實的 `spillway-desktop.exe`,經 UI Automation 確認事件列、執行中追加的事件出現、
 /// 帳本連結切到帳本頁,截圖並正常結束。產物:`artifacts/chg-20261207-06/`。會操作真實畫面,執行前先確認畫面空閒。
 #[cfg(windows)]
@@ -495,12 +590,12 @@ fn real_exe_logs_page() {
     use std::process::{Child, Command, Stdio};
 
     const TITLE: &str = "Spillway 溢流閘";
-    struct Guard(Child, PathBuf);
+    struct Guard(Child, [PathBuf; 2]);
     impl Drop for Guard {
         fn drop(&mut self) {
             let _ = self.0.kill();
             let _ = self.0.wait();
-            let _ = std::fs::remove_file(&self.1);
+            self.1.iter().for_each(|p| drop(std::fs::remove_file(p)));
         }
     }
 
@@ -543,6 +638,8 @@ fn real_exe_logs_page() {
         String::from_utf8_lossy(&o.stdout).into_owned()
     };
 
+    let dialog = std::env::temp_dir().join(format!("spillway-logs-dialog-{}.ps1", std::process::id()));
+    std::fs::write(&dialog, format!("\u{FEFF}{SAVE_DIALOG}")).unwrap();
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let app = Command::new(exe)
         .args(["--port", &port.to_string(), "--test-exit-on-stdin-eof"])
@@ -552,7 +649,7 @@ fn real_exe_logs_page() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut app = Guard(app, script.clone());
+    let mut app = Guard(app, [script.clone(), dialog.clone()]);
     let walk_until = |what: &str, ok: &dyn Fn(&str) -> bool| {
         for _ in 0..20 {
             let tree = uia(&["walk", TITLE]);
@@ -574,6 +671,26 @@ fn real_exe_logs_page() {
     std::fs::write(out.join("uia-walk.txt"), tree).unwrap();
     uia(&["shot", TITLE, out.join("logs.png").to_str().unwrap()]);
     assert!(std::fs::metadata(out.join("logs.png")).unwrap().len() > 1000);
+
+    // 匯出:在真的存檔對話框輸入沒有副檔名的路徑,系統補上 .jsonl;再匯出一次,回答覆寫詢問
+    let dest = home.join("匯出 測試");
+    for _ in 0..2 {
+        uia(&["invoke", TITLE, "匯出"]);
+        let o = Command::new("powershell")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(&dialog)
+            .args([TITLE, dest.to_str().unwrap()])
+            .creation_flags(0x0800_0000)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "存檔對話框:{}", String::from_utf8_lossy(&o.stderr));
+        walk_until("匯出完成", &|t| t.contains("已匯出 5 筆"));
+        // 重新整理清掉訊息,下一輪才看得出是新的結果
+        uia(&["invoke", TITLE, "重新整理"]);
+        walk_until("訊息清除", &|t| !t.contains("已匯出"));
+    }
+    let text = std::fs::read_to_string(dest.with_extension("jsonl")).expect("副檔名由系統補上");
+    assert_eq!(text.lines().count(), 5);
 
     uia(&["invoke", TITLE, "跳至帳本 #1042"]);
     walk_until("切到帳本頁", &|t| !t.contains("日誌工具列"));
