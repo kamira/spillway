@@ -1,0 +1,139 @@
+// CHG-20261207-06 T4:日誌頁專用的小元件。mockup:docs/ui/desktop/Logs.dc.html。
+import { Theme } from "../../theme.slint";
+
+// 工具列按鈕:比共用的 ToolbarButton 多了按下狀態,且停用時仍能以提示說明原因。
+export component LogsToolButton inherits Rectangle {
+    in property <string> glyph;
+    in property <string> text;
+    in property <string> name: root.text;
+    in property <string> tip;
+    in property <bool> checkable;
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    callback clicked;
+    height: 36px;
+    border-radius: 4px;
+    background: root.checked ? Theme.selected : (ta.has-hover && root.enabled ? Theme.hover : transparent);
+    accessible-role: button;
+    accessible-label: root.name;
+    accessible-enabled: root.enabled;
+    accessible-checkable: root.checkable;
+    accessible-checked: root.checked;
+    accessible-action-default => {
+        if root.enabled {
+            root.clicked();
+        }
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 6px;
+        Text {
+            text: root.glyph;
+            font-family: Theme.icons;
+            font-size: 16px;
+            color: root.checked ? Theme.accent : Theme.ink;
+            opacity: root.enabled ? 1 : 0.45;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+
+        Text {
+            text: root.text;
+            color: Theme.ink;
+            opacity: root.enabled ? 1 : 0.45;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    ta := TouchArea {
+        clicked => {
+            if root.enabled {
+                root.clicked();
+            }
+        }
+    }
+
+    if ta.has-hover && root.tip != "": Rectangle {
+        x: 0;
+        y: parent.height + 6px;
+        width: tip-text.preferred-width + 18px;
+        height: 26px;
+        border-width: 1px;
+        border-color: Theme.line;
+        border-radius: 4px;
+        background: Theme.surface;
+        drop-shadow-blur: 12px;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-color: #00000024;
+        tip-text := Text {
+            text: root.tip;
+            font-size: 12px;
+            color: Theme.ink;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+}
+
+// 帳本列連結「#1041」。
+export component LogsLedgerLink inherits Rectangle {
+    in property <string> ledger;
+    callback clicked;
+    width: label.preferred-width;
+    min-height: label.preferred-height;
+    accessible-role: button;
+    accessible-label: "跳至帳本 #" + root.ledger;
+    accessible-action-default => {
+        root.clicked();
+    }
+    label := Text {
+        text: "#" + root.ledger;
+        color: ta.has-hover ? Theme.accent-dark : Theme.accent;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    Rectangle {
+        y: (parent.height + label.preferred-height) / 2 - 2px;
+        height: 1px;
+        background: label.color;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// 可清除的篩選標籤「帳本列 #1041 ✕」。
+export component LogsFilterChip inherits Rectangle {
+    in property <string> text;
+    callback cleared;
+    height: 24px;
+    width: label.preferred-width + 20px;
+    border-radius: 12px;
+    background: ta.has-hover ? Theme.hover : Theme.info-bg;
+    accessible-role: button;
+    accessible-label: "清除篩選:" + root.text;
+    accessible-action-default => {
+        root.cleared();
+    }
+    label := Text {
+        text: root.text + " ✕";
+        color: Theme.info-ink;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    ta := TouchArea {
+        clicked => {
+            root.cleared();
+        }
+    }
+}
