@@ -11,7 +11,9 @@ use slint::{CloseRequestResponse, ComponentHandle, PlatformError};
 use spillway_core::rusqlite::Connection;
 use spillway_core::store::ledger::{self, Location, PayloadView, Step};
 
-use super::ledger::{Clock, Entry, LedgerQuery, cost, int, load_entry, open_related_logs, seconds, snapshot, status_kind};
+use super::ledger::{
+    Clock, Entry, LedgerQuery, LogCounter, cost, int, load_entry, open_related_logs, related_text, seconds, snapshot, status_kind,
+};
 use super::{PageController, PageId};
 use crate::data::{DataResult, DataService, Domain};
 use crate::{ContextWindow, ContextWindowApi, MainWindow};
@@ -36,6 +38,7 @@ struct Win {
     window: ContextWindow,
     main: slint::Weak<MainWindow>,
     data: DataService,
+    counter: Option<LogCounter>,
     clock: Clock,
     /// 目前顯示的帳本列。
     id: Cell<i64>,
@@ -44,6 +47,8 @@ struct Win {
     /// 需要重新讀取(資料或帳本的篩選改變)。
     stale: Cell<bool>,
     busy: Cell<bool>,
+    /// 讀取的序號;相關日誌筆數回來時序號不同就丟棄。
+    seq: Cell<u64>,
 }
 
 #[derive(Default)]
@@ -99,7 +104,14 @@ pub(super) fn recheck_expiry() {
 }
 
 /// 以新視窗顯示帳本列 `id`。
-pub(super) fn open(main: &MainWindow, data: DataService, clock: Clock, q: &LedgerQuery, id: i64) -> Result<(), PlatformError> {
+pub(super) fn open(
+    main: &MainWindow,
+    data: DataService,
+    counter: Option<LogCounter>,
+    clock: Clock,
+    q: &LedgerQuery,
+    id: i64,
+) -> Result<(), PlatformError> {
     set_query(q);
     let window = ContextWindow::new()?;
     let key = WINDOWS.with(|w| {
@@ -132,11 +144,13 @@ pub(super) fn open(main: &MainWindow, data: DataService, clock: Clock, q: &Ledge
         window,
         main: main.as_weak(),
         data,
+        counter,
         clock,
         id: Cell::new(id),
         pending: Cell::new(0),
         stale: Cell::new(true),
         busy: Cell::new(false),
+        seq: Cell::new(0),
     });
     WINDOWS.with(|w| w.borrow_mut().list.push(win.clone()));
     win.run();
@@ -192,6 +206,7 @@ impl Win {
         self.pending.set(pending - pending.signum());
         self.stale.set(false);
         self.busy.set(true);
+        self.seq.set(self.seq.get() + 1);
         let (key, id, now) = (self.key, self.id.get(), (self.clock)());
         let q = WINDOWS.with(|w| w.borrow().query.clone());
         self.data.query(
@@ -220,6 +235,7 @@ impl Win {
         // 只在換筆時捲回開頭;定時重讀同一筆不動使用者的捲動位置
         if self.id.replace(view.id) != view.id {
             api.set_entry(api.get_entry().wrapping_add(1));
+            api.set_related_text(related_text(None, true).into());
         }
         let (Some(e), Some(at)) = (view.entry, view.at) else {
             self.clear();
@@ -259,6 +275,14 @@ impl Win {
         api.set_request(payload.map(|p| p.request_json.as_str()).unwrap_or_default().into());
         api.set_response(payload.and_then(|p| p.response_text.as_deref()).unwrap_or_default().into());
         api.set_has_content(payload.is_some());
+        if let Some(counter) = &self.counter {
+            let (key, seq, id) = (self.key, self.seq.get(), row.id);
+            counter.count(id, move |n| {
+                if let Some(w) = find(key).filter(|w| w.seq.get() == seq) {
+                    w.window.global::<ContextWindowApi>().set_related_text(related_text(n, true).into());
+                }
+            });
+        }
     }
 
     /// 清掉紀錄與內容(讀取失敗、關閉視窗)。
@@ -266,6 +290,7 @@ impl Win {
         let api = self.window.global::<ContextWindowApi>();
         api.set_has_row(false);
         api.set_has_content(false);
+        api.set_related_text(related_text(None, true).into());
         api.set_request("".into());
         api.set_response("".into());
         api.set_error("".into());

@@ -34,6 +34,8 @@ export global ContextWindowApi {
     // -1 上一筆、1 下一筆
     callback step(int);
     callback related-logs();
+    // 「相關日誌」或「相關日誌 n 筆」
+    in property <string> related-text: "相關日誌";
 }
 
 component ContextWindowField inherits HorizontalLayout {
@@ -225,11 +227,12 @@ export component ContextWindow inherits Window {
                     }
 
                     link := Text {
-                        text: "相關日誌";
+                        text: ContextWindowApi.related-text;
                         color: !ContextWindowApi.has-row ? Theme.muted : lta.has-hover ? Theme.accent-dark : Theme.accent;
                         vertical-alignment: center;
                         accessible-role: button;
-                        accessible-label: self.text;
+                        accessible-label: "相關日誌";
+                        accessible-description: self.text;
                         accessible-enabled: ContextWindowApi.has-row;
                         accessible-action-default => {
                             ContextWindowApi.related-logs();

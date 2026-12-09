@@ -279,3 +279,13 @@ pub fn many(c: &Connection, n: i64) {
         add(c, i, NOW - 60 - (n - i), &format!("r{i}"), None, "ok");
     }
 }
+
+/// 在資料目錄寫入帳本列 `ids` 的日誌事件(一個 id 一筆;相關日誌筆數用)。
+pub fn logs_for(dir: &std::path::Path, ids: &[i64]) {
+    use spillway_core::store::logs::{LogEvent, LogPolicy, LogWriter};
+    let w = LogWriter::open(dir, LogPolicy::default()).unwrap();
+    for &id in ids {
+        let e = LogEvent::CliExited { member: "m".into(), exit_code: Some(0), duration_ms: 1, timed_out: false, ledger_id: Some(id) };
+        w.write(&e, &[]).unwrap();
+    }
+}

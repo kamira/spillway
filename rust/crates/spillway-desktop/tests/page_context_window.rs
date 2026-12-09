@@ -316,3 +316,20 @@ fn related_logs_brings_the_main_window_back() {
     assert!(a.ui.window().is_visible());
     assert_eq!(a.ui.get_page(), 5);
 }
+
+/// Context 視窗的「相關日誌」顯示筆數(spec 10.5.4),換筆時跟著換。
+#[test]
+fn related_logs_link_shows_the_count() {
+    let a = App::start("ctx-related-count", |c| many(c, 3));
+    logs_for(&a.dir, &[3, 3, 2]);
+    let w = open(&a, "r3");
+    let count = || w.global::<ContextWindowApi>().get_related_text().to_string();
+    a.until("r3 的筆數", |_| count() == "相關日誌 2 筆");
+    button(&w, "下一筆").mock_single_click(PointerEventButton::Left);
+    for job in a.hold() {
+        job();
+    }
+    assert_eq!(count(), "相關日誌", "換筆後不留舊的筆數");
+    a.until("r2 的筆數", |_| count() == "相關日誌 1 筆");
+    assert!(has(&w, "相關日誌"), "無障礙名稱不帶筆數");
+}
