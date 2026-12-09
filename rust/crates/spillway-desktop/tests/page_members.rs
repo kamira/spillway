@@ -28,7 +28,7 @@ use spillway_platform::credentials::{
 const KEY: &str = "sk-test-PAGEMEMBERS-0001";
 const KEY2: &str = "sk-test-PAGEMEMBERS-0002";
 
-/// 可切換成失敗的記憶體認證管理員;測試與控制器共用同一份。
+/// 可切換成失敗的記憶體認證管理員;測試與控制器共用同一份。項目名稱同 Windows,不分大小寫。
 #[derive(Clone, Default)]
 struct Creds {
     mem: Arc<MemoryCredentials>,
@@ -36,15 +36,22 @@ struct Creds {
     fail_remove: Arc<AtomicBool>,
 }
 
+impl Creds {
+    /// 既有的同名項目(不分大小寫),沒有就是原名。
+    fn target(&self, t: &str) -> String {
+        self.mem.targets().into_iter().find(|x| x.to_lowercase() == t.to_lowercase()).unwrap_or_else(|| t.to_owned())
+    }
+}
+
 impl RawCredentials for Creds {
     fn read(&self, t: &str) -> Result<Option<(String, Vec<u8>)>, CredError> {
-        self.mem.read(t)
+        self.mem.read(&self.target(t))
     }
     fn write(&self, t: &str, u: &str, b: &[u8]) -> Result<(), CredError> {
-        if self.fail_write.load(Ordering::SeqCst) { Err(CredError::Os(5)) } else { self.mem.write(t, u, b) }
+        if self.fail_write.load(Ordering::SeqCst) { Err(CredError::Os(5)) } else { self.mem.write(&self.target(t), u, b) }
     }
     fn remove(&self, t: &str) -> Result<(), CredError> {
-        if self.fail_remove.load(Ordering::SeqCst) { Err(CredError::Os(5)) } else { self.mem.remove(t) }
+        if self.fail_remove.load(Ordering::SeqCst) { Err(CredError::Os(5)) } else { self.mem.remove(&self.target(t)) }
     }
 }
 
@@ -974,7 +981,7 @@ fn names_differing_only_in_case_cannot_share_the_vault() {
     app.press("新增成員");
     app.type_in("名稱", "Foo");
     assert!(app.api().get_cred_note().contains("與成員 foo 只差大小寫"), "{}", app.api().get_cred_note());
-    assert!(app.find(AccessibleRole::Text, "已儲存").is_none(), "讀到的可能是 foo 的金鑰");
+    assert_eq!(app.api().get_key_status(), "無法確認", "讀到的可能是 foo 的金鑰");
     // 不論有沒有輸入金鑰都擋下
     app.press("套用");
     assert!(app.message().contains("與成員 foo 只差大小寫"), "{}", app.message());
@@ -1011,6 +1018,66 @@ fn existing_members_differing_only_in_case_are_flagged_and_keep_their_keys() {
     app.press("取消");
     app.press("刪除");
     assert!(!app.api().get_delete_key_offered(), "可能刪到另一個成員的金鑰");
+}
+
+/// 已刪除的 Foo 留下金鑰後新增 foo。`moved`:後來又存了別的成員的金鑰,留下的項目已搬到 `Foo@spillway`。
+fn leftover_key(moved: bool) {
+    let app = start(if moved { "orphan-moved" } else { "orphan" }, &[api_member("bar")]);
+    app.creds.put("keyring:spillway:Foo", KEY);
+    if moved {
+        app.creds.put("keyring:spillway:bar", "sk-test-other");
+    }
+    app.press("新增成員");
+    app.type_in("名稱", "foo");
+    assert_eq!(app.api().get_key_status(), "無法確認", "moved={moved}");
+    assert!(app.api().get_cred_note().contains("帳號 Foo 的金鑰"), "{}", app.api().get_cred_note());
+    app.press("套用");
+    assert!(app.message().contains("帳號 Foo 的金鑰"), "{}", app.message());
+    app.type_in("新金鑰", KEY2);
+    app.press("套用");
+    assert!(app.message().contains("帳號 Foo 的金鑰"), "{}", app.message());
+    assert!(app.member("foo").is_none());
+    assert!(app.creds.is("keyring:spillway:Foo", KEY), "使用者保留的金鑰不動");
+    // 使用者在 Windows 認證管理員刪掉後就可以
+    KeyringStore(app.creds.clone()).delete(&KeyringRef::parse("keyring:spillway:Foo").unwrap()).unwrap();
+    app.type_in("新金鑰", KEY2);
+    app.press("套用");
+    assert_eq!(app.message(), "已套用");
+    assert!(app.creds.is("keyring:spillway:foo", KEY2));
+    assert_eq!(app.api().get_key_status(), "已儲存");
+}
+
+#[test]
+fn key_left_behind_by_a_deleted_member_differing_in_case_is_not_adopted() {
+    leftover_key(false);
+}
+
+#[test]
+fn key_left_behind_and_moved_to_the_compound_item_is_not_adopted() {
+    leftover_key(true);
+}
+
+#[test]
+fn key_of_another_account_is_not_offered_for_deletion() {
+    let app = start("orphan-delete", &[api_member("foo")]);
+    app.creds.put("keyring:spillway:Foo", KEY);
+    app.creds.put("keyring:spillway:bar", "sk-test-other");
+    app.select("foo");
+    assert_eq!(app.api().get_key_status(), "無法確認");
+    app.press("刪除");
+    assert!(!app.api().get_delete_key_offered(), "讀到的是 Foo 的項目");
+}
+
+#[test]
+fn name_cannot_be_edited_while_applying() {
+    let app = start("busyname", &[]);
+    app.press("新增成員");
+    app.type_in("名稱", "a");
+    app.get(AccessibleRole::Button, "套用").invoke_accessible_default_action();
+    // 還沒處理 GUI 佇列:寫入的結果未回到畫面
+    assert_eq!(app.get(AccessibleRole::TextInput, "名稱").accessible_enabled(), Some(false));
+    app.settle();
+    assert_eq!(app.message(), "已套用");
 }
 
 #[test]
@@ -1133,7 +1200,7 @@ fn existing_value_that_looks_like_a_key_does_not_block_other_edits() {
 fn commas_are_accepted_only_as_thousands_separators() {
     let app = start("thousands", &[api_member("a")]);
     app.select("a");
-    for bad in ["1,5", "1,50", "1,0000", ",100", "1.5,000", "1234,567"] {
+    for bad in ["1,5", "1,50", "1,0000", ",100", "1.5,000", "1234,567", "0,500", "0,125"] {
         app.type_in("上限(美元)", bad);
         app.press("套用");
         assert_eq!(app.message(), "上限必須是 0 以上的數字", "{bad}");
