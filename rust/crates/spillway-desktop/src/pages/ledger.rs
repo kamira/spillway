@@ -8,12 +8,13 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
+use std::sync::mpsc;
 use std::time::Duration;
 
 use serde_json::{Map, Value};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use spillway_core::rusqlite::{self, Connection};
-use spillway_core::store::catalog;
+use spillway_core::store::{catalog, logs};
 use spillway_core::store::ledger::{self, CsvError, LedgerFilter, LedgerOrder, LedgerRow, PayloadView, Period};
 
 use super::{PageContext, PageController, PageId, context_window};
@@ -25,6 +26,49 @@ use crate::{LedgerApi, LedgerRowView, MainWindow, ViewState};
 /// 每頁筆數(決策 8)。
 pub const PAGE_SIZE: i64 = 50;
 const DASH: &str = "—";
+
+// ================================================================ 相關日誌筆數
+
+type CountDone = Box<dyn FnOnce(Option<usize>) + Send>;
+
+/// 帳本列的相關日誌筆數(spec 10.5.4;`store::logs::count_by_ledger_id`,CHG-20261207-06 約定由後合併的一方接上)。
+/// 要讀全部日誌檔,所以在專用執行緒執行;結果經資料服務回到 GUI 執行緒(資料服務只轉送,不讀資料庫)。
+/// 讀檔失敗時回 `None`,畫面只顯示「相關日誌」。
+#[derive(Clone)]
+pub(super) struct LogCounter {
+    tx: mpsc::Sender<(i64, CountDone)>,
+}
+
+impl LogCounter {
+    fn start(dir: PathBuf, data: DataService) -> Option<LogCounter> {
+        let (tx, rx) = mpsc::channel::<(i64, CountDone)>();
+        let worker = move || {
+            while let Ok(first) = rx.recv() {
+                // 連續換選取時,已排隊的同一列只讀一次
+                let mut jobs = vec![first];
+                jobs.extend(rx.try_iter());
+                let mut counted: Vec<(i64, Option<usize>)> = Vec::new();
+                for (id, done) in jobs {
+                    let n = match counted.iter().find(|(c, _)| *c == id) {
+                        Some((_, n)) => *n,
+                        None => {
+                            let n = logs::count_by_ledger_id(&dir, id).ok();
+                            counted.push((id, n));
+                            n
+                        }
+                    };
+                    data.query(move |_| Ok(n), move |r| done(r.ok().flatten()));
+                }
+            }
+        };
+        std::thread::Builder::new().name("spillway-ledger-logs".into()).spawn(worker).ok()?;
+        Some(LogCounter { tx })
+    }
+
+    pub(super) fn count(&self, id: i64, done: impl FnOnce(Option<usize>) + Send + 'static) {
+        let _ = self.tx.send((id, Box::new(done)));
+    }
+}
 
 // ================================================================ 跨頁篩選格式
 
@@ -338,6 +382,9 @@ struct State {
     entry_seq: u64,
     /// 存檔對話框開著,或正在寫檔。
     exporting: bool,
+    counter: Option<LogCounter>,
+    /// 窗格目前顯示的帳本列。
+    shown: Option<i64>,
 }
 
 struct Inner {
@@ -389,6 +436,8 @@ impl LedgerController {
             list_busy: false,
             entry_seq: 0,
             exporting: false,
+            counter: None,
+            shown: None,
         };
         LedgerController { inner: Rc::new(Inner { clock, save, st: RefCell::new(st), expiry: slint::Timer::default() }) }
     }
@@ -405,6 +454,7 @@ impl PageController for LedgerController {
             let mut st = i.st.borrow_mut();
             st.ui = ui.as_weak();
             st.data = ctx.data.clone();
+            st.counter = ctx.data.clone().and_then(|d| LogCounter::start(ctx.data_dir.clone(), d));
         }
         CURRENT.with(|c| *c.borrow_mut() = Rc::downgrade(i));
         let api = ui.global::<LedgerApi>();
@@ -660,12 +710,12 @@ impl Inner {
     }
 
     fn open_window(&self) {
-        let (ui, data, id, q) = {
+        let (ui, data, id, q, counter) = {
             let st = self.st.borrow();
-            (st.ui.upgrade(), st.data.clone(), st.selected, st.query.clone())
+            (st.ui.upgrade(), st.data.clone(), st.selected, st.query.clone(), st.counter.clone())
         };
         let (Some(ui), Some(data), Some(id)) = (ui, data, id) else { return };
-        if let Err(e) = context_window::open(&ui, data, self.clock, &q, id) {
+        if let Err(e) = context_window::open(&ui, data, counter, self.clock, &q, id) {
             self.notice(&format!("無法開啟視窗:{e}"), true);
         }
     }
@@ -782,13 +832,30 @@ impl Inner {
                         return; // 已改選其他列
                     }
                     match r {
-                        Ok(Some(e)) => i.render_entry(Some(&e), e.message()),
+                        Ok(Some(e)) => {
+                            i.render_entry(Some(&e), e.message());
+                            i.count_logs(id, seq);
+                        }
                         Ok(None) => i.render_entry(None, &format!("找不到帳本列 #{id}")),
                         Err(e) => i.render_entry(None, &format!("讀取內容失敗:{e}")),
                     }
                 })
             },
         );
+    }
+
+    /// 讀完紀錄後再算相關日誌筆數;回來時已換選取或重讀就丟棄。
+    fn count_logs(&self, id: i64, seq: u64) {
+        let Some(counter) = self.st.borrow().counter.clone() else { return };
+        counter.count(id, move |n| {
+            with_current(|i| {
+                if i.st.borrow().entry_seq == seq
+                    && let Some(ui) = i.ui()
+                {
+                    ui.global::<LedgerApi>().set_related_text(related_text(n, false).into());
+                }
+            })
+        });
     }
 
     fn reveal(&self, row: usize) {
@@ -879,6 +946,11 @@ impl Inner {
         api.set_context_title(e.map_or_else(|| "Context".to_owned(), |e| format!("Context · #{} · {}", e.row.id, e.path())).into());
         api.set_has_row(e.is_some());
         api.set_has_content(payload.is_some());
+        // 筆數稍後由 count_logs 補上;同一列重讀時保留原本的筆數
+        let id = e.map(|e| e.row.id);
+        if std::mem::replace(&mut self.st.borrow_mut().shown, id) != id {
+            api.set_related_text(related_text(None, false).into());
+        }
         api.set_context_message(message.into());
         api.set_details(e.map(Entry::details).unwrap_or_default().into());
         api.set_error(e.and_then(|e| e.row.error.as_deref()).unwrap_or_default().into());
@@ -886,6 +958,15 @@ impl Inner {
         api.set_truncated(payload.is_some_and(|p| p.truncated));
         api.set_request(payload.map(|p| p.request_json.as_str()).unwrap_or_default().into());
         api.set_response(payload.and_then(|p| p.response_text.as_deref()).unwrap_or_default().into());
+    }
+}
+
+/// 「相關日誌」按鈕與連結的文字:窗格「相關日誌(n)」、視窗「相關日誌 n 筆」(mockup);還不知道筆數時只有「相關日誌」。
+pub(super) fn related_text(n: Option<usize>, window: bool) -> String {
+    match (n, window) {
+        (None, _) => "相關日誌".to_owned(),
+        (Some(n), false) => format!("相關日誌({n})"),
+        (Some(n), true) => format!("相關日誌 {n} 筆"),
     }
 }
 

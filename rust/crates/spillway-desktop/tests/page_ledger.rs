@@ -355,7 +355,6 @@ fn late_results_of_older_queries_are_dropped() {
         add(c, 1, NOW - 10, "a", None, "ok");
         add(c, 2, NOW - 20, "b", None, "error");
     });
-    a.hold();
     a.api().invoke_status_picked(1); // ok
     let first = a.hold();
     a.api().invoke_status_picked(2); // error
@@ -375,7 +374,6 @@ fn late_content_is_dropped() {
             payload(c, i, &format!("req{i}"), None);
         }
     });
-    a.hold();
     a.api().invoke_row_clicked(0); // r3
     let first = a.hold();
     a.api().invoke_row_clicked(1); // r2
@@ -719,4 +717,22 @@ fn f5_works_after_the_focused_checkbox_moves() {
     assert_eq!(a.names(), before);
     a.key(Key::F5);
     assert_ne!(a.names(), before, "F5 重新整理");
+}
+
+/// 窗格的「相關日誌」顯示筆數(spec 10.5.4),換選取時先清掉舊的筆數。
+#[test]
+fn related_logs_button_shows_the_count() {
+    let a = App::start("related-count", |c| many(c, 3));
+    logs_for(&a.dir, &[3, 3, 2, 99]);
+    assert_eq!(a.api().get_related_text(), "相關日誌");
+    a.select("r3");
+    a.until("r3 的筆數", |a| a.api().get_related_text() == "相關日誌(2)");
+    // 筆數的結果先不執行:讀完 r1 的紀錄時,還不能顯示 r3 的筆數
+    a.row("r1").mock_single_click(PointerEventButton::Left);
+    for job in a.hold() {
+        job();
+    }
+    assert_eq!(a.api().get_related_text(), "相關日誌", "換選取後不留舊的筆數");
+    a.until("r1 的筆數", |a| a.api().get_related_text() == "相關日誌(0)");
+    assert!(a.has("相關日誌"), "無障礙名稱不帶筆數");
 }
