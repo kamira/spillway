@@ -1,6 +1,6 @@
 // D-5 的 Context 窗格與共用的文字框(CHG-20261207-04 決策 11–13;D-9 也使用 LedgerText、LedgerTexts)。
 // 請求與回應一律是純文字(spec 10.6.2):唯讀 TextEdit 不解讀標記。
-import { Button, TextEdit } from "std-widgets.slint";
+import { Button, ScrollView, TextEdit } from "std-widgets.slint";
 import { Theme } from "../../theme.slint";
 import { Badge, BadgeKind } from "../../widgets/badge.slint";
 import { Card } from "../../widgets/card.slint";
@@ -9,6 +9,8 @@ export component LedgerText inherits VerticalLayout {
     in property <string> title;
     in property <bool> wrapped: true;
     in-out property <string> text <=> edit.text;
+    // 換到另一筆時改變:前後兩筆的文字相同時,text 不會有變化
+    in property <int> entry;
     property <length> keep-x;
     property <length> keep-y;
     spacing: 6px;
@@ -43,10 +45,16 @@ export component LedgerText inherits VerticalLayout {
     }
 
     // 換一筆時回到開頭;游標也要移回去,否則 TextEdit 會再捲到游標處
-    changed text => {
+    function to-start() {
         edit.set-selection-offsets(0, 0);
         edit.content-x = 0;
         edit.content-y = 0;
+    }
+    changed text => {
+        root.to-start();
+    }
+    changed entry => {
+        root.to-start();
     }
 
     edit := TextEdit {
@@ -65,14 +73,17 @@ export component LedgerTexts inherits HorizontalLayout {
     in-out property <string> request <=> req.text;
     in-out property <string> response <=> resp.text;
     in property <bool> wrapped: true;
+    in property <int> entry;
     spacing: 12px;
     req := LedgerText {
         title: "請求";
+        entry: root.entry;
         wrapped: root.wrapped;
     }
 
     resp := LedgerText {
         title: "回應";
+        entry: root.entry;
         wrapped: root.wrapped;
     }
 }
@@ -105,12 +116,17 @@ export component LedgerDetails inherits VerticalLayout {
         }
     }
 
-    if root.error != "": Text {
-        text: "錯誤:" + root.error;
-        color: Theme.danger;
-        wrap: word-wrap;
-        max-height: 54px;
-        overflow: elide;
+    // 很長的錯誤在自己的範圍內捲動,不把請求與回應擠出畫面
+    if root.error != "": ScrollView {
+        height: min(54px, message.preferred-height);
+        content-width: self.visible-width;
+        content-height: message.preferred-height;
+        message := Text {
+            width: parent.visible-width;
+            text: "錯誤:" + root.error;
+            color: Theme.danger;
+            wrap: word-wrap;
+        }
     }
 }
 

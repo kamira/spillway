@@ -213,6 +213,62 @@ fn open_window_hides_content_when_it_expires() {
     assert_eq!((api.get_request().as_str(), api.get_response().as_str()), ("", ""));
 }
 
+/// 請求文字框裡的 TextInput:換行時高、不換行時寬。
+fn inner(w: &ContextWindow) -> ElementHandle {
+    let outer = text(w, "請求").absolute_position();
+    ElementHandle::find_by_element_type_name(w, "TextInput")
+        .filter(|e| e.absolute_position().x < outer.x + 200.0)
+        .max_by(|a, b| a.size().height.max(a.size().width).total_cmp(&b.size().height.max(b.size().width)))
+        .unwrap()
+}
+
+fn scroll(w: &ContextWindow, x: f32, y: f32) {
+    text(w, "請求").scroll(x, y);
+    slint::platform::update_timers_and_animations();
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_secs(2));
+}
+
+/// 相鄰兩筆的請求相同時(同一個請求 fallback 多次)也回到開頭;定時重讀不動捲動位置。
+#[test]
+fn stepping_always_returns_to_the_start() {
+    let long = "字 ".repeat(4000);
+    let a = App::start("ctx-same", |c| {
+        for (id, request) in [(3, long.clone()), (2, long.clone()), (1, long.replace('字', "文"))] {
+            add(c, id, NOW - 60 + id, &format!("s{id}"), None, "ok");
+            payload(c, id, &request, Some("resp"));
+        }
+    });
+    let w = open(&a, "s3");
+    let top = inner(&w).absolute_position().y;
+    for next in ["s2", "s1"] {
+        // 先點文字,游標就不在開頭
+        text(&w, "請求").mock_single_click(PointerEventButton::Left);
+        scroll(&w, 0.0, -600.0);
+        let scrolled = inner(&w).absolute_position().y;
+        assert!(scrolled < top - 100.0, "有捲動");
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_secs(61));
+        a.settle();
+        assert_eq!(inner(&w).absolute_position().y, scrolled, "定時重讀不捲動");
+        press(&a, &w, "下一筆");
+        assert!(title(&w).contains(next), "{}", title(&w));
+        assert_eq!(inner(&w).absolute_position().y, top, "換到 {next}");
+    }
+}
+
+#[test]
+fn long_error_leaves_room_for_the_content() {
+    let a = App::start("ctx-long-error", |c| {
+        add(c, 1, NOW - 60, "x", None, "error");
+        payload(c, 1, "req", Some("resp"));
+        c.execute("UPDATE usage_ledger SET error = ?1", ["錯誤內容 ".repeat(1000)]).unwrap();
+    });
+    let w = open(&a, "x");
+    w.window().set_size(slint::LogicalSize::new(900.0, 640.0));
+    a.settle();
+    let r = text(&w, "請求");
+    assert!(r.size().height >= 200.0 && r.absolute_position().y + r.size().height <= 614.0, "{:?} {:?}", r.absolute_position(), r.size());
+}
+
 #[test]
 fn wrap_toggle_and_scroll_reset() {
     let long = "字 ".repeat(4000);
@@ -223,14 +279,6 @@ fn wrap_toggle_and_scroll_reset() {
         payload(c, 1, &long.replace('字', "文"), Some("resp"));
     });
     let w = open(&a, "x");
-    // 文字框裡的 TextInput:換行時高、不換行時寬
-    let inner = |w: &ContextWindow| {
-        let outer = text(w, "請求").absolute_position();
-        ElementHandle::find_by_element_type_name(w, "TextInput")
-            .filter(|e| e.absolute_position().x < outer.x + 200.0)
-            .max_by(|a, b| a.size().height.max(a.size().width).total_cmp(&b.size().height.max(b.size().width)))
-            .unwrap()
-    };
     let wrapped = inner(&w).size();
     assert!(wrapped.height > wrapped.width, "{wrapped:?}");
     let toggle = || ElementHandle::find_by_accessible_label(&w, "自動換行").find(|e| e.accessible_role() == Some(AccessibleRole::Checkbox)).unwrap();
@@ -239,12 +287,16 @@ fn wrap_toggle_and_scroll_reset() {
     assert_eq!(toggle().accessible_checked(), Some(false));
     let flat = inner(&w).size();
     assert!(flat.width > wrapped.width * 4.0, "{flat:?}");
+    let left = inner(&w).absolute_position().x;
+    scroll(&w, -600.0, 0.0);
+    let shifted = inner(&w).absolute_position().x;
+    assert!(shifted < left - 100.0, "有水平捲動");
+    press(&a, &w, "複製請求");
+    assert_eq!(inner(&w).absolute_position().x, shifted, "複製後不捲動");
     toggle().mock_single_click(PointerEventButton::Left);
     // 捲到下面再換筆:回到開頭
     let top = inner(&w).absolute_position().y;
-    text(&w, "請求").scroll(0.0, -600.0);
-    slint::platform::update_timers_and_animations();
-    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_secs(2));
+    scroll(&w, 0.0, -600.0);
     assert!(inner(&w).absolute_position().y < top - 100.0, "有捲動");
     // 複製不改變捲動位置,換筆後仍回到開頭
     let scrolled = inner(&w).absolute_position().y;

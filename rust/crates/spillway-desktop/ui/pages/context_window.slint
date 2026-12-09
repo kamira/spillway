@@ -27,6 +27,8 @@ export global ContextWindowApi {
     in property <string> message: "載入中…";
     in-out property <string> request;
     in-out property <string> response;
+    // 換到另一筆時加一
+    in property <int> entry;
     in property <string> time-text;
     in property <string> redaction-text;
     // -1 上一筆、1 下一筆
@@ -182,6 +184,7 @@ export component ContextWindow inherits Window {
                 if ContextWindowApi.has-content: LedgerTexts {
                     vertical-stretch: 1;
                     wrapped: root.wrapped;
+                    entry: ContextWindowApi.entry;
                     request <=> ContextWindowApi.request;
                     response <=> ContextWindowApi.response;
                 }
