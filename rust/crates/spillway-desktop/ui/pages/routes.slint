@@ -1,16 +1,13 @@
-// D-3 Route 與群組(CHG-20261204-01 T1 建立的佔位)。歸屬:D-3 Route 與群組 的分頁 CHG——只有該 CHG 修改本檔與 ui/pages/routes/**。
+// D-3 Route 與群組(CHG-20261207-02)。歸屬:D-3 Route 與群組 的分頁 CHG——只有該 CHG 修改本檔與 ui/pages/routes/**。
 // 契約(design D48):本檔匯出 `RoutesPage`(由外殼掛載,外殼只傳 title、note)與 `RoutesApi`(本頁的狀態與 callback,
-// Rust 控制器以 `ui.global::<RoutesApi>()` 存取)。外殼與 widgets 凍結;需要改共用檔時停下交協調 session。
-import { PagePlaceholder } from "../widgets/placeholder.slint";
+// Rust 控制器以 `ui.global::<RoutesApi>()` 存取)。mockup:docs/ui/desktop/Routes.dc.html。
+import { RoutesApi } from "routes/api.slint";
+import { RoutesBody } from "routes/page.slint";
 
-export global RoutesApi {
-}
+export { RoutesApi }
 
 export component RoutesPage inherits Rectangle {
     in property <string> title;
     in property <string> note;
-    PagePlaceholder {
-        title: root.title;
-        note: root.note;
-    }
+    RoutesBody { }
 }
