@@ -340,9 +340,12 @@ fn follow_adds_new_events_and_keeps_the_selection() {
     let (r, w) = seeded("follow");
     assert!(r.api().get_follow(), "預設開啟");
     r.api().invoke_row_selected(1);
+    r.settle();
+    let scrolled = r.api().get_scroll_tick();
     w.write(&group("b"), &[]).unwrap();
     mock_elapsed_time(Duration::from_millis(1100));
     r.until_messages(&[GROUP_B, CLI_TIMEOUT, CLI_BAD, CLI_OK, GROUP_A]);
+    assert_eq!(r.api().get_scroll_tick(), scrolled + 1, "捲回最上面");
     assert_eq!(r.api().get_selected(), 2, "同一筆事件往下移一列");
     assert_eq!(r.api().get_detail().message, CLI_BAD);
 
@@ -357,6 +360,23 @@ fn follow_adds_new_events_and_keeps_the_selection() {
     w.write(&group("a"), &[]).unwrap();
     r.click("跟隨最新");
     r.until("重新開啟後立即更新", |r| r.messages().len() == 7);
+}
+
+/// 定時檢查的結果還沒送回就關閉「跟隨最新」:清單不動;重新開啟時補上。
+#[test]
+fn result_arriving_after_follow_is_off_is_dropped() {
+    let (r, w) = seeded("follow-off-late");
+    r.settle();
+    let (before, scrolled) = (r.messages(), r.api().get_scroll_tick());
+    w.write(&group("b"), &[]).unwrap();
+    mock_elapsed_time(Duration::from_millis(1100));
+    let late = r.jobs.recv_timeout(Duration::from_secs(5)).unwrap();
+    r.click("跟隨最新");
+    late();
+    r.settle();
+    assert_eq!((r.messages(), r.api().get_scroll_tick()), (before, scrolled));
+    r.click("跟隨最新");
+    r.until_messages(&[GROUP_B, CLI_TIMEOUT, CLI_BAD, CLI_OK, GROUP_A]);
 }
 
 /// 同一毫秒、內容相同的事件:選到點的那一列,加入新事件後仍是同一列。
