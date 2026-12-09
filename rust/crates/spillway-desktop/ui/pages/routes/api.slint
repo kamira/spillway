@@ -1,0 +1,159 @@
+// D-3 Route 與群組:本頁的型別與 RoutesApi(CHG-20261207-02)。歸屬:D-3 的分頁 CHG。
+// 狀態只由 Rust 控制器設定;輸入中的文字(typed-*)與核取方塊雙向連結,控制器讀取後寫回。
+import { ViewState } from "../../widgets/empty_state.slint";
+
+export enum RoutesView { none, route, group, create }
+
+export enum RoutesDialogKind { none, unsaved, confirm }
+
+export struct RoutesCard {
+    id: string,
+    kind: string,
+    // 剩餘額度或冷卻期限
+    remaining: string,
+    cooling: bool,
+    disabled: bool,
+    unsorted: bool,
+    // chat route 的 CLI 成員
+    unused: bool,
+    efforts: [string],
+    effort: int,
+    weight: int,
+}
+
+export struct RoutesSlot {
+    title: string,
+    cards: [RoutesCard],
+}
+
+export struct RoutesPreview {
+    id: string,
+    kind: string,
+    disabled: bool,
+}
+
+export struct RoutesDryLine {
+    label: string,
+    text: string,
+}
+
+export global RoutesApi {
+    // ---- 左側清單
+    in-out property <ViewState> list-state: ViewState.loading;
+    in-out property <string> list-message;
+    in-out property <[string]> filters: ["全部"];
+    in-out property <int> filter: 0;
+    in-out property <[string]> routes;
+    in-out property <string> selected;
+
+    // ---- 右側
+    in-out property <RoutesView> view;
+    in-out property <string> title;
+    in-out property <string> notice;
+    in-out property <bool> notice-error;
+    // 內容已在別處變更:提供捨棄並重新載入
+    in-out property <bool> notice-reload;
+    in-out property <bool> busy;
+    // 寫入中或對話框開啟:輸入欄唯讀
+    out property <bool> locked: root.busy || root.dialog != RoutesDialogKind.none;
+    in-out property <bool> dirty;
+    in-out property <string> note;
+    in-out property <bool> can-undo;
+    in-out property <bool> can-restore;
+
+    // ---- route 設定與 slot
+    in-out property <string> target;
+    in-out property <string> order-source;
+    in-out property <int> mode;
+    in-out property <bool> precheck;
+    in-out property <int> record;
+    in-out property <[string]> tags;
+    in-out property <string> typed-tags;
+    in-out property <[RoutesSlot]> slots;
+    in-out property <[string]> move-targets;
+
+    // ---- 試算結果;沒有列就不顯示
+    in-out property <[RoutesDryLine]> dry-lines;
+    // 有新結果時變動:頁面捲到結果
+    in-out property <int> dry-token;
+
+    // ---- 群組編輯與新增 route(模式、tag、記錄 context、預估額度檢查與 slot 編輯共用)
+    in-out property <string> form-name;
+    // 編輯既有群組:名稱不可改
+    in-out property <bool> form-locked;
+    in-out property <[string]> form-all;
+    in-out property <[string]> form-any;
+    in-out property <[string]> form-none;
+    in-out property <string> typed-all;
+    in-out property <string> typed-any;
+    in-out property <string> typed-none;
+    in-out property <string> preview-title;
+    in-out property <[RoutesPreview]> preview;
+    in-out property <string> used-by;
+    in-out property <bool> form-by-tags;
+    in-out property <[string]> form-groups;
+    in-out property <int> form-group;
+
+    // ---- 對話框
+    in-out property <RoutesDialogKind> dialog;
+    in-out property <string> dialog-title;
+    in-out property <string> dialog-text;
+    in-out property <string> dialog-confirm;
+
+    // 變動時頁面取回焦點(被移動或移除的元件帶走焦點後,快捷鍵仍有效)
+    in-out property <int> focus-token;
+
+    callback retry();
+    callback pick-filter(int);
+    callback select(string);
+    callback move-selection(int);
+    callback reload();
+    callback save();
+    callback undo();
+    callback restore-default();
+    callback delete-route();
+    callback open-member(string);
+
+    callback pick-mode(int);
+    callback pick-record(int);
+    callback settings-edited();
+    callback typed();
+    callback add-tag();
+    callback remove-tag(int);
+
+    callback pick-effort(string, int);
+    callback pick-weight(string, int);
+    // 「移到…」:0 是新 slot,其後依序是各 slot
+    callback pick-move(string, int);
+    // 移到第 to 個 slot 之前
+    callback move-slot(int, int);
+
+    // 拖曳:內容只在程式內有效,不接受其他程式拖進來的資料
+    pure callback card-data(string) -> data-transfer;
+    pure callback slot-data(string) -> data-transfer;
+    pure callback is-card(data-transfer) -> bool;
+    pure callback is-slot(data-transfer) -> bool;
+    // 放到 slot 內第 before 張之前;-1 是最後
+    callback drop-card(data-transfer, int, int);
+    callback drop-new(data-transfer);
+    callback drop-slot(data-transfer, int);
+
+    callback dry-run();
+    callback close-dry-run();
+
+    callback new-route();
+    callback new-group();
+    callback edit-group();
+    callback delete-group();
+    callback cancel-form();
+    callback form-typed();
+    callback form-add-tags();
+    // 第一個參數:0 全部包含、1 任一包含、2 排除
+    callback form-remove-tag(int, int);
+    callback pick-target(bool);
+    callback pick-form-group(int);
+
+    callback dialog-confirmed();
+    callback dialog-discarded();
+    callback dialog-canceled();
+}
