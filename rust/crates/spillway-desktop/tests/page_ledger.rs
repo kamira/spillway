@@ -670,3 +670,44 @@ fn smallest_window_keeps_everything_reachable() {
     let bottom = r.absolute_position().y + r.size().height;
     assert!(r.size().height >= 60.0 && bottom <= 374.0, "捲到底看得到整個回應:高 {}、底 {bottom}", r.size().height);
 }
+
+#[test]
+fn long_error_leaves_room_for_the_pane() {
+    let a = App::start("long-error", |c| {
+        many(c, 60);
+        payload(c, 60, "請求內容", Some("回應內容"));
+        c.execute("UPDATE usage_ledger SET error = ?1 WHERE id = 60", ["錯誤內容 ".repeat(400)]).unwrap();
+    });
+    a.select("r60");
+    let r = a.by(AccessibleRole::TextInput, "請求");
+    assert!(r.size().height >= 60.0 && r.absolute_position().y + r.size().height <= 654.0, "{:?} {:?}", r.absolute_position(), r.size());
+}
+
+/// 視窗變窄時核取方塊換位置;焦點原本在它上面,F5 仍要有作用。
+#[test]
+fn f5_works_after_the_focused_checkbox_moves() {
+    let a = App::start_with("narrow-focus", Rc::new(|_, _| {}), |c| many(c, 120));
+    // 以 Tab 把焦點移到核取方塊(點擊不會給它焦點):空白鍵勾得起來就是到了,再按一次取消
+    let mut found = false;
+    for _ in 0..20 {
+        a.key(Key::Tab);
+        a.key(Key::Space);
+        if a.api().get_fallback_only() {
+            a.key(Key::Space);
+            found = true;
+            break;
+        }
+        a.key(Key::Escape);
+    }
+    assert!(found && !a.api().get_fallback_only(), "Tab 到得了核取方塊");
+    a.api().invoke_page_step(1);
+    a.settle();
+    let before = a.names();
+    a.ui.window().set_size(LogicalSize::new(640.0, 680.0));
+    a.settle();
+    add(&a.conn, 500, NOW - 1, "fresh", None, "ok");
+    a.until("總筆數", |a| a.has("共 121 筆,第 51–100 筆"));
+    assert_eq!(a.names(), before);
+    a.key(Key::F5);
+    assert_ne!(a.names(), before, "F5 重新整理");
+}

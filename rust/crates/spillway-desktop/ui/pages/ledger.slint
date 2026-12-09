@@ -103,6 +103,14 @@ export component LedgerPage inherits Rectangle {
     background: Theme.surface;
     // 篩選列放不下核取方塊時,改放標題列
     property <bool> narrow: self.width < 720px;
+    property <bool> check-focused;
+    // 核取方塊換位置是換成另一個元件:焦點原本在它上面時交回頁面,否則 F5 沒有作用
+    changed narrow => {
+        if root.check-focused {
+            root.check-focused = false;
+            keys.focus();
+        }
+    }
 
     keys := FocusScope {
         init => {
@@ -184,7 +192,11 @@ export component LedgerPage inherits Rectangle {
                             overflow: elide;
                         }
 
-                        if root.narrow: FallbackCheck { }
+                        if root.narrow: FallbackCheck {
+                            changed has-focus => {
+                                root.check-focused = self.has-focus;
+                            }
+                        }
                     }
 
                     HorizontalLayout {
@@ -225,7 +237,11 @@ export component LedgerPage inherits Rectangle {
                             }
                         }
 
-                        if !root.narrow: FallbackCheck { }
+                        if !root.narrow: FallbackCheck {
+                            changed has-focus => {
+                                root.check-focused = self.has-focus;
+                            }
+                        }
                     }
 
                     Rectangle {

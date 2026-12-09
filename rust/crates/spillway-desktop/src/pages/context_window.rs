@@ -217,7 +217,10 @@ impl Win {
                 return;
             }
         };
-        self.id.set(view.id);
+        // 只在換筆時捲回開頭;定時重讀同一筆不動使用者的捲動位置
+        if self.id.replace(view.id) != view.id {
+            api.set_entry(api.get_entry().wrapping_add(1));
+        }
         let (Some(e), Some(at)) = (view.entry, view.at) else {
             self.clear();
             api.set_message(format!("找不到帳本列 #{}", view.id).into());
