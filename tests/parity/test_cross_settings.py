@@ -10,12 +10,14 @@ from __future__ import annotations
 import json
 import os
 import random
+import re
 import shutil
 import sqlite3
+import struct
 import subprocess
-import sys
 from pathlib import Path
 
+import httpx
 import pytest
 
 from tests.blackbox.harness import Serve, python_cmd
@@ -143,28 +145,58 @@ def test_both_refuse_to_export_suspected_secrets(tmp_path: Path) -> None:
 
 # ================================================================ 嚴格解析(T3)
 
-# 在另一個 Python 行程執行 `configio.load_yaml`(本檔不 import spillway);輸入 JSON `{名稱: 文字}`,輸出 `{名稱: 表示或 null}`。
-_LOAD = r"""
-import json, struct, sys
-from spillway import configio
+# 解析的結果由匯入 API 觀察。Python 版拒絕語法時只回一筆錯誤,原因是下列之一(`configio.load_yaml`);
+# 其他 422 是解析成功後的驗證,帶有 `_MODEL_ERROR` 的字樣。兩者都不符時測試失敗,不猜測。
+_SYNTAX_ERROR = re.compile(
+    r"(?:.*: )?(?:line \d+ column \d+: [^;]*|位置 \d+: 不允許的字元|語法錯誤|巢狀過深|無法解析的值\(\w+\)|頂層必須是 mapping|必須為 1|"
+    r"(?:鍵)?不可含孤立的代理字元|重複的鍵|不支援的節點)", re.S)
+_MODEL_ERROR = re.compile(
+    r"Extra inputs are not permitted|Field required|Input should be|should have at (?:least|most)|should match pattern|Value error|should be a valid|"
+    r"成員 .* 不存在|群組 .* 不存在|名稱|長度必須為|不可為 \. 或|不可含 /|不可含空白|NFC|重複的成員", re.S)
 
-def canon(v):
-    if v is None: return "~"
-    if v is True or v is False: return f"b{int(v)}"
-    if isinstance(v, int): return f"i{v}"
-    if isinstance(v, float): return "fnan" if v != v else "f" + struct.pack(">d", v).hex()
-    if isinstance(v, str): return "s" + v.encode().hex()
-    if isinstance(v, list): return "[" + ",".join(map(canon, v)) + "]"
-    return "{" + ",".join(f"{k.encode().hex()}={canon(x)}" for k, x in v.items()) + "}"
+# 把文件縮排成一個成員的 `params`;匯入後從資料庫讀回,就是 Python 版解析出的值。
+_MEMBER = {"id": "m", "model_name": "m", "kind": "local", "provider": "p", "model": "x"}
+_LINE_BREAK = re.compile("(\r\n|[\r\n\x85\u2028\u2029])")
 
-out = {}
-for name, text in json.load(open(sys.argv[1], encoding="utf-8")).items():
-    try:
-        out[name] = canon(configio.load_yaml(text))
-    except configio.ConfigSyntaxError:
-        out[name] = None
-json.dump(out, open(sys.argv[2], "w", encoding="utf-8"))
-"""
+
+def _as_params(text: str) -> str:
+    head = "version: 1\ndeployments:\n- " + "  ".join(f"{k}: {v}\n" for k, v in _MEMBER.items()) + "  params:\n"
+    return head + "    " + _LINE_BREAK.sub(lambda m: m[0] + "    ", text) + "\n"
+
+
+def _canon(v: object) -> str:
+    """與 Rust 測試的 `canon` 相同;mapping 依鍵排序(資料庫不保留順序)。"""
+    if v is None:
+        return "~"
+    if isinstance(v, bool):
+        return f"b{int(v)}"
+    if isinstance(v, int):
+        return f"i{v}"
+    if isinstance(v, float):
+        return "fnan" if v != v else "f" + struct.pack(">d", v).hex()
+    if isinstance(v, str):
+        return "s" + v.encode().hex()
+    if isinstance(v, list):
+        return "[" + ",".join(map(_canon, v)) + "]"
+    assert isinstance(v, dict)
+    return "{" + ",".join(sorted(f"{k.encode().hex()}={_canon(x)}" for k, x in v.items())) + "}"
+
+
+def _python_accepts(c: httpx.Client, text: str, *, dry_run: bool) -> tuple[bool, bool]:
+    """(語法被接受, 已匯入)。"""
+    r = c.post("/api/config/import", params={"mode": "merge", "dry_run": str(dry_run).lower()},
+               content=text.encode(), headers={"Content-Type": "application/yaml"})
+    if r.status_code == 200:
+        return True, not dry_run
+    if r.status_code == 409:  # 套用時違反 provider 的成員數上限
+        return True, False
+    assert r.status_code == 422, (r.status_code, r.text, text)
+    message = r.json()["error"]["message"]
+    if _SYNTAX_ERROR.fullmatch(message):
+        return False, False
+    assert _MODEL_ERROR.search(message), f"無法分辨的錯誤 {message!r}:{text!r}"
+    return True, False
+
 
 # Rust 版比 Python 版嚴的項目,只有這兩種;以 Rust 錯誤的原因辨認。
 STRICTER_REASONS = {"不支援 % 指示詞", "數字超出範圍"}
@@ -207,23 +239,30 @@ def test_parser_agrees_with_python(tmp_path: Path) -> None:
     small = ["version: 1\nv:\n  - a: b\n    c: [d, {e: f}]\n  - 'g h'\n", "version: 1\nv: |\n  a\n  b\nw: >-\n   c\n    d\n\n   e\nx: \"q\\n r\"\n",
              "version: 1\nv: {a: 1, 'b': [x, y: z], \"c\": ~}\nw:\n- 1\n- 2.5\n? k\n: - l\n", "version: 1\nv: plain text\n  more: no\nw: 'a\n  b'\n"]
     texts = [spec, golden, *small, *HAND_WRITTEN, *_mutants([spec, golden], 1500), *_mutants(small, 6000), *_mutants(HAND_WRITTEN, 6000)]
-    docs = {str(i): t for i, t in enumerate(texts)}
-    src, py_out, rust_out = tmp_path / "docs.json", tmp_path / "python.json", tmp_path / "rust.json"
+    docs = {f"raw{i}": t for i, t in enumerate(texts)} | {f"params{i}": _as_params(t) for i, t in enumerate(texts)}
+    src, rust_out = tmp_path / "docs.json", tmp_path / "rust.json"
     src.write_text(json.dumps(docs), encoding="utf-8")
-    subprocess.run([sys.executable, "-c", _LOAD, str(src), str(py_out)], check=True, timeout=900, env={**os.environ, "SPILLWAY_HOME": str(tmp_path / "home")})
     run_rust("cross_parse", docs=src, out=rust_out)
-    python = json.loads(py_out.read_text(encoding="utf-8"))
     rust = json.loads(rust_out.read_text(encoding="utf-8"))
-    both = stricter = refused = 0
-    for name, text in docs.items():
-        want, got = python[name], rust[name]
-        if want is None:
-            assert "error" in got, f"Python 拒絕、Rust 接受:{text!r}"
-            refused += 1
-        elif "error" in got:
-            assert got["error"] in STRICTER_REASONS, f"Rust 多拒絕({got['error']}):{text!r}"
-            stricter += 1
-        else:
-            assert got["ok"] == want, f"值不同:{text!r}"
-            both += 1
-    assert both > 2000 and refused > 2000 and stricter >= 2, (both, refused, stricter)
+    both = same_value = stricter = refused = 0
+    with Serve(tmp_path / "home", cmd=python_cmd(), control=False) as s, s.http() as c:
+        conn = sqlite3.connect(s.db_path)
+        for name, text in docs.items():
+            accepted, imported = _python_accepts(c, text, dry_run=name.startswith("raw"))
+            got = rust[name]
+            if not accepted:
+                assert "error" in got, f"Python 拒絕、Rust 接受:{text!r}"
+                refused += 1
+            elif "error" in got:
+                assert got["error"] in STRICTER_REASONS, f"Rust 多拒絕({got['error']}):{text!r}"
+                stricter += 1
+            else:
+                both += 1
+                if imported:
+                    params = json.loads(conn.execute("SELECT params FROM deployments WHERE id = 'm'").fetchone()[0])
+                    want = {"version": 1, "deployments": [{**_MEMBER, "params": params}]}
+                    assert got["ok"] == _canon(want), f"值不同:{text!r}"
+                    same_value += 1
+        conn.close()
+    print(f"都接受 {both}(其中比對值 {same_value})、都拒絕 {refused}、Rust 較嚴 {stricter}")
+    assert both > 4000 and same_value > 2000 and refused > 4000 and stricter >= 2, (both, same_value, refused, stricter)

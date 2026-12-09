@@ -343,7 +343,12 @@ fn canon(n: &Node) -> String {
         Node::Float(f) => format!("f{:016x}", f.to_bits()),
         Node::Str(s) => format!("s{}", hex(s)),
         Node::Seq(v) => format!("[{}]", v.iter().map(canon).collect::<Vec<_>>().join(",")),
-        Node::Map(m) => format!("{{{}}}", m.iter().map(|(k, v)| format!("{}={}", hex(k), canon(v))).collect::<Vec<_>>().join(",")),
+        Node::Map(m) => {
+            // Python 版經資料庫讀回,鍵已重新排序,所以不比對順序
+            let mut items: Vec<String> = m.iter().map(|(k, v)| format!("{}={}", hex(k), canon(v))).collect();
+            items.sort();
+            format!("{{{}}}", items.join(","))
+        }
     }
 }
 
