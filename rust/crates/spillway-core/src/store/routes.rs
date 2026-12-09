@@ -299,11 +299,13 @@ fn valid(problem: Option<&'static str>) -> RoutesResult<()> {
     problem.map_or(Ok(()), |p| Err(RoutesError::Invalid(p.into())))
 }
 
-fn check_tags<'a>(tags: impl IntoIterator<Item = &'a String>) -> RoutesResult<()> {
+/// tag 的長度規則;D-3 頁面與設定檔匯入共用。
+pub fn check_tags<'a>(tags: impl IntoIterator<Item = &'a String>) -> RoutesResult<()> {
     valid(tags.into_iter().any(|t| bad_length(t)).then_some("每個 tag 須為 1–200 字"))
 }
 
-fn check_selector(s: &Selector) -> RoutesResult<()> {
+/// 選擇器內每個 tag 的規則;D-3 頁面與設定檔匯入共用。
+pub fn check_selector(s: &Selector) -> RoutesResult<()> {
     check_tags(s.all.iter().chain(&s.any).chain(&s.none))
 }
 
@@ -554,6 +556,54 @@ pub fn delete_route(conn: &Connection, name: &str) -> RoutesResult<()> {
         0 => Err(RoutesError::NotFound(format!("route {name} "))),
         _ => Ok(()),
     }
+}
+
+// ---------------------------------------------------------------- 設定檔匯入(CHG-20261207-05)
+
+/// 匯入用:新增或取代群組的選擇器(Python `repo.save_group`)。
+pub fn upsert_group(conn: &Connection, group: &Group) -> RoutesResult<()> {
+    valid(group_name_problem(&group.name))?;
+    check_selector(&group.selector)?;
+    conn.execute(
+        "INSERT INTO groups (name, selector) VALUES (?1, ?2) ON CONFLICT(name) DO UPDATE SET selector = excluded.selector",
+        params![group.name, dumps(&group.selector)],
+    )?;
+    Ok(())
+}
+
+/// 匯入用:新增或整筆取代 route,含目標;順序以 `route.targets` 取代,空清單清除
+/// (Python `repo.save_route` 加 `replace_route_targets`)。與頁面的 `save_route` 不同:目標可改,
+/// 順序只檢查成員存在與不重複,不檢查是否在目標內,也不檢查群組是否存在(匯入在全部寫完後才檢查)。
+pub fn upsert_route(conn: &Connection, route: &Route) -> RoutesResult<()> {
+    valid(route_name_problem(&route.name))?;
+    check_tags(&route.settings.tags)?;
+    if let Target::Tags(s) = &route.target {
+        check_selector(s)?;
+    }
+    let mut seen = BTreeSet::new();
+    for t in &route.targets {
+        if !seen.insert(t.deployment.as_str()) {
+            return Err(RoutesError::Invalid(format!("成員 {} 重複出現", t.deployment)));
+        }
+        if conn.query_row("SELECT 1 FROM deployments WHERE id = ?1", [&t.deployment], |_| Ok(())).optional()?.is_none() {
+            return Err(RoutesError::Invalid(format!("成員 {} 不存在", t.deployment)));
+        }
+    }
+    let s = &route.settings;
+    conn.execute(
+        "INSERT INTO routes (name, target, mode, tags, record_context, budget_precheck) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(name) DO UPDATE SET target = excluded.target, mode = excluded.mode, tags = excluded.tags,
+           record_context = excluded.record_context, budget_precheck = excluded.budget_precheck",
+        params![route.name, dumps(&route.target), s.mode.as_str(), dumps(&s.tags), s.record_context, s.budget_precheck],
+    )?;
+    conn.execute("DELETE FROM route_targets WHERE route_name = ?1", [&route.name])?;
+    let mut st = conn.prepare(
+        "INSERT INTO route_targets (route_name, deployment_id, slot, position, effort, weight) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )?;
+    for t in &route.targets {
+        st.execute(params![route.name, t.deployment, t.slot, t.position, t.effort.map(Effort::as_str), t.weight.as_str()])?;
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------- 靜態順序(4.3、9.2.8)

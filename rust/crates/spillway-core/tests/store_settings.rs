@@ -602,3 +602,47 @@ fn cross_parse() {
         .collect();
     std::fs::write(env("SPILLWAY_CROSS_OUT"), serde_json::to_string(&out).unwrap()).unwrap();
 }
+
+/// 匯入的群組與 route 寫入(`routes::upsert_group`、`upsert_route`),與 Python `configio.apply` 比對。
+/// `SPILLWAY_CROSS_SPEC`:`{"groups": [{name, selector}], "routes": [{name, target, mode, tags, record_context,
+/// budget_precheck, targets: [[{deployment, effort, weight}]]}]}`,在一個交易內依序寫入。
+#[test]
+#[ignore = "由 tests/parity/test_cross_settings.py 驅動"]
+fn cross_upsert() {
+    use serde_json::Value;
+    use spillway_core::store::routes::{self, Effort, Group, Mode, Route, RouteSettings, RouteTarget, Selector, Target, Weight};
+    let strings = |v: &Value| -> Vec<String> { v.as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_owned()).collect() };
+    let selector = |v: &Value| Selector { all: strings(&v["all"]), any: strings(&v["any"]), none: strings(&v["none"]) };
+    let spec: Value = serde_json::from_str(&std::fs::read_to_string(env("SPILLWAY_CROSS_SPEC")).unwrap()).unwrap();
+    let mut conn = db::open(std::path::Path::new(&env("SPILLWAY_CROSS_DB"))).unwrap();
+    let tx = conn.transaction().unwrap();
+    for g in spec["groups"].as_array().unwrap() {
+        routes::upsert_group(&tx, &Group { name: g["name"].as_str().unwrap().into(), selector: selector(&g["selector"]) }).unwrap();
+    }
+    for r in spec["routes"].as_array().unwrap() {
+        let target = match r["target"].get("group") {
+            Some(g) => Target::Group(g.as_str().unwrap().into()),
+            None => Target::Tags(selector(&r["target"]["tags"])),
+        };
+        let mut targets = Vec::new();
+        for (slot, entries) in (1i64..).zip(r["targets"].as_array().unwrap()) {
+            for (position, e) in (0i64..).zip(entries.as_array().unwrap()) {
+                targets.push(RouteTarget {
+                    deployment: e["deployment"].as_str().unwrap().into(),
+                    slot,
+                    position,
+                    effort: e["effort"].as_str().map(|s| Effort::parse(s).unwrap()),
+                    weight: Weight::parse(e["weight"].as_str().unwrap()).unwrap(),
+                });
+            }
+        }
+        let settings = RouteSettings {
+            mode: Mode::parse(r["mode"].as_str().unwrap()).unwrap(),
+            tags: strings(&r["tags"]),
+            record_context: r["record_context"].as_bool(),
+            budget_precheck: r["budget_precheck"].as_bool().unwrap(),
+        };
+        routes::upsert_route(&tx, &Route { name: r["name"].as_str().unwrap().into(), target, settings, targets }).unwrap();
+    }
+    tx.commit().unwrap();
+}

@@ -266,3 +266,76 @@ def test_parser_agrees_with_python(tmp_path: Path) -> None:
         conn.close()
     print(f"都接受 {both}(其中比對值 {same_value})、都拒絕 {refused}、Rust 較嚴 {stricter}")
     assert both > 4000 and same_value > 2000 and refused > 4000 and stricter >= 2, (both, same_value, refused, stricter)
+
+
+# ================================================================ 匯入的群組與 route 寫入(T4)
+
+_IMPORT_TABLES = {"groups": "name", "routes": "name", "route_targets": "route_name, slot, position"}
+
+
+def _sel(all_: list[str] | None = None, any_: list[str] | None = None, none: list[str] | None = None) -> dict[str, list[str]]:
+    return {"all": all_ or [], "any": any_ or [], "none": none or []}
+
+
+def _e(dep: str, weight: str = "medium", effort: str | None = None) -> dict[str, object]:
+    return {"deployment": dep, "effort": effort, "weight": weight}
+
+
+def _import(s: Serve, doc: dict[str, object]) -> None:
+    # JSON 也是合法的 YAML,不必另寫輸出器
+    r = s.request("POST", "/api/config/import", params={"mode": "merge"}, content=json.dumps({"version": 1, **doc}, ensure_ascii=False).encode(),
+                  headers={"Content-Type": "application/yaml"})
+    assert r.status_code == 200, r.text
+
+
+def _import_rows(db: Path) -> dict[str, list[tuple[object, ...]]]:
+    conn = sqlite3.connect(db)
+    try:
+        return {t: conn.execute(f"SELECT * FROM {t} ORDER BY {order}").fetchall() for t, order in _IMPORT_TABLES.items()}
+    finally:
+        conn.close()
+
+
+def test_upsert_matches_python_import(tmp_path: Path) -> None:
+    """改 target、取代與清除順序、改設定、新建;群組先於 route 寫入,route 可參照同一份檔案的新群組。"""
+    members = [{"id": i, "model_name": i, "kind": "api", "provider": "openai", "model": "x", "tags": t}
+               for i, t in [("a", ["t"]), ("b", ["t", "u"]), ("c", ["u"]), ("中文-d", [])]]
+    first = {
+        "deployments": members,
+        "groups": {"g1": _sel(["t"]), "g2": _sel(any_=["u"])},
+        "routes": {
+            "keep": {"target": {"group": "g1"}, "targets": [[_e("a")], [_e("b", "high")]]},
+            "retarget": {"target": {"tags": _sel(["t"])}, "targets": [[_e("a"), _e("b", "low", "max")]]},
+            "clear": {"target": {"group": "g2"}, "mode": "task", "targets": [[_e("c")]]},
+        },
+    }
+    second = {
+        "groups": {"g2": _sel(["u"], none=["t"]), "新群組": _sel(any_=["t", "u"], none=["x"])},
+        "routes": {
+            "retarget": {"target": {"group": "新群組"}, "mode": "task", "tags": ["z", "a"], "record_context": False,
+                         "budget_precheck": True, "targets": [[_e("中文-d", "high", "none"), _e("c")], [_e("a", "low")]]},
+            "clear": {"target": {"group": "g2"}, "record_context": True},
+            "new": {"target": {"tags": _sel([], ["u"], ["t"])}, "targets": [[_e("b")]]},
+        },
+    }
+    with Serve(tmp_path / "home", cmd=python_cmd(), control=False) as s:
+        _import(s, first)
+        before = sqlite3.connect(s.db_path)
+        copy = sqlite3.connect(tmp_path / "rust.db")
+        before.backup(copy)
+        copy.close()
+        before.close()
+        _import(s, second)
+        want = _import_rows(s.db_path)
+
+    def route(name: str, r: dict[str, object]) -> dict[str, object]:
+        return {"name": name, "mode": "chat", "tags": [], "record_context": None, "budget_precheck": False, "targets": [], **r}
+
+    spec = {"groups": [{"name": n, "selector": sel} for n, sel in second["groups"].items()],
+            "routes": [route(n, r) for n, r in second["routes"].items()]}
+    (tmp_path / "spec.json").write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
+    run_rust("cross_upsert", db=tmp_path / "rust.db", spec=tmp_path / "spec.json")
+    got = _import_rows(tmp_path / "rust.db")
+    assert got == want
+    assert [r[0] for r in want["routes"]] == ["clear", "keep", "new", "retarget"]
+    assert not [t for t in want["route_targets"] if t[0] == "clear"], "未列 targets 時清除順序"
