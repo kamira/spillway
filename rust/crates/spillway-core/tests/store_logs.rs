@@ -348,6 +348,9 @@ fn prune_deletes_only_expired_log_files() {
     assert!(!left.iter().any(|n| n.starts_with("spillway-20261117")), "{left:?}");
     assert_eq!(left.len(), 8 + 2 - 2 + usize::from(cfg!(unix)), "{left:?}");
     assert_eq!(std::fs::read_to_string(outside).unwrap(), "keep");
+    // 天數大到算出西元前的日期時,不得把現有檔案當成過期
+    w.set_policy(LogPolicy { retention_days: 2_000_000, max_file_bytes: 1 << 20 });
+    assert_eq!(w.prune().unwrap(), 0);
     w.set_policy(LogPolicy { retention_days: 0, max_file_bytes: 1 << 20 });
     w.prune().unwrap();
     assert!(names(&d.0).contains(&"spillway-20261202-001.jsonl".to_owned()), "0 天視為 1 天:當日的檔案不刪");
@@ -548,6 +551,28 @@ fn export_writes_every_match_oldest_first() {
     assert!(export(&d.0, &f, &d.0.join("no-dir").join("x")).is_err());
 }
 
+/// 三種秘密經寫入端進檔,再匯出:日誌檔與匯出檔都找不到。
+#[test]
+fn written_and_exported_files_hold_no_secret() {
+    let d = Tmp::new("secrets");
+    let (w, _) = writer(&d.0, LogPolicy::default());
+    let custom = "my-custom-credential-value";
+    let secrets = ["sk-test-0000", "abcdef123456", custom];
+    for name in ["sk-test-0000".to_owned(), "Bearer abcdef123456".to_owned(), format!("m-{custom}")] {
+        w.write(&skipped(&name), &[custom]).unwrap();
+        w.write(&LogEvent::McpSessionClosed { group: name }, &[custom]).unwrap();
+    }
+    let out = d.0.join("out.jsonl");
+    assert_eq!(export(&d.0, &LogFilter::default(), &out).unwrap(), 6);
+    let files: Vec<PathBuf> = names(&d.0).iter().map(|n| logs_dir(&d.0).join(n)).chain([out]).collect();
+    assert_eq!(files.len(), 2);
+    for f in files {
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert_eq!(text.lines().filter(|l| l.contains(MASK)).count(), 6, "{text}");
+        secrets.iter().for_each(|s| assert!(!text.contains(s), "{f:?} 含 {s}"));
+    }
+}
+
 #[test]
 fn export_never_touches_log_files_or_neighbours() {
     let d = Tmp::new("export-safe");
@@ -555,11 +580,17 @@ fn export_never_touches_log_files_or_neighbours() {
     w.write(&closed(1), &[]).unwrap();
     let log = std::fs::read_dir(logs_dir(&d.0)).unwrap().next().unwrap().unwrap().path();
     let before = std::fs::read(&log).unwrap();
-    for dest in [log.clone(), logs_dir(&d.0).join("new.jsonl"), logs_dir(&d.0).join("..").join("logs").join("x")] {
+    let sub = logs_dir(&d.0).join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    for dest in [log.clone(), logs_dir(&d.0).join("new.jsonl"), logs_dir(&d.0).join("..").join("logs").join("x"), sub.join("x.jsonl")] {
         assert_eq!(export(&d.0, &LogFilter::default(), &dest).unwrap_err().kind(), std::io::ErrorKind::InvalidInput, "{dest:?}");
     }
     assert_eq!(std::fs::read(&log).unwrap(), before);
-    assert_eq!(std::fs::read_dir(logs_dir(&d.0)).unwrap().count(), 1);
+    assert_eq!(std::fs::read_dir(&sub).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(logs_dir(&d.0)).unwrap().count(), 2);
+    // 名稱以 logs 開頭的其他資料夾可以存
+    std::fs::create_dir(d.0.join("logs-backup")).unwrap();
+    assert_eq!(export(&d.0, &LogFilter::default(), &d.0.join("logs-backup").join("x.jsonl")).unwrap(), 1);
     // 使用者自己的同名 .tmp 不動
     std::fs::write(d.0.join("out.jsonl.tmp"), "使用者的檔案").unwrap();
     assert_eq!(export(&d.0, &LogFilter::default(), &d.0.join("out.jsonl")).unwrap(), 1);

@@ -4,7 +4,7 @@
 //! 讀檔全部在一條背景執行緒 `spillway-logs`(決策 6),結果經 `Dispatch` 回到 GUI 執行緒。每次改變條件就把查詢編號加一:
 //! 讀到一半的舊查詢自行停止,已送出的舊結果在 GUI 執行緒丟棄。跟隨最新時每秒檢查一次,只讀新增的部分(決策 7、8)。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -69,6 +69,8 @@ struct Shared {
     seq: AtomicU64,
     /// 已送出、背景還沒做完的定時檢查。
     polling: AtomicBool,
+    /// 關閉「跟隨最新」後丟棄過定時檢查的結果:畫面落後於背景執行緒,重新開啟時要整個重讀。
+    missed: AtomicBool,
     list: Mutex<List>,
 }
 
@@ -110,7 +112,7 @@ impl PageController for LogsController {
     fn attach(&self, ui: &MainWindow, ctx: &PageContext) {
         let (tx, rx) = mpsc::channel();
         let shared: Arc<Shared> = Arc::default();
-        let worker = Worker { dir: ctx.data_dir.clone(), dispatch: self.dispatch.clone(), ui: ui.as_weak(), shared: shared.clone() };
+        let worker = Worker { dir: ctx.data_dir.clone(), dispatch: self.dispatch.clone(), ui: ui.as_weak(), shared: shared.clone(), auto: Cell::new(false) };
         let api = ui.global::<LogsApi>();
         if let Err(e) = std::thread::Builder::new().name("spillway-logs".into()).spawn(move || worker.run(&rx)) {
             api.set_state(ViewState::Error);
@@ -192,6 +194,7 @@ impl Inner {
         let Some(ui) = self.ui.upgrade() else { return };
         let api = ui.global::<LogsApi>();
         let seq = self.shared.seq.fetch_add(1, Ordering::SeqCst) + 1;
+        self.shared.missed.store(false, Ordering::SeqCst);
         if api.get_state() != ViewState::Ready {
             api.set_state(ViewState::Loading);
             api.set_message("".into());
@@ -204,7 +207,12 @@ impl Inner {
     /// 跟隨最新時立即補上新事件。
     fn catch_up(&self) {
         let Some(ui) = self.ui.upgrade() else { return };
-        if ui.global::<LogsApi>().get_follow() && !self.shared.polling.swap(true, Ordering::SeqCst) {
+        if !ui.global::<LogsApi>().get_follow() {
+            return;
+        }
+        if self.shared.missed.load(Ordering::SeqCst) {
+            self.query();
+        } else if !self.shared.polling.swap(true, Ordering::SeqCst) {
             let _ = self.tx.send(Msg::Poll { seq: self.shared.seq() });
         }
     }
@@ -357,11 +365,15 @@ fn open_folder(ui: slint::Weak<MainWindow>, dir: PathBuf, dispatch: Dispatch, op
     });
 }
 
-/// 直接啟動檔案總管,不經 shell;參數只有資料夾路徑。
+/// 直接啟動檔案總管,不經 shell;參數只有資料夾路徑。一律加引號:檔案總管以逗號分隔參數,而標準函式庫只在有空白時加
+/// (Windows 路徑不會含引號)。
 #[cfg(windows)]
 fn open_in_explorer(dir: &Path) -> io::Result<()> {
     let root = std::env::var_os("SystemRoot").ok_or(io::ErrorKind::NotFound)?;
-    std::process::Command::new(Path::new(&root).join("explorer.exe")).arg(std::path::absolute(dir)?).spawn().map(drop)
+    let mut arg = std::ffi::OsString::from("\"");
+    arg.push(std::path::absolute(dir)?);
+    arg.push("\"");
+    std::os::windows::process::CommandExt::raw_arg(&mut std::process::Command::new(Path::new(&root).join("explorer.exe")), arg).spawn().map(drop)
 }
 
 #[cfg(not(windows))]
@@ -376,6 +388,8 @@ struct Worker {
     dispatch: Dispatch,
     ui: slint::Weak<MainWindow>,
     shared: Arc<Shared>,
+    /// 正在做定時檢查(不是使用者要求的查詢)。
+    auto: Cell<bool>,
 }
 
 /// 目前的查詢;`loaded` 為 `None` 表示上次讀取失敗,下次檢查時重讀。
@@ -404,6 +418,7 @@ impl Worker {
         let clock = LocalClock::new();
         let mut active: Option<Active> = None;
         while let Ok(msg) = rx.recv() {
+            self.auto.set(matches!(msg, Msg::Poll { .. }));
             match (msg, &clock) {
                 (Msg::Query { seq, filter }, Ok(clock)) => {
                     let loaded = self.load(clock, seq, &filter);
@@ -489,14 +504,18 @@ impl Worker {
         }
     }
 
-    /// 在 GUI 執行緒執行 `f`;查詢編號已改變時丟棄。
+    /// 在 GUI 執行緒執行 `f`;查詢編號已改變,或定時檢查的結果送到時「跟隨最新」已關閉,就丟棄。
     fn send(&self, seq: u64, f: impl FnOnce(&MainWindow, &Shared) + Send + 'static) {
-        let (ui, shared) = (self.ui.clone(), self.shared.clone());
+        let (ui, shared, auto) = (self.ui.clone(), self.shared.clone(), self.auto.get());
         (self.dispatch)(Box::new(move || {
             if let Some(ui) = ui.upgrade()
                 && shared.seq() == seq
             {
-                f(&ui, &shared);
+                if auto && !ui.global::<LogsApi>().get_follow() {
+                    shared.missed.store(true, Ordering::SeqCst);
+                } else {
+                    f(&ui, &shared);
+                }
             }
         }));
     }

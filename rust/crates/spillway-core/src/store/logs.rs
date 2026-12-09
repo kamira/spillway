@@ -520,10 +520,13 @@ fn list_files(data_dir: &Path) -> io::Result<Vec<FileId>> {
     Ok(v)
 }
 
+/// 100 年。再大會算出西元前的日期,[`date_of`] 取絕對值後變成未來,現有檔案會全部被當成過期。
+const MAX_RETENTION_DAYS: u32 = 36_500;
+
 /// 輪替與保存(spec 10.5.3;D-6 可調)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LogPolicy {
-    /// 保存天數;0 視為 1。
+    /// 保存天數;0 視為 1,超過 100 年視為 100 年。
     pub retention_days: u32,
     pub max_file_bytes: u64,
 }
@@ -595,7 +598,7 @@ impl LogWriter {
 
     /// 刪除過期的日誌檔,回傳刪除的檔數。只刪 `logs/` 內檔名完全符合格式的一般檔案;個別檔案刪不掉時繼續,最後回報第一個錯誤。
     pub fn prune(&self) -> io::Result<usize> {
-        let days = self.state.lock().unwrap_or_else(PoisonError::into_inner).policy.retention_days.max(1);
+        let days = self.state.lock().unwrap_or_else(PoisonError::into_inner).policy.retention_days.clamp(1, MAX_RETENTION_DAYS);
         let oldest = date_of((self.clock)() - i64::from(days) * 86_400_000);
         let (mut n, mut failed) = (0, None);
         for id in list_files(&self.data_dir)?.into_iter().filter(|id| id.date < oldest) {
@@ -868,10 +871,10 @@ pub fn count_by_ledger_id(data_dir: &Path, ledger_id: i64) -> io::Result<usize> 
 }
 
 /// 把全部符合的事件原樣寫到 `dest`(舊到新;已存在則取代),回傳筆數。先寫暫存檔再改名,失敗不留下半個檔案。
-/// `dest` 在 `logs/` 內時回 `InvalidInput`,以免蓋掉日誌檔。
+/// `dest` 在 `logs/`(含子資料夾)內時回 `InvalidInput`,以免蓋掉日誌檔。
 pub fn export(data_dir: &Path, filter: &LogFilter, dest: &Path) -> io::Result<usize> {
     let parent = dest.parent().map(fs::canonicalize).transpose()?;
-    if parent.is_some() && parent == fs::canonicalize(logs_dir(data_dir)).ok() {
+    if parent.zip(fs::canonicalize(logs_dir(data_dir)).ok()).is_some_and(|(p, logs)| p.starts_with(logs)) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "不能存到日誌資料夾,請選其他位置"));
     }
     let mut tmp = dest.as_os_str().to_owned();

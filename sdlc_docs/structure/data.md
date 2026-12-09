@@ -186,7 +186,7 @@ Rust 版的閘道事件寫在 `<資料目錄>/logs/spillway-YYYYMMDD-NNN.jsonl`,
 | `ledger_id` | 整數,可省略 | `usage_ledger` 的列 id;不是外鍵,該列可能已不存在 |
 
 - 保存:預設 14 天、單檔 10 MB;`desktop.json` 的 `log_retention_days`(1–365)與 `log_max_file_mb`(1–100)可覆寫,缺少或超出範圍時用預設值。
-- 匯出檔與日誌檔格式相同,由使用者選位置;不得寫進 `logs/`。
+- 匯出檔與日誌檔格式相同,由使用者選位置;不得寫進 `logs/` 或其子資料夾。
 
 ## JSON 欄位形狀
 
