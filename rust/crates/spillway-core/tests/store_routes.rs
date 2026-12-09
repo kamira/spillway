@@ -728,3 +728,87 @@ fn cross_dry_run() {
     }
     std::fs::write(out, Value::Object(all).to_string()).unwrap();
 }
+
+// ---------------------------------------------------------------- 匯入用(CHG-20261207-05)
+
+fn target_row(id: &str, slot: i64, position: i64, weight: Weight) -> RouteTarget {
+    RouteTarget { deployment: id.into(), slot, position, effort: None, weight }
+}
+
+fn route_of(name: &str, target: routes::Target, targets: Vec<RouteTarget>) -> Route {
+    Route { name: name.into(), target, settings: settings(), targets }
+}
+
+#[test]
+fn upsert_group_creates_or_replaces_the_selector() {
+    let mut h = Home::new("upsert-group");
+    h.write(|c| upsert_group(c, &Group { name: "g".into(), selector: sel(&["a"], &[], &[]) })).unwrap();
+    h.write(|c| upsert_group(c, &Group { name: "g".into(), selector: sel(&[], &["中文"], &["x"]) })).unwrap();
+    assert_eq!(h.text("SELECT selector FROM groups"), r#"{"all": [], "any": ["中文"], "none": ["x"]}"#);
+    assert_eq!(h.count("groups"), 1);
+    for bad in [Group { name: "all".into(), selector: sel(&[], &[], &[]) }, Group { name: "h".into(), selector: sel(&[""], &[], &[]) }] {
+        assert!(matches!(h.write(|c| upsert_group(c, &bad)), Err(RoutesError::Invalid(_))), "{bad:?}");
+    }
+    assert_eq!(h.count("groups"), 1);
+}
+
+#[test]
+fn upsert_route_replaces_the_target_settings_and_order() {
+    let mut h = Home::new("upsert-route");
+    for id in ["a", "b", "c"] {
+        h.member(id, "api", &["t"]);
+    }
+    h.write(|c| create_route(c, "r", &tagged(&["t"]), &settings())).unwrap();
+    h.write(|c| save_route(c, &load_route(c, "r")?, &settings(), Some(&[vec![entry("a")], vec![entry("b")]]))).unwrap();
+
+    // 目標改成尚不存在的群組,順序取代;群組是否存在由匯入在最後檢查
+    let s = RouteSettings { mode: Mode::Chat, tags: v(&["z", "y"]), record_context: Some(false), budget_precheck: true };
+    let next = Route {
+        settings: s.clone(),
+        ..route_of("r", routes::Target::Group("later".into()), vec![target_row("c", 1, 0, Weight::High), target_row("a", 1, 1, Weight::Low)])
+    };
+    h.write(|c| upsert_route(c, &next)).unwrap();
+    let got = h.write(|c| load_route(c, "r")).unwrap();
+    assert_eq!(got, next);
+    assert_eq!(h.text("SELECT target FROM routes"), r#"{"group": "later"}"#);
+    assert_eq!(h.text("SELECT tags FROM routes"), r#"["z", "y"]"#);
+
+    // 不在目標內的成員也接受(與 Python 版匯入相同);空清單清除順序
+    h.write(|c| upsert_route(c, &route_of("r", tagged(&["none-has-this"]), vec![target_row("b", 1, 0, Weight::Medium)]))).unwrap();
+    assert_eq!(h.count("route_targets"), 1);
+    h.write(|c| upsert_route(c, &route_of("r", tagged(&["t"]), vec![]))).unwrap();
+    assert_eq!(h.count("route_targets"), 0);
+
+    // 新建
+    h.write(|c| upsert_route(c, &route_of("new", tagged(&[]), vec![target_row("a", 1, 0, Weight::Medium)]))).unwrap();
+    assert_eq!(h.count("routes"), 2);
+}
+
+#[test]
+fn upsert_route_errors_leave_the_route_untouched() {
+    let mut h = Home::new("upsert-route-errors");
+    h.member("a", "api", &[]);
+    let base = route_of("r", tagged(&[]), vec![target_row("a", 1, 0, Weight::Medium)]);
+    h.write(|c| upsert_route(c, &base)).unwrap();
+    let cases = [
+        (route_of("r", tagged(&[]), vec![target_row("ghost", 1, 0, Weight::Medium)]), "成員 ghost 不存在"),
+        (route_of("r", tagged(&[]), vec![target_row("a", 1, 0, Weight::Medium), target_row("a", 2, 0, Weight::Low)]), "成員 a 重複出現"),
+        (route_of("r", routes::Target::Tags(sel(&[""], &[], &[])), vec![]), "每個 tag 須為 1–200 字"),
+        (route_of("a b", tagged(&[]), vec![]), "route 名稱不可含空白、/ 或 :"),
+        (Route { settings: RouteSettings { tags: v(&[""]), ..settings() }, ..route_of("r", tagged(&[]), vec![]) }, "每個 tag 須為 1–200 字"),
+    ];
+    for (route, why) in cases {
+        match h.write(|c| upsert_route(c, &route)) {
+            Err(RoutesError::Invalid(m)) => assert_eq!(m, why),
+            other => panic!("{route:?}: {other:?}"),
+        }
+    }
+    assert_eq!(h.write(|c| list_routes(c)).unwrap(), [base]);
+}
+
+#[test]
+fn the_shared_checks_are_public() {
+    assert!(check_selector(&sel(&["a"], &["b"], &["c"])).is_ok());
+    assert!(matches!(check_selector(&sel(&[], &[], &[&"x".repeat(201)])), Err(RoutesError::Invalid(_))));
+    assert!(check_tags(&v(&["a"])).is_ok() && check_tags(&v(&[""])).is_err());
+}
