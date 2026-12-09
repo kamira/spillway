@@ -1,0 +1,339 @@
+// D-3 群組編輯、新增 route、試算結果(CHG-20261207-02)。歸屬:D-3 的分頁 CHG。
+// mockup 沒有這三個畫面;版面依 CHG「## 畫面草稿」。
+import { Button, CheckBox, LineEdit } from "std-widgets.slint";
+import { Theme } from "../../theme.slint";
+import { Badge } from "../../widgets/badge.slint";
+import { Card } from "../../widgets/card.slint";
+import { FormRow } from "../../widgets/form_row.slint";
+import { RoutesApi, RoutesView } from "api.slint";
+import { RoutesMenu, RoutesTags } from "parts.slint";
+
+component Radio inherits Rectangle {
+    in property <string> text;
+    in property <bool> checked;
+    callback picked;
+    height: Theme.control-height;
+    width: caption.preferred-width + 30px;
+    accessible-role: radio-button;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => {
+        root.picked();
+    }
+    Rectangle {
+        x: 2px;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        border-width: root.checked ? 5px : 1px;
+        border-color: root.checked || fs.has-focus ? Theme.accent : Theme.muted;
+        background: Theme.surface;
+    }
+
+    caption := Text {
+        x: 24px;
+        text: root.text;
+        color: Theme.ink;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    fs := FocusScope {
+        key-pressed(e) => {
+            if e.text == " " {
+                root.picked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    TouchArea {
+        clicked => {
+            fs.focus();
+            root.picked();
+        }
+    }
+}
+
+component Conditions inherits VerticalLayout {
+    spacing: 10px;
+    FormRow {
+        label: "全部包含";
+        RoutesTags {
+            name: "全部包含";
+            tags: RoutesApi.form-all;
+            typed <=> RoutesApi.typed-all;
+            edited => {
+                RoutesApi.form-typed();
+            }
+            added => {
+                RoutesApi.form-add-tags();
+            }
+            removed(i) => {
+                RoutesApi.form-remove-tag(0, i);
+            }
+        }
+    }
+
+    FormRow {
+        label: "任一包含";
+        RoutesTags {
+            name: "任一包含";
+            tags: RoutesApi.form-any;
+            typed <=> RoutesApi.typed-any;
+            edited => {
+                RoutesApi.form-typed();
+            }
+            added => {
+                RoutesApi.form-add-tags();
+            }
+            removed(i) => {
+                RoutesApi.form-remove-tag(1, i);
+            }
+        }
+    }
+
+    FormRow {
+        label: "排除";
+        RoutesTags {
+            name: "排除";
+            tags: RoutesApi.form-none;
+            typed <=> RoutesApi.typed-none;
+            edited => {
+                RoutesApi.form-typed();
+            }
+            added => {
+                RoutesApi.form-add-tags();
+            }
+            removed(i) => {
+                RoutesApi.form-remove-tag(2, i);
+            }
+        }
+    }
+
+    Text {
+        text: RoutesApi.preview-title;
+        color: Theme.muted;
+    }
+
+    for m in RoutesApi.preview: HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        padding-left: 12px;
+        Text {
+            text: m.id;
+            color: Theme.ink;
+            vertical-alignment: center;
+        }
+
+        Badge {
+            text: m.kind;
+        }
+
+        if m.disabled: Badge {
+            text: "停用";
+        }
+    }
+}
+
+// route 的設定;slot 編輯與新增 route 共用
+export component RoutesSettingsForm inherits VerticalLayout {
+    spacing: 10px;
+    FormRow {
+        label: "模式";
+        RoutesMenu {
+            name: "模式";
+            width: 120px;
+            options: ["chat", "task"];
+            index: RoutesApi.mode;
+            picked(i) => {
+                RoutesApi.pick-mode(i);
+            }
+        }
+
+        Rectangle { }
+    }
+
+    FormRow {
+        label: "Route tag";
+        RoutesTags {
+            name: "Route tag";
+            tags: RoutesApi.tags;
+            typed <=> RoutesApi.typed-tags;
+            edited => {
+                RoutesApi.typed();
+            }
+            added => {
+                RoutesApi.add-tag();
+            }
+            removed(i) => {
+                RoutesApi.remove-tag(i);
+            }
+        }
+    }
+
+    FormRow {
+        label: "記錄 context";
+        RoutesMenu {
+            name: "記錄 context";
+            width: 160px;
+            options: ["依全域預設", "記錄", "不記錄"];
+            index: RoutesApi.record;
+            picked(i) => {
+                RoutesApi.pick-record(i);
+            }
+        }
+
+        Rectangle { }
+    }
+
+    CheckBox {
+        text: "預估額度檢查";
+        checked <=> RoutesApi.precheck;
+        toggled => {
+            RoutesApi.settings-edited();
+        }
+    }
+}
+
+export component RoutesForm inherits Card {
+    property <bool> group: RoutesApi.view == RoutesView.group;
+    title: root.group ? "群組條件" : "route 設定";
+    FormRow {
+        label: "名稱";
+        if !RoutesApi.form-locked: LineEdit {
+            height: Theme.control-height;
+            accessible-label: "名稱";
+            text <=> RoutesApi.form-name;
+            placeholder-text: "建立後不可改";
+            read-only: RoutesApi.locked;
+            init => {
+                self.focus();
+            }
+            edited => {
+                RoutesApi.typed();
+            }
+        }
+
+        if RoutesApi.form-locked: Text {
+            text: RoutesApi.form-name + "(建立後不可改)";
+            color: Theme.muted;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+    }
+
+    if !root.group: FormRow {
+        label: "目標";
+        Radio {
+            text: "群組";
+            checked: !RoutesApi.form-by-tags;
+            picked => {
+                RoutesApi.pick-target(false);
+            }
+        }
+
+        if !RoutesApi.form-by-tags: RoutesMenu {
+            name: "目標群組";
+            width: 180px;
+            options: RoutesApi.form-groups;
+            index: RoutesApi.form-group;
+            placeholder: "請選擇";
+            picked(i) => {
+                RoutesApi.pick-form-group(i);
+            }
+        }
+
+        Radio {
+            text: "tag 條件";
+            checked: RoutesApi.form-by-tags;
+            picked => {
+                RoutesApi.pick-target(true);
+            }
+        }
+
+        Rectangle { }
+    }
+
+    if root.group || RoutesApi.form-by-tags: Conditions { }
+
+    if root.group && RoutesApi.form-locked: Text {
+        text: RoutesApi.used-by;
+        color: Theme.muted;
+        wrap: word-wrap;
+    }
+
+    if !root.group: RoutesSettingsForm { }
+
+    HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        if root.group && RoutesApi.form-locked: Button {
+            text: "刪除群組";
+            enabled: !RoutesApi.busy;
+            clicked => {
+                RoutesApi.delete-group();
+            }
+        }
+
+        Button {
+            text: "取消";
+            accessible-label: "取消編輯";
+            enabled: !RoutesApi.busy;
+            clicked => {
+                RoutesApi.cancel-form();
+            }
+        }
+
+        Button {
+            text: RoutesApi.form-locked ? "儲存" : "新增";
+            accessible-label: RoutesApi.form-locked ? "儲存群組" : "新增";
+            primary: true;
+            enabled: !RoutesApi.busy;
+            clicked => {
+                RoutesApi.save();
+            }
+        }
+    }
+}
+
+export component RoutesDryRun inherits Card {
+    title: "試算結果";
+    HorizontalLayout {
+        spacing: 10px;
+        Text {
+            text: "依已儲存的設定試算;不呼叫上游、不寫帳本。slot 內依權重隨機抽選,每次順序可能不同。";
+            color: Theme.muted;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            wrap: word-wrap;
+        }
+
+        Button {
+            text: "關閉";
+            accessible-label: "關閉試算結果";
+            clicked => {
+                RoutesApi.close-dry-run();
+            }
+        }
+    }
+
+    for l in RoutesApi.dry-lines: HorizontalLayout {
+        spacing: 8px;
+        Text {
+            width: 70px;
+            text: l.label;
+            color: Theme.muted;
+        }
+
+        Text {
+            text: l.text;
+            color: Theme.ink;
+            horizontal-stretch: 1;
+            wrap: word-wrap;
+        }
+    }
+}
