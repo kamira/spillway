@@ -29,6 +29,7 @@ const KEY: &str = "sk-test-PAGEMEMBERS-0001";
 const KEY2: &str = "sk-test-PAGEMEMBERS-0002";
 
 /// 可切換成失敗的記憶體認證管理員;測試與控制器共用同一份。項目名稱同 Windows,不分大小寫。
+/// 只模擬看得到的那一個:真實 Windows 寫入只差大小寫的項目時兩者並存,只顯示其一(ACC-20261207-01 第 2 輪實測)。
 #[derive(Clone, Default)]
 struct Creds {
     mem: Arc<MemoryCredentials>,
