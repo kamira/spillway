@@ -1040,9 +1040,9 @@ fn failed_commit_after_the_key_was_written_is_reported() {
     assert!(app.message().starts_with("金鑰已更新"), "{}", app.message());
     assert!(!app.message().contains("再按一次"), "{}", app.message());
     assert!(app.creds.is("keyring:spillway:a", KEY));
+    assert_eq!(app.api().get_key_status(), "已儲存");
 
     app.type_in("對外模型名", "edited");
-    app.press("更換…");
     app.type_in("新金鑰", KEY2);
     app.press("套用");
     assert!(app.message().contains("成員設定未儲存,請再按一次「套用」"), "{}", app.message());
@@ -1093,8 +1093,45 @@ fn toggle_does_not_hide_a_change_made_elsewhere() {
 }
 
 #[test]
+fn key_pasted_into_an_ordinary_field_is_rejected_without_echo() {
+    let app = start("pasted", &[]);
+    app.press("新增成員");
+    app.pick("供應商", "litellm");
+    app.pick("模型", "其他(手動輸入)");
+    let fields = [("名稱", "a"), ("對外模型名", "m"), ("LiteLLM provider", "openai"), ("模型 id", "x"), ("Tag", "t")];
+    for (label, good) in fields {
+        app.type_in(label, good);
+    }
+    for (label, good) in fields {
+        app.type_in(label, KEY);
+        app.press("套用");
+        assert!(app.message().contains("疑似金鑰"), "{label}");
+        assert!(!app.message().contains(KEY), "{label} 的訊息含金鑰");
+        assert_eq!(app.count("deployments"), 0, "{label}");
+        app.type_in(label, good);
+    }
+    app.assert_absent(KEY);
+    app.press("套用");
+    assert_eq!(app.message(), "已套用");
+}
+
+#[test]
+fn existing_value_that_looks_like_a_key_does_not_block_other_edits() {
+    // 別處(Python 版)寫入的成員:沒改的欄位不擋
+    let m = Member { model_name: KEY.into(), tags: vec![KEY2.into()], ..api_member("sk-test-name") };
+    let app = start("oldlook", &[m]);
+    app.select("sk-test-name");
+    app.type_in("Tag", &format!("{KEY2}, new"));
+    app.press("套用");
+    assert_eq!(app.message(), "已套用");
+    app.type_in("Tag", "sk-test-another");
+    app.press("套用");
+    assert!(app.message().contains("疑似金鑰"));
+}
+
+#[test]
 fn commas_are_accepted_only_as_thousands_separators() {
-    let app = start("comma", &[api_member("a")]);
+    let app = start("thousands", &[api_member("a")]);
     app.select("a");
     for bad in ["1,5", "1,50", "1,0000", ",100", "1.5,000", "1234,567"] {
         app.type_in("上限(美元)", bad);
