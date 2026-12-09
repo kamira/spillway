@@ -9,7 +9,9 @@ use std::io;
 const TITLE_UNITS: usize = 63;
 const BODY_UNITS: usize = 255;
 
-/// 顯示一則通知。送出後返回,不等通知消失,可在 GUI 執行緒呼叫。**內容不得含金鑰或 token**(通知會留在 Windows 的通知中心)。
+/// 顯示一則通知。送出後返回,不等通知消失;但會等檔案總管接受,它沒有回應時呼叫端跟著等,所以請在背景執行緒呼叫。
+/// 同時送多則時,後面的可能還沒顯示就被移除,請合併成一則。通知顯示期間結束程式,可能殘留圖示。
+/// **內容不得含金鑰或 token**(通知會留在 Windows 的通知中心)。
 /// 標題或內文為空、含 NUL 時回 `InvalidInput`。
 pub fn notify(title: &str, body: &str) -> io::Result<()> {
     let msg = Message { title: field::<{ TITLE_UNITS + 1 }>(title)?, body: field::<{ BODY_UNITS + 1 }>(body)? };
