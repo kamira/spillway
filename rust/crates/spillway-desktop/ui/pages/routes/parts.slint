@@ -1,0 +1,324 @@
+// D-3 Route 與群組頁自用的小元件(CHG-20261207-02)。歸屬:D-3 的分頁 CHG。
+// RoutesMenu 取代標準 ComboBox:標準元件選取後會切斷 current-index 的繫結,之後復原或重新載入時顯示不會更新。
+import { Button, LineEdit, ScrollView } from "std-widgets.slint";
+import { Theme } from "../../theme.slint";
+import { RoutesApi } from "api.slint";
+
+export component RoutesMenu inherits Rectangle {
+    in property <string> name;
+    in property <[string]> options;
+    in property <int> index: -1;
+    // index 為 -1 時顯示的文字
+    in property <string> placeholder;
+    callback picked(int);
+    property <int> cursor;
+    property <bool> opened;
+    property <string> shown: root.index >= 0 && root.index < root.options.length ? root.options[root.index] : root.placeholder;
+    function open() {
+        root.cursor = max(0, root.index);
+        popup.show();
+    }
+    function choose(i: int) {
+        if i >= 0 && i < root.options.length {
+            popup.close();
+            fs.focus();
+            if i != root.index {
+                root.picked(i);
+            }
+        }
+    }
+    height: Theme.control-height;
+    min-width: 70px;
+    border-width: 1px;
+    border-color: fs.has-focus || root.opened ? Theme.accent : Theme.control-line;
+    border-radius: 4px;
+    background: ta.has-hover ? Theme.chrome : Theme.surface;
+    accessible-role: combobox;
+    accessible-label: root.name;
+    accessible-value: root.shown;
+    accessible-expandable: true;
+    accessible-expanded: root.opened;
+    accessible-action-expand => {
+        root.open();
+    }
+    accessible-action-default => {
+        root.open();
+    }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 6px;
+        Text {
+            text: root.shown;
+            color: Theme.ink;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+            accessible-role: none;
+        }
+
+        Text {
+            text: "\u{E70D}";
+            font-family: Theme.icons;
+            font-size: 10px;
+            color: Theme.muted;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    fs := FocusScope {
+        key-pressed(e) => {
+            if e.text == " " || e.text == Key.Return || e.text == Key.DownArrow {
+                root.open();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    ta := TouchArea {
+        clicked => {
+            fs.focus();
+            root.open();
+        }
+    }
+
+    popup := PopupWindow {
+        y: root.height + 2px;
+        width: max(root.width, 140px);
+        height: min(8, max(1, root.options.length)) * 30px + 8px;
+        close-policy: close-on-click-outside;
+        forward-focus: pfs;
+        Rectangle {
+            border-width: 1px;
+            border-color: Theme.control-line;
+            border-radius: 4px;
+            background: Theme.surface;
+            pfs := FocusScope {
+                focus-changed-event => {
+                    root.opened = self.has-focus;
+                }
+                key-pressed(e) => {
+                    if e.text == Key.DownArrow {
+                        root.cursor = min(root.options.length - 1, root.cursor + 1);
+                    } else if e.text == Key.UpArrow {
+                        root.cursor = max(0, root.cursor - 1);
+                    } else if e.text == Key.Return || e.text == " " {
+                        root.choose(root.cursor);
+                    } else if e.text == Key.Escape {
+                        popup.close();
+                        fs.focus();
+                    }
+                    // 選單開啟時,頁面的快捷鍵無效
+                    return accept;
+                }
+                ScrollView {
+                    x: 4px;
+                    y: 4px;
+                    width: parent.width - 8px;
+                    height: parent.height - 8px;
+                    VerticalLayout {
+                        alignment: start;
+                        for o[i] in root.options: Rectangle {
+                            height: 30px;
+                            border-radius: 3px;
+                            background: i == root.cursor ? Theme.row-selected : (ota.has-hover ? Theme.hover : transparent);
+                            accessible-role: list-item;
+                            accessible-label: o;
+                            accessible-item-index: i;
+                            accessible-item-selectable: true;
+                            accessible-item-selected: i == root.index;
+                            accessible-action-default => {
+                                root.choose(i);
+                            }
+                            Text {
+                                x: 8px;
+                                width: parent.width - 16px;
+                                text: o;
+                                color: Theme.ink;
+                                horizontal-alignment: left;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                accessible-role: none;
+                            }
+
+                            ota := TouchArea {
+                                clicked => {
+                                    root.choose(i);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// tag 清單:已加入的 tag 加上輸入欄;tag 可含逗號,所以不用逗號分隔。
+export component RoutesTags inherits FlexboxLayout {
+    in property <string> name;
+    in property <[string]> tags;
+    in-out property <string> typed;
+    callback edited();
+    callback added();
+    callback removed(int);
+    spacing: 6px;
+    for t[i] in root.tags: Rectangle {
+        width: min(260px, caption.preferred-width + 34px);
+        height: Theme.control-height;
+        border-radius: 4px;
+        background: Theme.neutral-bg;
+        accessible-role: text;
+        accessible-label: t;
+        caption := Text {
+            x: 8px;
+            width: parent.width - 34px;
+            text: t;
+            color: Theme.ink;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+
+        Rectangle {
+            x: parent.width - 26px;
+            width: 24px;
+            border-radius: 4px;
+            border-width: xfs.has-focus ? 1px : 0px;
+            border-color: Theme.accent;
+            background: xta.has-hover ? Theme.hover : transparent;
+            accessible-role: button;
+            accessible-label: "移除 " + root.name + " " + t;
+            accessible-action-default => {
+                root.removed(i);
+            }
+            Text {
+                text: "\u{E711}";
+                font-family: Theme.icons;
+                font-size: 10px;
+                color: Theme.muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+
+            xfs := FocusScope {
+                key-pressed(e) => {
+                    if e.text == " " || e.text == Key.Return {
+                        root.removed(i);
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
+
+            xta := TouchArea {
+                clicked => {
+                    root.removed(i);
+                }
+            }
+        }
+    }
+
+    LineEdit {
+        width: 190px;
+        height: Theme.control-height;
+        text <=> root.typed;
+        placeholder-text: "輸入 tag 後按 Enter";
+        read-only: RoutesApi.locked;
+        accessible-label: root.name;
+        edited => {
+            root.edited();
+        }
+        accepted => {
+            root.added();
+        }
+    }
+}
+
+// 頁內對話框:蓋住整頁、擋住底下的操作;Esc 等於取消。discard-text 為空時只有兩個按鈕。
+export component RoutesDialog inherits Rectangle {
+    in property <string> title;
+    in property <string> text;
+    in property <string> confirm-text;
+    in property <string> discard-text;
+    callback confirmed;
+    callback discarded;
+    callback canceled;
+    background: #00000040;
+    accessible-role: groupbox;
+    accessible-label: root.title;
+    TouchArea { }
+
+    FocusScope {
+        init => {
+            self.focus();
+        }
+        key-pressed(e) => {
+            if e.text == Key.Escape {
+                root.canceled();
+            }
+            // Tab 留給焦點切換;其他按鍵不往下傳。焦點離開對話框後,由控制器忽略頁面的操作
+            return e.text == Key.Tab || e.text == Key.Backtab ? reject : accept;
+        }
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 3;
+            width: min(440px, parent.width - 32px);
+            height: box.preferred-height;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Theme.control-line;
+            background: Theme.surface;
+            drop-shadow-blur: 24px;
+            drop-shadow-offset-y: 8px;
+            drop-shadow-color: #00000040;
+            box := VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                Text {
+                    text: root.title;
+                    font-size: 16px;
+                    font-weight: 600;
+                    color: Theme.ink;
+                    wrap: word-wrap;
+                }
+
+                Text {
+                    text: root.text;
+                    color: Theme.ink;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    Button {
+                        text: root.confirm-text;
+                        accessible-label: "確認" + root.confirm-text;
+                        primary: true;
+                        clicked => {
+                            root.confirmed();
+                        }
+                    }
+
+                    if root.discard-text != "": Button {
+                        text: root.discard-text;
+                        clicked => {
+                            root.discarded();
+                        }
+                    }
+
+                    Button {
+                        text: "取消";
+                        clicked => {
+                            root.canceled();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
