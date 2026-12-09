@@ -14,7 +14,6 @@ import os
 import shutil
 import sqlite3
 import subprocess
-import sys
 import unicodedata
 from collections.abc import Iterator
 from datetime import timedelta
@@ -23,7 +22,7 @@ from typing import Any
 
 import pytest
 
-from tests.blackbox.harness import Serve, child_env, python_cmd
+from tests.blackbox.harness import Serve, python_cmd
 from tests.parity.runner import second_impl_cmd
 
 REPO = Path(__file__).resolve().parents[2]
@@ -251,49 +250,57 @@ def _all_rows(db: Path) -> list[str]:
         conn.close()
 
 
-_PY_ACCEPTED = """
-import json
-from pydantic import ValidationError
-from spillway.api.admin.models import GroupIn, RouteIn, group_name_problem
-def ok(model, **kw):
-    try:
-        model(**kw)
-        return True
-    except ValidationError:
-        return False
-chars = [c for c in range(0x110000) if not 0xD800 <= c < 0xE000]
-print(json.dumps({
-    "group": [c for c in chars if group_name_problem("a" + chr(c)) is None
-              and ok(GroupIn, name="a" + chr(c), selector={})],
-    "route": [c for c in chars if ok(RouteIn, name="a" + chr(c), target={"group": "g"})],
-}))
-"""
+_CHARS = [c for c in range(0x110000) if not 0xD800 <= c < 0xE000]
+_BAD_CATEGORIES = {"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp", "Zs"}
+
+
+def _spec_group_char(c: int) -> bool:
+    """spec 9.2.5 允許接在 `a` 後面的單一字元(以執行測試的 Python 的 Unicode 版本判定,與受測的 Python 版相同)。"""
+    ch = chr(c)
+    return ch != "/" and unicodedata.category(ch) not in _BAD_CATEGORIES and unicodedata.is_normalized("NFC", "a" + ch)
+
+
+def _edges(chars: set[int]) -> list[int]:
+    """每段連續碼位的頭與尾。"""
+    return sorted(c for c in chars if c - 1 not in chars or c + 1 not in chars)
 
 
 def test_name_characters(tmp_path: Path) -> None:
-    """route 名稱的可用字元完全相同;群組名稱的可用字元是 Python 版的子集,多拒絕的只有會影響 NFC 的字元與附加符號。"""
+    """route 名稱的可用字元相同;群組名稱的可用字元是 Python 版的子集,多拒絕的只有會影響 NFC 的字元與附加符號。
+
+    Python 側只經管理 API:Rust 接受的字元全部送出(每個名稱裝 199 個,回 201 表示其中每個字元都被接受)。拒絕的字元每個要一次請求:
+    route 全送;群組約 95 萬個,只送每段連續範圍的頭與尾。"""
     if second_impl_cmd() is None:
         pytest.skip("未設 SPILLWAY_PARITY_CMD_B:沒有第二實作")
     out = tmp_path / "chars.json"
     _rust("cross_accepted_chars", SPILLWAY_CROSS_OUT=out)
     rust = {k: set(v) for k, v in json.loads(out.read_text(encoding="utf-8")).items()}
-    r = subprocess.run([sys.executable, "-c", _PY_ACCEPTED], env=child_env(tmp_path / "home"), cwd=tmp_path,
-                       capture_output=True, text=True, timeout=600)
-    assert r.returncode == 0, r.stderr[-2000:]
-    py = {k: set(v) for k, v in json.loads(r.stdout).items()}
-    assert rust["route"] == py["route"]
 
     # 只有 Rust 接受的:這個 Python 的 Unicode 版本還沒有指派的字元(Rust 標準庫的版本較新)
-    newer = rust["group"] - py["group"]
-    assert [hex(c) for c in sorted(newer) if unicodedata.category(chr(c)) != "Cn"] == []
+    spec = {c for c in _CHARS if _spec_group_char(c)}
+    assert [hex(c) for c in sorted(rust["group"] - spec) if unicodedata.category(chr(c)) != "Cn"] == []
     # 會與前一字元合成的字元(正規分解的第二個字元,不含合成排除;諺文 V/T 字母)
     second = set(range(0x1161, 0x1176)) | set(range(0x11A8, 0x11C3))
-    for c in range(0x110000):
+    for c in _CHARS:
         d = unicodedata.decomposition(chr(c))
         if d and not d.startswith("<") and len(d.split()) == 2 and unicodedata.is_normalized("NFC", chr(c)):
             second.add(int(d.split()[1], 16))
     assert rust["group"] & second == set(), "任兩個可用字元相連都不會合成"
     assert [hex(c) for c in sorted(rust["group"]) if unicodedata.combining(chr(c))] == []
     # 只有 Python 接受的:限上述影響 NFC 的字元,以及非字母的附加符號(變體選擇符等;字母類的由 store_routes.rs 的案例涵蓋)
-    extra = {c for c in py["group"] - rust["group"] if c not in second and not unicodedata.category(chr(c)).startswith("M")}
+    extra = {c for c in spec - rust["group"] if c not in second and not unicodedata.category(chr(c)).startswith("M")}
     assert [hex(c) for c in sorted(extra)] == []
+
+    cases = [("/api/groups", {"selector": {}}, rust["group"] & spec, _edges(set(_CHARS) - spec)),
+             ("/api/routes", {"target": {"tags": _sel()}}, rust["route"], sorted(set(_CHARS) - rust["route"]))]
+    wrong: list[str] = []
+    with Serve(tmp_path / "home", cmd=python_cmd(), control=False) as s, s.http() as http:
+        for path, body, accepted, rejected in cases:
+            assert len(accepted) > 100_000 and len(rejected) > 20, path
+            chars = sorted(accepted)
+            names = [(201, "a" + "".join(map(chr, chars[i:i + 199]))) for i in range(0, len(chars), 199)]
+            for want, name in names + [(422, "a" + chr(c)) for c in rejected]:
+                got = http.post(path, json={"name": name, **body}).status_code
+                if got != want:
+                    wrong.append(f"{path} {ord(name[1]):#x}–{ord(name[-1]):#x}: {got},應為 {want}")
+    assert wrong == []
