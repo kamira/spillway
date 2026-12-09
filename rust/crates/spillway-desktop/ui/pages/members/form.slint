@@ -76,7 +76,7 @@ component MembersSource inherits Card {
         LineEdit {
             accessible-label: "名稱";
             placeholder-text: "建立後不可改";
-            enabled: MembersApi.is-new;
+            enabled: MembersApi.is-new && MembersApi.can-edit;
             text <=> MembersApi.form.id;
             edited => {
                 MembersApi.id-edited();

@@ -540,7 +540,7 @@ impl Inner {
     fn render_credential(self: &Arc<Self>, ui: &MainWindow) {
         let api = ui.global::<MembersApi>();
         let f = api.get_form();
-        let (reference, mut note, is_new, data, seq) = {
+        let (reference, mut note, clash, is_new, data, seq) = {
             let mut st = self.st();
             st.status_seq += 1;
             let original = st.original.as_ref().and_then(|o| o.member.credential_ref.as_deref());
@@ -552,7 +552,11 @@ impl Inner {
                 .map(|r| &r.stored.member)
                 .filter(|m| Some(m.id.as_str()) != me && reference.is_some() && m.credential_ref == reference)
                 .count();
-            let note = if f.cred_mode == CRED_BROKEN {
+            let twin = reference.as_deref().and_then(|r| case_twin(st.rows.iter().map(|r| &r.stored.member), me.unwrap_or_default(), r));
+            let clash = twin.is_some();
+            let note = if let Some(other) = twin {
+                format!("{}。", twin_text(other))
+            } else if f.cred_mode == CRED_BROKEN {
                 "資料庫中的參照格式無效,請重新選擇存放方式。".to_owned()
             } else if f.cred_mode == CRED_KEYRING && shared > 0 {
                 format!("另有 {shared} 個成員使用同一個參照,更換金鑰會一併影響。")
@@ -561,7 +565,7 @@ impl Inner {
             } else {
                 String::new()
             };
-            (reference, note, st.mode == Mode::New, st.data.clone(), st.status_seq)
+            (reference, note, clash, st.mode == Mode::New, st.data.clone(), st.status_seq)
         };
         let keyring = reference.as_deref().and_then(|r| KeyringRef::parse(r).ok());
         api.set_cred_ref(match (&keyring, f.cred_mode) {
@@ -579,6 +583,8 @@ impl Inner {
                 (None, ..) => "尚未儲存",
                 (_, None, _) => "此系統沒有認證管理員",
                 (_, _, None) => "讀取失敗",
+                // 讀到的可能是另一個成員的金鑰
+                _ if clash => "無法確認",
                 (Some(r), Some(vault), Some(data)) => {
                     let (vault, me, w) = (vault.clone(), self.clone(), ui.as_weak());
                     data.query(
@@ -664,10 +670,15 @@ impl Inner {
         f.kind = kind;
         split_params(&mut f, params);
         self.default_source(&mut f);
+        let before = f.cred_mode;
         if !self.st().cred_touched {
             f.cred_mode = if kind == 1 { CRED_KEYRING } else { CRED_NONE };
         }
+        let mode = f.cred_mode;
         ui.global::<MembersApi>().set_form(f);
+        if mode != before {
+            self.reset_key_input(ui, mode);
+        }
         self.render_menus(ui);
         self.render_credential(ui);
     }
@@ -693,16 +704,21 @@ impl Inner {
     }
 
     fn pick_cred(self: &Arc<Self>, ui: &MainWindow, mode: i32) {
+        self.st().cred_touched = true;
+        self.edit(ui, |_, f| f.cred_mode = mode);
+        self.reset_key_input(ui, mode);
+        self.render_credential(ui);
+    }
+
+    /// 憑證方式改變:之前輸入的金鑰不保留;新增時直接打開輸入框。
+    fn reset_key_input(&self, ui: &MainWindow, mode: i32) {
         let is_new = {
             let mut st = self.st();
-            (st.cred_touched, st.key_entered) = (true, false);
+            st.key_entered = false;
             st.mode == Mode::New
         };
-        self.edit(ui, |_, f| f.cred_mode = mode);
-        // 換方式時,之前輸入的金鑰不保留
         drop_typed_key(ui);
         ui.global::<MembersApi>().set_key_open(is_new && mode == CRED_KEYRING);
-        self.render_credential(ui);
     }
 
     // ------------------------------------------------------------ 寫入
@@ -724,12 +740,13 @@ impl Inner {
             return false;
         }
         let key = (!typed.is_empty()).then(|| Secret::new(typed.trim().to_owned()));
-        let (member, original, data) = {
+        let (member, original, data, unchanged) = {
             let st = self.st();
             if st.busy || st.mode == Mode::Closed {
                 return false;
             }
-            if st.mode == Mode::Edit && key.is_none() && f == st.baseline {
+            let unchanged = st.mode == Mode::Edit && f == st.baseline;
+            if unchanged && key.is_none() {
                 drop(st);
                 say(ui, "沒有變更", false);
                 return false;
@@ -740,7 +757,7 @@ impl Inner {
                 return false;
             };
             match build(&f, &st.baseline, st.original.as_ref(), &self.modules) {
-                Ok(m) => (m, st.original.clone(), data),
+                Ok(m) => (m, st.original.clone(), data, unchanged),
                 Err(e) => {
                     drop(st);
                     say(ui, &e, true);
@@ -774,6 +791,14 @@ impl Inner {
                 }
                 .map_err(data_error)?;
                 let saved = members::load(tx, &member.id)?.ok_or_else(|| data_error(MemberError::NotFound))?;
+                // 新的參照與更換金鑰才擋;既有成員的其他欄位照常可改
+                let before = original.as_ref().and_then(|o| o.member.credential_ref.as_ref());
+                if let Some(r) = saved.member.credential_ref.as_ref().filter(|r| key.is_some() || before != Some(*r)) {
+                    let all = members::list(tx)?;
+                    if let Some(other) = case_twin(all.iter().map(|s| &s.member), &member.id, r) {
+                        return Err(DataError::Invalid(format!("未套用:{}", twin_text(other))));
+                    }
+                }
                 // 金鑰最後寫:失敗時資料庫回滾,不會留下指向不存在金鑰的參照(決策 8)
                 let mut clean = true;
                 if let Some(key) = &key {
@@ -798,12 +823,16 @@ impl Inner {
                     }
                     Err(e) => {
                         let mut text = e.to_string();
-                        if key_written.load(Ordering::SeqCst) {
+                        if key_written.load(Ordering::SeqCst) && unchanged {
+                            // 沒有別的設定要存,再按「套用」也不會做任何事
+                            text = format!("金鑰已更新;成員設定沒有變更(資料庫回報:{text})");
+                        } else if key_written.load(Ordering::SeqCst) {
                             text = format!("金鑰已更新,但成員設定未儲存,請再按一次「套用」({text})");
                         } else if had_key {
                             text.push_str(";金鑰請重新輸入");
                         }
                         me.st().failed = true;
+                        me.render_credential(&ui);
                         say(&ui, &text, true);
                         me.refresh(&ui);
                     }
@@ -950,13 +979,28 @@ impl Inner {
     }
 }
 
-/// 成員的認證管理員參照;不是 `keyring:` 或還有其他成員使用時回 `None`。
+/// 成員的認證管理員參照;不是 `keyring:`、還有其他成員使用或只差大小寫時回 `None`。
 fn own_keyring_ref(c: &spillway_core::rusqlite::Connection, id: &str) -> DataResult<Option<KeyringRef>> {
     let Some(r) = members::load(c, id)?.and_then(|s| s.member.credential_ref) else { return Ok(None) };
-    if members::ref_users(c, &r, id)? > 0 {
+    let all = members::list(c)?;
+    if members::ref_users(c, &r, id)? > 0 || case_twin(all.iter().map(|s| &s.member), id, &r).is_some() {
         return Ok(None);
     }
     Ok(KeyringRef::parse(&r).ok())
+}
+
+/// 認證管理員參照與 `r` 只差大小寫的其他成員。Windows 讀取認證項目時不分大小寫,兩者會讀到彼此的金鑰。
+fn case_twin<'a>(mut all: impl Iterator<Item = &'a Member>, id: &str, r: &str) -> Option<&'a str> {
+    if !r.starts_with("keyring:") {
+        return None;
+    }
+    let folded = r.to_lowercase();
+    all.find(|m| m.id != id && m.credential_ref.as_deref().is_some_and(|x| x != r && x.to_lowercase() == folded))
+        .map(|m| m.id.as_str())
+}
+
+fn twin_text(other: &str) -> String {
+    format!("認證管理員的帳號與成員 {other} 只差大小寫,Windows 會讀到彼此的金鑰;請改用其他名稱或環境變數")
 }
 
 // ================================================================ 純函式:檢視模型
@@ -1153,6 +1197,16 @@ fn grouped(n: u64) -> String {
     out
 }
 
+/// 去掉千分位逗號。逗號不在千分位(例如把 `1,5` 當成 1.5)時回 `None`,不猜使用者的意思。
+fn ungrouped(text: &str) -> Option<String> {
+    let whole = text.split_once('.').map_or(text, |(w, _)| w);
+    let mut groups = whole.split(',');
+    let first = groups.next().unwrap_or_default();
+    let digits = |g: &str| g.bytes().all(|b| b.is_ascii_digit());
+    let placed = (1..=3).contains(&first.len()) && digits(first) && groups.all(|g| g.len() == 3 && digits(g));
+    (!text.contains(',') || (placed && !text[whole.len()..].contains(','))).then(|| text.replace(',', ""))
+}
+
 fn set_caps(f: &mut MembersForm, caps: &Map<String, Value>) {
     let flag = |k: &str| caps.get(k) == Some(&Value::Bool(true));
     let effort = |e: &str| caps.get("efforts").and_then(Value::as_array).is_some_and(|a| a.iter().any(|x| x == e));
@@ -1344,13 +1398,12 @@ fn build(f: &MembersForm, base: &MembersForm, original: Option<&Stored>, modules
     let mut capabilities = old.map(|m| m.capabilities.clone()).unwrap_or_default();
     let changed = |same: bool| old.is_none() || !same;
     if changed(f.ctx == base.ctx) {
-        let text = f.ctx.replace(',', "");
-        match text.trim() {
+        match f.ctx.trim() {
             "" => {
                 capabilities.remove("ctx");
             }
             t => {
-                let n = t.parse::<u64>().ok().filter(|n| *n >= 1).ok_or("Context 長度必須是正整數")?;
+                let n = ungrouped(t).and_then(|t| t.parse::<u64>().ok()).filter(|n| *n >= 1).ok_or("Context 長度必須是正整數")?;
                 capabilities.insert("ctx".into(), n.into());
             }
         }
@@ -1400,8 +1453,25 @@ fn build(f: &MembersForm, base: &MembersForm, original: Option<&Stored>, modules
         tags,
         budget,
     };
+    reject_pasted_key(&m, old)?;
     members::validate(&m).map_err(|e| error_text(&e))?;
     Ok(m)
+}
+
+/// 金鑰誤貼到一般欄位會以明文存入,所以擋下(比 Python 版嚴格)。只看新增或改過的值;訊息不含輸入內容。
+fn reject_pasted_key(m: &Member, old: Option<&Member>) -> Result<(), String> {
+    let fields: [(&str, &str, fn(&Member) -> &str); 4] = [
+        ("名稱", &m.id, |o| &o.id),
+        ("對外模型名", &m.model_name, |o| &o.model_name),
+        ("供應商", &m.provider, |o| &o.provider),
+        ("模型", &m.model, |o| &o.model),
+    ];
+    let field = fields.iter().find(|(_, new, get)| old.map(get) != Some(*new) && members::looks_secret(new)).map(|f| f.0);
+    let tag = || m.tags.iter().any(|t| !old.is_some_and(|o| o.tags.contains(t)) && members::looks_secret(t)).then_some("Tag");
+    match field.or_else(tag) {
+        Some(label) => Err(format!("{label}:疑似金鑰,請改填在憑證欄位")),
+        None => Ok(()),
+    }
 }
 
 fn build_budget(f: &MembersForm) -> Result<Option<Budget>, String> {
@@ -1411,11 +1481,10 @@ fn build_budget(f: &MembersForm) -> Result<Option<Budget>, String> {
         return Ok(None);
     }
     let window = pick(&WINDOWS, f.window).unwrap_or_default();
-    let limit = f.limit.replace(',', "");
-    let limit_amount = match limit.trim() {
+    let limit_amount = match f.limit.trim() {
         "" => None,
         // + 0.0:把 -0 正規化成 0
-        t => Some(t.parse::<f64>().ok().filter(|x| x.is_finite() && *x >= 0.0).ok_or("上限必須是 0 以上的數字")? + 0.0),
+        t => Some(ungrouped(t).and_then(|t| t.parse::<f64>().ok()).filter(|x| x.is_finite() && *x >= 0.0).ok_or("上限必須是 0 以上的數字")? + 0.0),
     };
     let reset_anchor = match f.anchor.trim() {
         t if f.window == 0 && !t.is_empty() => {
