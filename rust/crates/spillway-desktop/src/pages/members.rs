@@ -47,6 +47,8 @@ pub trait KeyVault: Send + Sync {
     /// 寫入新值,再清掉同一帳號的舊副本(決策 11);回傳舊副本是否已清乾淨。
     fn replace(&self, r: &KeyringRef, value: &Secret) -> Result<bool, CredError>;
     fn remove(&self, r: &KeyringRef) -> Result<(), CredError>;
+    /// 這個參照會讀到的項目若屬於只差大小寫的另一個帳號,回該帳號(例如已刪除的成員留下的金鑰)。
+    fn twin(&self, r: &KeyringRef) -> Result<Option<String>, CredError>;
 }
 
 impl<R: RawCredentials> KeyVault for KeyringStore<R> {
@@ -71,6 +73,18 @@ impl<R: RawCredentials> KeyVault for KeyringStore<R> {
 
     fn remove(&self, r: &KeyringRef) -> Result<(), CredError> {
         self.delete(r).map(|_| ())
+    }
+
+    fn twin(&self, r: &KeyringRef) -> Result<Option<String>, CredError> {
+        for target in [r.primary_target(), &r.compound_target()] {
+            if let Some((user, mut blob)) = self.0.read(target)? {
+                blob.fill(0);
+                if user != r.account && user.to_lowercase() == r.account.to_lowercase() {
+                    return Ok(Some(user));
+                }
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -588,7 +602,7 @@ impl Inner {
                 (Some(r), Some(vault), Some(data)) => {
                     let (vault, me, w) = (vault.clone(), self.clone(), ui.as_weak());
                     data.query(
-                        move |_| Ok(vault.has(&r)),
+                        move |_| Ok(vault.twin(&r).and_then(|t| Ok((vault.has(&r)?, t)))),
                         move |got| {
                             let Some(ui) = w.upgrade() else { return };
                             if me.st().status_seq != seq {
@@ -596,12 +610,15 @@ impl Inner {
                             }
                             let api = ui.global::<MembersApi>();
                             api.set_key_status(match &got {
-                                Ok(Ok(true)) => "已儲存".into(),
-                                Ok(Ok(false)) => "尚未儲存".into(),
+                                Ok(Ok((_, Some(_)))) => "無法確認".into(),
+                                Ok(Ok((true, None))) => "已儲存".into(),
+                                Ok(Ok((false, None))) => "尚未儲存".into(),
                                 Ok(Err(e)) => format!("讀取失敗:{e}").into(),
                                 Err(e) => format!("讀取失敗:{e}").into(),
                             });
-                            if is_new && matches!(got, Ok(Ok(true))) && api.get_cred_note().is_empty() {
+                            if let Ok(Ok((_, Some(other)))) = &got {
+                                api.set_cred_note(format!("{}。", leftover_text(other)).into());
+                            } else if is_new && matches!(got, Ok(Ok((true, None)))) && api.get_cred_note().is_empty() {
                                 api.set_cred_note("認證管理員已有這個參照的金鑰;不輸入新金鑰就會沿用。".into());
                             }
                         },
@@ -798,6 +815,11 @@ impl Inner {
                     if let Some(other) = case_twin(all.iter().map(|s| &s.member), &member.id, r) {
                         return Err(DataError::Invalid(format!("未套用:{}", twin_text(other))));
                     }
+                    // 讀不到時不擋:有輸入金鑰的話,寫入時會回報同樣的錯誤
+                    let left = KeyringRef::parse(r).ok().zip(vault.as_ref()).and_then(|(r, v)| v.twin(&r).ok().flatten());
+                    if let Some(other) = left {
+                        return Err(DataError::Invalid(format!("未套用:{}", leftover_text(&other))));
+                    }
                 }
                 // 金鑰最後寫:失敗時資料庫回滾,不會留下指向不存在金鑰的參照(決策 8)
                 let mut clean = true;
@@ -903,7 +925,7 @@ impl Inner {
             move |c| {
                 let routes = members::route_usage(c, &key)?;
                 let only = own_keyring_ref(c, &key)?;
-                let offered = matches!((only, &vault), (Some(r), Some(v)) if v.has(&r) == Ok(true));
+                let offered = matches!((only, &vault), (Some(r), Some(v)) if v.has(&r) == Ok(true) && v.twin(&r) == Ok(None));
                 Ok((routes, offered))
             },
             move |r| {
@@ -977,6 +999,10 @@ impl Inner {
             },
         );
     }
+}
+
+fn leftover_text(other: &str) -> String {
+    format!("認證管理員還有帳號 {other} 的金鑰,只差大小寫,Windows 會把它當成這個成員的;請先在 Windows 認證管理員刪除,或改用其他名稱、環境變數")
 }
 
 /// 成員的認證管理員參照;不是 `keyring:`、還有其他成員使用或只差大小寫時回 `None`。
@@ -1203,7 +1229,7 @@ fn ungrouped(text: &str) -> Option<String> {
     let mut groups = whole.split(',');
     let first = groups.next().unwrap_or_default();
     let digits = |g: &str| g.bytes().all(|b| b.is_ascii_digit());
-    let placed = (1..=3).contains(&first.len()) && digits(first) && groups.all(|g| g.len() == 3 && digits(g));
+    let placed = (1..=3).contains(&first.len()) && !first.starts_with('0') && digits(first) && groups.all(|g| g.len() == 3 && digits(g));
     (!text.contains(',') || (placed && !text[whole.len()..].contains(','))).then(|| text.replace(',', ""))
 }
 
@@ -1460,13 +1486,13 @@ fn build(f: &MembersForm, base: &MembersForm, original: Option<&Stored>, modules
 
 /// 金鑰誤貼到一般欄位會以明文存入,所以擋下(比 Python 版嚴格)。只看新增或改過的值;訊息不含輸入內容。
 fn reject_pasted_key(m: &Member, old: Option<&Member>) -> Result<(), String> {
-    let fields: [(&str, &str, fn(&Member) -> &str); 4] = [
-        ("名稱", &m.id, |o| &o.id),
-        ("對外模型名", &m.model_name, |o| &o.model_name),
-        ("供應商", &m.provider, |o| &o.provider),
-        ("模型", &m.model, |o| &o.model),
+    let fields = [
+        ("名稱", &m.id, old.map(|o| &o.id)),
+        ("對外模型名", &m.model_name, old.map(|o| &o.model_name)),
+        ("供應商", &m.provider, old.map(|o| &o.provider)),
+        ("模型", &m.model, old.map(|o| &o.model)),
     ];
-    let field = fields.iter().find(|(_, new, get)| old.map(get) != Some(*new) && members::looks_secret(new)).map(|f| f.0);
+    let field = fields.iter().find(|(_, new, before)| *before != Some(*new) && members::looks_secret(new)).map(|f| f.0);
     let tag = || m.tags.iter().any(|t| !old.is_some_and(|o| o.tags.contains(t)) && members::looks_secret(t)).then_some("Tag");
     match field.or_else(tag) {
         Some(label) => Err(format!("{label}:疑似金鑰,請改填在憑證欄位")),
