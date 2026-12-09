@@ -516,6 +516,33 @@ mod tests {
         std::fs::remove_dir_all(&d).ok();
     }
 
+    /// 重新啟動正在等請求時:暫停只記下、不送 `Paused`;此時登出,舊閘道關完後不再啟動新的。
+    #[test]
+    fn pause_and_session_end_during_a_slow_restart() {
+        let (host, seen, d) = host("slow-restart");
+        let s = stuck_request(wait_running(&seen));
+        let wait_last = |want: GatewayStatus| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while seen.lock().unwrap().last() != Some(&want) {
+                assert!(Instant::now() < deadline, "沒有等到 {want:?}:{:?}", seen.lock().unwrap());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        host.restart_same_port();
+        wait_last(GatewayStatus::Stopping);
+        host.pause();
+        assert!(host.is_paused());
+        assert_eq!(seen.lock().unwrap().last(), Some(&GatewayStatus::Stopping), "關閉中不送 Paused");
+        assert!(!host.shutdown_within(Duration::from_millis(300)), "舊閘道還在等請求");
+        drop(s);
+        wait_last(GatewayStatus::Stopped);
+        drop(host.slot.lock().unwrap()); // 等 restart 的執行緒做完
+        std::thread::sleep(Duration::from_millis(300));
+        let all = seen.lock().unwrap().clone();
+        assert_eq!(all.iter().filter(|s| **s == GatewayStatus::Starting).count(), 1, "登出後不得再啟動:{all:?}");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
     /// 資料服務與閘道同時關閉:資料服務忙碌時,合計仍不超過時限。
     #[test]
     fn end_session_shares_one_limit() {

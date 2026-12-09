@@ -22,6 +22,7 @@
 
 修訂：2026-12-03 CHG-20261201-02（Rust 骨架：2.1.3 Windows 認證管理員 TargetName；NFR-7 Rust 1.100.0 與 WSL 交叉建置 `x86_64-pc-windows-gnu`；12.4 桌面畫面四層測試引用 design D47；13.1.2 預設資料目錄演算法逐步寫出（含 Windows）與「同一個目錄」的比對方式；13.2.2 `SPILLWAY_TEST_GRACEFUL_TIMEOUT` 文法；14.1 引用資料目錄鎖段；新增 14.5 Windows 結束語意；15.5.4 重複 JSON 鍵；15.10.3 掃描範圍加 Rust panic 輸出）
 修訂：2026-12-08 CHG-20261207-03（10.3：新增 10.3.1–10.3.5，D-4 寫入專案資料夾的規則、stdio 執行檔與連線狀態的現況）
+修訂：2026-12-09 CHG-20261208-02（10.7.1 登出與關機；10.7.3 暫停閘道；8.1.2、8.1.7 補錯誤碼 `gateway_paused`）
 
 ## 1 範圍與名詞定義
 
@@ -594,6 +595,8 @@ LiteLLM 呼叫為上述三個模組共用的函式，不是獨立模組；7.2.1�
 
 橋接只檢查 POST 且狀態碼 ≥ 400 的回應（2xx 不讀 body；3xx 交給 MCP SDK 的同源轉址；GET 與 DELETE 由 SDK 處理）。狀態碼為 401、403、404、503 時讀取 body（上限 64 KiB，`Content-Type` 必須為 `application/json`）；body 為 9.1.2 格式（`error.code` 為字串）且錯誤碼與狀態碼成對——401 `unauthorized`；403 `recursion_blocked`、`host_not_allowed` 或 `origin_not_allowed`；404 `not_found`；503 `shutting_down`——才視為被閘道拒絕：橋接必須對每個尚未回應的 request 寫出 JSON-RPC 錯誤 `{"code": -32000, "message": "<錯誤碼>: rejected by gateway (HTTP <狀態碼>)", "data": {"code": "<錯誤碼>", "http_status": <狀態碼>}}`，結束碼 3。其他 HTTP 錯誤寫出 `{"code": -32000, "message": "gateway error (HTTP <狀態碼>)", "data": {"http_status": <狀態碼>}}`（不帶 `data.code`），結束碼 1；閘道未啟動與其他傳輸錯誤的 JSON-RPC 錯誤不帶 `data`。橋接不轉印對方回應的 `message`。
 
+閘道暫停時（10.7.3）的 503 `gateway_paused` 不在上述成對清單：橋接送出的 POST 收到它時，寫出 `gateway error (HTTP 503)`（不帶 `data.code`）並以結束碼 1 結束；恢復閘道後，工具必須重新啟動橋接。
+
 8.1.3 驗證：請求必須帶 `Authorization: Bearer <token>`；token 於首次設定時產生，`settings` 只存其 SHA-256 雜湊。適用於 `/mcp/*` 的 POST、GET、DELETE；scheme 比對不分大小寫；token 雜湊每次請求讀取，rotate 立即生效（舊 token 下一次請求即被拒）。比對前先去除 header 值與 token 的前後空白（含結尾換行）。缺少 header、格式錯誤、雜湊不符或尚未產生 token 時回傳 HTTP 401，錯誤碼 `unauthorized`，並帶 `WWW-Authenticate: Bearer`（不帶 `resource_metadata`）。
 
 8.1.4 群組端點暴露的 route：`target.group` 等於該群組名稱者。Session 綁定建立它的群組：以同一 session id 改打別的群組時回傳 HTTP 404，body 為 MCP SDK 的 JSON-RPC 格式（例外於 9.1.2）。群組在 session 期間被刪除時，該 session 的 `tools/list` 回空清單、`ask` 回 `route_not_found`。
@@ -602,7 +605,7 @@ LiteLLM 呼叫為上述三個模組共用的函式，不是獨立模組；7.2.1�
 
 8.1.6 遞迴防護：請求帶 `X-Spillway-Depth` 且值 ≥ 1 時必須拒絕，HTTP 403，錯誤碼 `recursion_blocked`；在驗證 token 之前判斷；任一 `X-Spillway-Depth` 值不符 `^[0-9]+$`（含空字串、`-1`、`+1`）或 ≥ 1 即拒絕。stdio 橋接必須將環境變數 `SPILLWAY_DEPTH` 轉為此 header（值為空或未設定時不送）。
 
-8.1.7 `/mcp/*` 請求的檢查順序：Host／Origin（9.1.4）→ 遞迴防護（8.1.6）→ Bearer（8.1.3）→ 停機中或尚未啟動完成回傳 HTTP 503，錯誤碼 `shutting_down` → 群組存在（8.1.1）。以上錯誤皆為 9.1.2 格式。MCP SDK 傳輸層產生的錯誤（400 Content-Type 或 session id 缺漏、404 session 不存在、406、413、503 session 數達上限 100）body 為 JSON-RPC 或純文字，例外於 9.1.2。
+8.1.7 `/mcp/*` 請求的檢查順序：Host／Origin（9.1.4）→ 桌面程式暫停閘道時回傳 HTTP 503，錯誤碼 `gateway_paused`（10.7.3）→ 遞迴防護（8.1.6）→ Bearer（8.1.3）→ 停機中或尚未啟動完成回傳 HTTP 503，錯誤碼 `shutting_down` → 群組存在（8.1.1）。以上錯誤皆為 9.1.2 格式。MCP SDK 傳輸層產生的錯誤（400 Content-Type 或 session id 缺漏、404 session 不存在、406、413、503 session 數達上限 100）body 為 JSON-RPC 或純文字，例外於 9.1.2。
 
 | Tool | 輸入 | 輸出（`structuredContent`） |
 | --- | --- | --- |
@@ -990,7 +993,7 @@ Web UI 共 8 個畫面，左側固定導覽，網址為 `http://127.0.0.1:<port>
 
 10.7.2 「登入時自動啟動」由 D-6 設定，預設關閉；開啟時以作業系統的使用者層級機制註冊，不需系統管理員權限。
 
-10.7.3 「暫停閘道」（CHG-20261208-02）：閘道繼續監聽；`/v1`、`/mcp` 及其下的新請求回 HTTP 503、錯誤碼 `gateway_paused`（先做 9.1.4 的 Host、Origin 檢查）；已進入的請求照常完成；`/api` 不受影響；MCP session 保留，恢復後不必重連。暫停中重新啟動閘道仍維持暫停。暫停不存檔，重開程式即恢復。只有桌面程式提供，沒有對應的 HTTP 端點；`serve` 不提供。
+10.7.3 「暫停閘道」（CHG-20261208-02）：閘道繼續監聽；`/v1`、`/mcp` 及其下的新請求回 HTTP 503、錯誤碼 `gateway_paused`（先做 9.1.4 的 Host、Origin 檢查）；已進入的請求照常完成；`/api` 不受影響；MCP session 保留，以 HTTP 連線的工具恢復後可沿用原 session；經 `mcp-stdio` 連線的工具若在暫停期間送出請求，橋接會結束，恢復後要重連（8.1.2）。暫停中重新啟動閘道仍維持暫停。暫停不存檔，重開程式即恢復。只有桌面程式提供，沒有對應的 HTTP 端點；`serve` 不提供。
 
 10.7.4 同一資料目錄同時只能有一個桌面程式或 `serve`（沿用資料目錄鎖 `spillway.lock`）。鎖已被占用時的處理（例如改為顯示既有的主視窗）由 GUI CHG 定義。
 
