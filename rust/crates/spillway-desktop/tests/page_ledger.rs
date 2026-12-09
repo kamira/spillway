@@ -328,6 +328,15 @@ fn table_fits_without_horizontal_scrolling() {
     let a = App::start("fit", |c| many(c, 60));
     let table = ElementHandle::find_by_accessible_label(&a.ui, "帳本紀錄").next().unwrap();
     assert!(a.items()[0].size().width <= table.size().width - 2.0, "列 {:?},表格 {:?}", a.items()[0].size(), table.size());
+    // 右側留給垂直捲軸,不壓到最後一欄
+    let right = table.absolute_position().x + table.size().width;
+    let cells: Vec<_> = ElementHandle::find_by_element_type_name(&a.ui, "LedgerCell").collect();
+    let edge = cells.iter().map(|c| c.absolute_position().x + c.size().width).fold(0.0, f32::max);
+    assert!(!cells.is_empty() && edge <= right - 8.0, "最右欄到 {edge},表格右緣 {right}");
+    // 寬視窗時核取方塊在篩選列(mockup)
+    let (check, period) = (a.by(AccessibleRole::Checkbox, "只看 fallback"), a.by(AccessibleRole::Combobox, "期間"));
+    let middle = |e: &ElementHandle| e.absolute_position().y + e.size().height / 2.0;
+    assert!((middle(&check) - middle(&period)).abs() < 4.0, "核取方塊與「期間」同一列");
 }
 
 #[test]
