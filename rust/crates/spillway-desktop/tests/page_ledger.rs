@@ -288,6 +288,26 @@ fn navigate_to_a_row_on_another_page() {
     assert!(a.has("共 120 筆,第 1–50 筆"));
 }
 
+/// 由其他頁跳到某一頁的最後一列:表格剛顯示、版面還沒定時也要捲到該列(ACC-20261207-04 F18)
+#[test]
+fn navigate_from_another_page_to_the_last_row_of_a_page() {
+    let a = App::start("goto-edge", |c| many(c, 120));
+    a.ui.invoke_navigate(0, "".into());
+    a.settle();
+    a.navigate(r#"{"ledger_id":1}"#);
+    // 測試後端只在讀取幾何時排版;先讀一次表格大小代替真實視窗的重畫,
+    // 再讓延後執行的 changed(表格高度定了之後重捲)跑完
+    let table = ElementHandle::find_by_accessible_label(&a.ui, "帳本紀錄").next().unwrap();
+    let _ = table.size();
+    a.settle();
+    assert!(a.has("共 120 筆,第 101–120 筆"));
+    let rows = a.items();
+    let shown: Vec<_> = rows.iter().filter_map(|e| e.accessible_item_index()).collect();
+    let row = rows.iter().find(|e| e.accessible_item_selected() == Some(true)).unwrap_or_else(|| panic!("選取的列不在可視範圍內,看得到 {shown:?}"));
+    let (y, top) = (row.absolute_position().y, table.absolute_position().y);
+    assert!(y >= top + 32.0 && y + 30.0 <= top + table.size().height + 1.0, "列 {y},表格 {top}+{}", table.size().height);
+}
+
 /// Scenario: 不合格的篩選條件不改變畫面
 #[test]
 fn invalid_filter_changes_nothing() {
@@ -735,4 +755,49 @@ fn related_logs_button_shows_the_count() {
     assert_eq!(a.api().get_related_text(), "相關日誌", "換選取後不留舊的筆數");
     a.until("r1 的筆數", |a| a.api().get_related_text() == "相關日誌(0)");
     assert!(a.has("相關日誌"), "無障礙名稱不帶筆數");
+}
+
+/// 舊列的筆數比新列的紀錄晚回來時丟棄,不顯示在新列上(ACC-20261207-04 F19)。
+#[test]
+fn late_count_of_the_previous_row_is_dropped() {
+    let a = App::start("related-late", |c| many(c, 3));
+    logs_for(&a.dir, &[3, 3, 2]);
+    a.row("r3").mock_single_click(PointerEventButton::Left);
+    a.run_queued();
+    let late = a.gather(300);
+    assert!(!late.is_empty(), "r3 的筆數已送回");
+    a.row("r2").mock_single_click(PointerEventButton::Left);
+    a.run_queued();
+    for job in late {
+        job();
+    }
+    assert_eq!(a.api().get_related_text(), "相關日誌", "不顯示 r3 的筆數");
+    a.until("r2 的筆數", |a| a.api().get_related_text() == "相關日誌(1)");
+}
+
+/// 同一列重讀時保留原本的筆數;選取的列被刪除時不計算筆數(ACC-20261207-04 F19)。
+#[test]
+fn rereading_keeps_the_count_and_missing_rows_have_none() {
+    let a = App::start("related-reread", |c| {
+        many(c, 3);
+        payload(c, 3, "req3", None);
+    });
+    logs_for(&a.dir, &[3, 3]);
+    a.select("r3");
+    a.until("r3 的筆數", |a| a.api().get_related_text() == "相關日誌(2)");
+    // 重新整理(不等筆數回來)
+    a.api().invoke_refresh();
+    a.run_queued();
+    assert_eq!(a.text("請求"), "req3");
+    assert_eq!(a.api().get_related_text(), "相關日誌(2)", "重讀同一列時不先清掉");
+    a.settle();
+    // 選取的列被刪除:讀紀錄時找不到,不再計算它的筆數
+    a.conn.execute("DELETE FROM usage_ledger WHERE id = 3", []).unwrap();
+    a.api().invoke_refresh();
+    a.run_queued();
+    for job in a.gather(300) {
+        job();
+    }
+    a.settle();
+    assert_eq!(a.api().get_related_text(), "相關日誌", "找不到的列沒有筆數");
 }

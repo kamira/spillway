@@ -333,3 +333,37 @@ fn related_logs_link_shows_the_count() {
     a.until("r2 的筆數", |_| count() == "相關日誌 1 筆");
     assert!(has(&w, "相關日誌"), "無障礙名稱不帶筆數");
 }
+
+/// 定時重讀的筆數比換筆晚回來時丟棄;讀不到紀錄時清掉筆數(ACC-20261207-04 F19)。
+#[test]
+fn late_count_is_dropped_and_a_missing_row_clears_it() {
+    let a = App::start("ctx-related-late", |c| {
+        many(c, 3);
+        payload(c, 3, "req3", None);
+        payload(c, 2, "req2", None);
+    });
+    logs_for(&a.dir, &[3, 3, 2]);
+    let w = open(&a, "r3");
+    let count = || w.global::<ContextWindowApi>().get_related_text().to_string();
+    a.until("r3 的筆數", |_| count() == "相關日誌 2 筆");
+    // 定時重讀 r3,筆數先不執行
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_secs(61));
+    slint::platform::update_timers_and_animations();
+    a.run_queued();
+    let late = a.gather(300);
+    assert!(!late.is_empty(), "r3 的筆數已送回");
+    button(&w, "下一筆").mock_single_click(PointerEventButton::Left);
+    a.run_queued();
+    for job in late {
+        job();
+    }
+    assert_eq!(count(), "相關日誌", "不顯示 r3 的筆數");
+    a.until("r2 的筆數", |_| count() == "相關日誌 1 筆");
+    // r2 被刪除:重讀時找不到,筆數一併清掉
+    a.conn.execute("DELETE FROM usage_ledger WHERE id = 2", []).unwrap();
+    a.until("找不到 r2", |_| {
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_secs(61));
+        has(&w, "找不到帳本列 #2")
+    });
+    assert_eq!(count(), "相關日誌");
+}

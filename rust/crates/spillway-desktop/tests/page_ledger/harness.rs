@@ -289,3 +289,23 @@ pub fn logs_for(dir: &std::path::Path, ids: &[i64]) {
         w.write(&e, &[]).unwrap();
     }
 }
+
+impl App {
+    /// 收集 `ms` 毫秒內陸續回來、還沒執行的回呼(相關日誌筆數由另一條執行緒送回,時間不定)。
+    pub fn gather(&self, ms: u64) -> Vec<Box<dyn FnOnce() + Send>> {
+        let end = Instant::now() + Duration::from_millis(ms);
+        let mut all = Vec::new();
+        while Instant::now() < end {
+            all.extend(self.hold());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        all
+    }
+
+    /// 執行目前排隊的回呼一次,不等後續。
+    pub fn run_queued(&self) {
+        for job in self.hold() {
+            job();
+        }
+    }
+}
