@@ -53,7 +53,12 @@ export component LedgerTable inherits Rectangle {
     property <length> w-cost: 90px;
     property <length> w-latency: 80px;
 
+    // 剛切到本頁時表格的高度還沒定(init 時為 0),高度確定後再捲一次;使用者捲動或點選後就不再自動捲
+    property <bool> reveal-pending;
+    property <int> pending-row;
     function reveal(row: int) {
+        root.reveal-pending = true;
+        root.pending-row = row;
         sv.content-y = -max(0px, min(root.rows.length * root.row-height - sv.visible-height, row * root.row-height - sv.visible-height / 2));
     }
 
@@ -123,6 +128,14 @@ export component LedgerTable inherits Rectangle {
 
         sv := ScrollView {
             min-height: 60px;
+            changed visible-height => {
+                if root.reveal-pending {
+                    root.reveal(root.pending-row);
+                }
+            }
+            scrolled => {
+                root.reveal-pending = false;
+            }
             content-width: max(self.visible-width, root.w-time + 2 * root.flex + root.w-slot + root.w-status + root.w-tokens + root.w-cost + root.w-latency);
             content-height: max(self.visible-height, root.rows.length * root.row-height);
             for r[i] in root.rows: Rectangle {
@@ -157,6 +170,7 @@ export component LedgerTable inherits Rectangle {
 
                 rta := TouchArea {
                     clicked => {
+                        root.reveal-pending = false;
                         root.row-clicked(i);
                     }
                 }
