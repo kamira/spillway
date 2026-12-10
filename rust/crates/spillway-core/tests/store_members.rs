@@ -454,3 +454,56 @@ fn cross_with_python() {
         insert(&w, &from_body(body)).unwrap();
     }
 }
+
+// ---------------------------------------------------------------- 匯入用(CHG-20261207-05)
+
+fn count(c: &Connection, sql: &str) -> i64 {
+    c.query_row(sql, [], |r| r.get(0)).unwrap()
+}
+
+#[test]
+fn upsert_replaces_everything_but_keeps_cooldowns_and_route_order() {
+    let (_t, c) = fresh("upsert");
+    members::upsert(&c, &api("a")).unwrap();
+    assert_eq!(members::load(&c, "a").unwrap().unwrap().member, Member { tags: vec!["a".into(), "b".into()], ..api("a") });
+    c.execute_batch(
+        "INSERT INTO cooldowns (deployment_id, exhausted_until, reason) VALUES ('a', '2099-01-01T00:00:00Z', 'rate_limited');
+         INSERT INTO routes (name, target) VALUES ('r', '{\"tags\": {\"all\": [], \"any\": [], \"none\": []}}');
+         INSERT INTO route_targets (route_name, deployment_id, slot, position, weight) VALUES ('r', 'a', 1, 0, 'medium');",
+    )
+    .unwrap();
+    let next = Member {
+        model: "other".into(),
+        params: obj(json!({"z": 1, "a": [true, null]})),
+        credential_ref: None,
+        enabled: false,
+        tags: vec!["c".into()],
+        budget: None,
+        ..api("a")
+    };
+    members::upsert(&c, &next).unwrap();
+    assert_eq!(members::load(&c, "a").unwrap().unwrap().member, next);
+    let params: String = c.query_row("SELECT params FROM deployments", [], |r| r.get(0)).unwrap();
+    assert_eq!(params, r#"{"a": [true, null], "z": 1}"#);
+    assert_eq!(count(&c, "SELECT COUNT(*) FROM budgets"), 0, "額度一併取代(None 刪除)");
+    assert_eq!(count(&c, "SELECT COUNT(*) FROM cooldowns"), 1);
+    assert_eq!(count(&c, "SELECT COUNT(*) FROM route_targets"), 1);
+}
+
+#[test]
+fn upsert_validates_but_leaves_the_single_check_to_the_caller() {
+    let (_t, c) = fresh("upsert-rules");
+    members::upsert(&c, &cli("old")).unwrap();
+    // 匯入時同一 provider 先寫新成員、再刪舊成員;逐筆檢查會誤擋
+    members::upsert(&c, &cli("new")).unwrap();
+    assert_eq!(count(&c, "SELECT COUNT(*) FROM deployments WHERE provider = 'claude-cli'"), 2);
+    assert_eq!(members::cardinality_of(members::modules(), "cli", "claude-cli"), Some(Cardinality::Single));
+
+    let before = members::load(&c, "old").unwrap();
+    for bad in [Member { id: "a b".into(), ..cli("old") }, Member { tags: vec![String::new()], ..cli("old") }] {
+        assert!(matches!(members::upsert(&c, &bad), Err(MemberError::Invalid { .. })), "{bad:?}");
+    }
+    let secret = Member { params: obj(json!({"api_key": "sk-test-0123456789abcdef0123"})), ..cli("old") };
+    assert_eq!(field(members::upsert(&c, &secret).unwrap_err()), "params");
+    assert_eq!(members::load(&c, "old").unwrap(), before);
+}

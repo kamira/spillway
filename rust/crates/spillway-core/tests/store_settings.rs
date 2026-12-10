@@ -646,3 +646,58 @@ fn cross_upsert() {
     }
     tx.commit().unwrap();
 }
+
+/// 匯入的成員寫入(`members::upsert`),與 Python `configio.apply` 比對。`SPILLWAY_CROSS_SPEC`:
+/// `{"mode": "merge"|"replace", "members": [設定檔的成員欄位,全部明列]}`。replace 時刪除檔案外的成員,
+/// 最後以 `cardinality_of` 檢查 `single` 模組,與 Python 版相同只看最終狀態。
+#[test]
+#[ignore = "由 tests/parity/test_cross_settings.py 驅動"]
+fn cross_upsert_members() {
+    use serde_json::Value;
+    use spillway_core::store::members::{self, Budget, Cardinality, Member};
+    let spec: Value = serde_json::from_str(&std::fs::read_to_string(env("SPILLWAY_CROSS_SPEC")).unwrap()).unwrap();
+    let text = |v: &Value| v.as_str().unwrap().to_owned();
+    let file: Vec<Member> = spec["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| Member {
+            id: text(&m["id"]),
+            model_name: text(&m["model_name"]),
+            kind: text(&m["kind"]),
+            provider: text(&m["provider"]),
+            model: text(&m["model"]),
+            params: m["params"].as_object().unwrap().clone(),
+            credential_ref: m["credential_ref"].as_str().map(str::to_owned),
+            capabilities: m["capabilities"].as_object().unwrap().clone(),
+            enabled: m["enabled"].as_bool().unwrap(),
+            tags: m["tags"].as_array().unwrap().iter().map(text).collect(),
+            budget: m["budget"].as_object().map(|b| Budget {
+                kind: text(&b["type"]),
+                limit_amount: b["limit_amount"].as_f64(),
+                window: text(&b["window"]),
+                reset_anchor: b["reset_anchor"].as_i64(),
+            }),
+        })
+        .collect();
+    let mut conn = db::open(std::path::Path::new(&env("SPILLWAY_CROSS_DB"))).unwrap();
+    let tx = conn.transaction().unwrap();
+    for m in &file {
+        members::upsert(&tx, m).unwrap();
+    }
+    if spec["mode"] == "replace" {
+        for old in members::list(&tx).unwrap() {
+            if !file.iter().any(|m| m.id == old.member.id) {
+                assert!(members::delete(&tx, &old.member.id).unwrap());
+            }
+        }
+    }
+    for s in members::list(&tx).unwrap() {
+        let m = &s.member;
+        if members::cardinality_of(members::modules(), &m.kind, &m.provider) == Some(Cardinality::Single) {
+            let n: i64 = tx.query_row("SELECT COUNT(*) FROM deployments WHERE provider = ?1", [&m.provider], |r| r.get(0)).unwrap();
+            assert_eq!(n, 1, "provider {} 只能有一個成員", m.provider);
+        }
+    }
+    tx.commit().unwrap();
+}

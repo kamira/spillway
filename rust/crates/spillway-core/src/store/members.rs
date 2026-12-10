@@ -265,6 +265,14 @@ pub fn update(conn: &Connection, original: &Stored, m: &Member, modules: &[Modul
     })
 }
 
+/// 設定檔匯入用(CHG-20261207-05):新增或整筆取代,tag 與額度一併取代,冷卻與 route 排序不動
+/// (Python `repo.save_deployment`)。不比對快照,JSON 一律寫新內容;不做 `single` 檢查——
+/// 匯入在全部寫完後以 [`cardinality_of`] 檢查最終狀態。
+pub fn upsert(conn: &Connection, m: &Member) -> Result<(), MemberError> {
+    validate(m)?;
+    atomic(conn, || save(conn, m, &dumps(&m.params), &dumps(&m.capabilities)))
+}
+
 fn save(conn: &Connection, m: &Member, params_json: &str, caps_json: &str) -> Result<(), MemberError> {
     // UPSERT,不用 INSERT OR REPLACE:後者先刪列,會把 route_targets 一起串聯刪除
     conn.execute(
