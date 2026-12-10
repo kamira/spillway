@@ -339,3 +339,73 @@ def test_upsert_matches_python_import(tmp_path: Path) -> None:
     assert got == want
     assert [r[0] for r in want["routes"]] == ["clear", "keep", "new", "retarget"]
     assert not [t for t in want["route_targets"] if t[0] == "clear"], "未列 targets 時清除順序"
+
+
+_MEMBER_TABLES = {"deployments": "id", "deployment_tags": "deployment_id, tag", "budgets": "deployment_id",
+                  "cooldowns": "deployment_id", "route_targets": "route_name, slot, position"}
+
+
+def _member(id_: str, kind: str = "api", provider: str = "anthropic", **kw: object) -> dict[str, object]:
+    base: dict[str, object] = {
+        "id": id_, "model_name": f"{id_}-m", "kind": kind, "provider": provider, "model": "x", "params": {}, "credential_ref": None,
+        "capabilities": {}, "enabled": True, "tags": [], "budget": None,
+    }
+    return base | kw
+
+
+def _rows_of(db: Path, tables: dict[str, str]) -> dict[str, list[tuple[object, ...]]]:
+    conn = sqlite3.connect(db)
+    try:
+        return {t: conn.execute(f"SELECT * FROM {t} ORDER BY {order}").fetchall() for t, order in tables.items()}
+    finally:
+        conn.close()
+
+
+def _snapshot(s: Serve, to: Path) -> None:
+    src, dst = sqlite3.connect(s.db_path), sqlite3.connect(to)
+    src.backup(dst)
+    dst.close()
+    src.close()
+
+
+def _import_mode(s: Serve, mode: str, doc: dict[str, object]) -> None:
+    body = json.dumps({"version": 1, **doc}, ensure_ascii=False).encode()
+    r = s.request("POST", "/api/config/import", params={"mode": mode}, content=body, headers={"Content-Type": "application/yaml"})
+    assert r.status_code == 200, r.text
+
+
+def test_member_upsert_matches_python_import(tmp_path: Path) -> None:
+    """merge:整筆取代、tag 與額度一併取代、冷卻與 route 排序保留;replace:同一 single provider 換掉舊成員。"""
+    budget = {"type": "usd", "limit_amount": 50.0, "window": "weekly", "reset_anchor": None}
+    first = {
+        "deployments": [
+            _member("a", params={"timeout": 30}, credential_ref="env:A_KEY", capabilities={"ctx": 1000, "tools": True}, tags=["x", "y"], budget=budget),
+            _member("old-cli", "cli", "claude-cli", tags=["cli"]),
+        ],
+        "routes": {"r": {"target": {"tags": {"all": [], "any": [], "none": []}}, "targets": [[{"deployment": "a"}], [{"deployment": "old-cli"}]]}},
+    }
+    merged = [
+        _member("a", model="y", params={"z": [1, None], "a": "中文"}, capabilities={"efforts": ["low"]}, enabled=False, tags=["y", "新"]),
+        _member("b", "local", "litellm", params={"api_base": "http://127.0.0.1:9/v1"}, tags=["l"],
+                budget={"type": "credit_pool", "limit_amount": 7.5, "window": "monthly", "reset_anchor": 3}),
+    ]
+    replaced = [_member("new-cli", "cli", "claude-cli", tags=["cli"]), merged[1]]
+    with Serve(tmp_path / "home", cmd=python_cmd(), control=False) as s:
+        _import_mode(s, "merge", first)
+        conn = sqlite3.connect(s.db_path)
+        conn.execute("INSERT INTO cooldowns (deployment_id, exhausted_until, reason) VALUES ('a', '2099-01-01T00:00:00Z', 'rate_limited')")
+        conn.commit()
+        conn.close()
+        _snapshot(s, tmp_path / "merge.db")
+        _import_mode(s, "merge", {"deployments": merged})
+        want_merge = _rows_of(s.db_path, _MEMBER_TABLES)
+        _snapshot(s, tmp_path / "replace.db")
+        _import_mode(s, "replace", {"deployments": replaced})
+        want_replace = _rows_of(s.db_path, {k: v for k, v in _MEMBER_TABLES.items() if k != "route_targets"})
+
+    for mode, members, db, want in [("merge", merged, "merge.db", want_merge), ("replace", replaced, "replace.db", want_replace)]:
+        (tmp_path / "spec.json").write_text(json.dumps({"mode": mode, "members": members}, ensure_ascii=False), encoding="utf-8")
+        run_rust("cross_upsert_members", db=tmp_path / db, spec=tmp_path / "spec.json")
+        assert _rows_of(tmp_path / db, {t: o for t, o in _MEMBER_TABLES.items() if t in want}) == want, mode
+    assert [r[0] for r in want_merge["cooldowns"]] == ["a"] and len(want_merge["route_targets"]) == 2
+    assert [r[0] for r in want_replace["deployments"]] == ["b", "new-cli"]
