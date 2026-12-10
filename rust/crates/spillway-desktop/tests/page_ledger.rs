@@ -308,6 +308,43 @@ fn navigate_from_another_page_to_the_last_row_of_a_page() {
     assert!(y >= top + 32.0 && y + 30.0 <= top + table.size().height + 1.0, "列 {y},表格 {top}+{}", table.size().height);
 }
 
+/// 跳入後使用者捲動或點選過,調整視窗大小時不再拉回跳入的列(ACC-20261207-04 F18)
+#[test]
+fn after_scrolling_a_resize_keeps_the_position() {
+    resize_keeps_the_position("捲動");
+}
+
+#[test]
+fn after_clicking_a_resize_keeps_the_position() {
+    resize_keeps_the_position("點選");
+}
+
+fn resize_keeps_the_position(how: &str) {
+    {
+        let a = App::start(if how == "捲動" { "goto-keep-scroll" } else { "goto-keep-click" }, |c| many(c, 120));
+        a.ui.invoke_navigate(0, "".into());
+        a.settle();
+        a.navigate(r#"{"ledger_id":1}"#);
+        let table = ElementHandle::find_by_accessible_label(&a.ui, "帳本紀錄").next().unwrap();
+        let _ = table.size();
+        a.settle();
+        if how == "捲動" {
+            let (p, s) = (table.absolute_position(), table.size());
+            let position = slint::LogicalPosition::new(p.x + s.width / 2.0, p.y + s.height / 2.0);
+            a.ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: 90.0 });
+        } else {
+            a.row("r6").mock_single_click(PointerEventButton::Left);
+        }
+        a.settle();
+        let y = |a: &App| a.row("r6").absolute_position().y;
+        let before = y(&a);
+        a.ui.window().set_size(LogicalSize::new(1040.0, 600.0));
+        let _ = table.size();
+        a.settle();
+        assert_eq!(y(&a), before, "{how}後調整大小,位置不變");
+    }
+}
+
 /// Scenario: 不合格的篩選條件不改變畫面
 #[test]
 fn invalid_filter_changes_nothing() {
