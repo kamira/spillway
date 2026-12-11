@@ -72,14 +72,40 @@ struct LogCountCache {
     cursor: Option<logs::Cursor>,
     /// 算到 `cursor` 時(讀之前)的日誌檔清單。
     stamps: Vec<FileStamp>,
+    /// 清單中最新的檔案的開頭,用來認出「同名但已是另一個檔」。
+    head: Vec<u8>,
     counts: std::collections::HashMap<i64, usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FileStamp {
+    /// (日期, 序號);與 `store::logs` 的檔案順序相同。
+    key: (u32, u32),
     name: OsString,
     len: u64,
     modified: Option<std::time::SystemTime>,
+}
+
+/// 檔名 `spillway-YYYYMMDD-NNN.jsonl` 的(日期, 序號);規則同 `store::logs`(序號至少三位,不多補零)。
+/// 日期是否存在不檢查:不存在的日期 `store::logs` 不讀,這裡多列只會讓快取多作廢,不影響筆數。
+fn file_key(name: &str) -> Option<(u32, u32)> {
+    let (date, seq) = name.strip_prefix("spillway-")?.strip_suffix(".jsonl")?.split_once('-')?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if date.len() != 8 || !digits(date) || !digits(seq) {
+        return None;
+    }
+    let key: (u32, u32) = (date.parse().ok()?, seq.parse().ok()?);
+    (format!("{:03}", key.1) == seq).then_some(key)
+}
+
+/// 檔案開頭(最多 64 位元組)。同名的檔被刪掉再建立時,開頭(第一行的時間)會不同。
+fn file_head(dir: &Path, name: &OsString) -> Vec<u8> {
+    use std::io::Read;
+    let mut head = Vec::new();
+    if let Ok(f) = File::open(logs::logs_dir(dir).join(name)) {
+        let _ = f.take(64).read_to_end(&mut head);
+    }
+    head
 }
 
 /// 日誌檔清單,依檔名排序(檔名含日期與序號,排序即時間順序)。不跟隨連結,與 `store::logs` 一致。
@@ -92,15 +118,15 @@ fn file_stamps(dir: &Path) -> io::Result<Vec<FileStamp>> {
     for e in rd {
         let e = e?;
         let name = e.file_name();
-        let ours = name.to_str().is_some_and(|n| n.starts_with("spillway-") && n.ends_with(".jsonl"));
-        if !ours || !e.file_type().is_ok_and(|t| t.is_file()) {
+        let Some(key) = name.to_str().and_then(file_key) else { continue };
+        if !e.file_type().is_ok_and(|t| t.is_file()) {
             continue;
         }
         // 不用 DirEntry::metadata:Windows 的目錄項目在寫入端還開著檔案時可能是舊的大小
         let Ok(m) = fs::symlink_metadata(e.path()) else { continue };
-        v.push(FileStamp { name, len: m.len(), modified: m.modified().ok() });
+        v.push(FileStamp { key, name, len: m.len(), modified: m.modified().ok() });
     }
-    v.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    v.sort_unstable_by_key(|f| f.key);
     Ok(v)
 }
 
@@ -119,6 +145,7 @@ impl LogCountCache {
             // 第一次,或讀的期間又有寫入:以這次為準,其他列的數字作廢。清單用讀之前的,下次查詢會把差額補上。
             self.counts.clear();
             self.cursor = Some(page.cursor);
+            self.head = now.last().map(|f| file_head(dir, &f.name)).unwrap_or_default();
             self.stamps = now;
         }
         self.counts.insert(id, page.entries.len());
@@ -134,6 +161,7 @@ impl LogCountCache {
                 now.len() > older.len()
                     && now[..older.len()] == *older
                     && now[older.len()].name == last.name
+                    && file_head(dir, &last.name).starts_with(&self.head)
             }
         };
         let since = match (&self.cursor, appended) {
@@ -154,6 +182,7 @@ impl LogCountCache {
                 self.cursor = None;
             }
         }
+        self.head = now.last().map(|f| file_head(dir, &f.name)).unwrap_or_default();
         self.stamps = now.to_vec();
         Ok(())
     }
@@ -1187,5 +1216,96 @@ mod tests {
         fs::create_dir_all(logs::logs_dir(&h.0)).unwrap();
         h.append("20261201-001", &[1]);
         assert_eq!(c.count(&h.0, 1).unwrap(), 1);
+    }
+
+    fn event(id: Option<i64>) -> logs::LogEvent {
+        logs::LogEvent::CliExited { member: "m".into(), exit_code: Some(0), duration_ms: 1, timed_out: false, ledger_id: id }
+    }
+
+    /// 真正的寫入端:依大小輪替、換日開新檔、刪過期檔,寫入端全程開著檔。每隔幾筆就和重讀全部的結果比對。
+    #[test]
+    fn matches_a_full_read_while_the_writer_rotates_and_prunes() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicI64, Ordering};
+        let h = Home::new("writer");
+        let clock = Arc::new(AtomicI64::new(1_765_000_000_000));
+        let c2 = clock.clone();
+        let w = logs::LogWriter::open_with_clock(
+            &h.0,
+            logs::LogPolicy { retention_days: 2, max_file_bytes: 1500 },
+            Box::new(move || c2.load(Ordering::SeqCst)),
+        )
+        .unwrap();
+        let mut c = LogCountCache::default();
+        for i in 0..600i64 {
+            w.write(&event(match i % 4 { 0 => None, k => Some(k) }), &[]).unwrap();
+            clock.fetch_add(1000, Ordering::SeqCst);
+            if i % 150 == 149 {
+                clock.fetch_add(86_400_000, Ordering::SeqCst);
+                w.prune().unwrap();
+            }
+            if i % 7 == 0 {
+                for q in 1..=3 {
+                    assert_eq!(c.count(&h.0, q).unwrap(), logs::count_by_ledger_id(&h.0, q).unwrap(), "第 {i} 筆,id {q}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_newest_file_deleted_and_recreated_with_the_same_name_is_counted_again() {
+        let h = Home::new("recreated");
+        h.append("20261201-001", &[1, 1, 1]);
+        let mut c = LogCountCache::default();
+        assert_eq!(c.count(&h.0, 1).unwrap(), 3);
+        fs::remove_file(h.file("20261201-001")).unwrap();
+        // 寫入端每行都有到毫秒的時間,重建的檔第一行與原本不同
+        let later = [2, 2, 2, 2, 1].map(|id| line(id).replace("00:00:00.000Z", "00:00:05.000Z")).concat();
+        fs::write(h.file("20261201-001"), later).unwrap();
+        assert_eq!(c.count(&h.0, 1).unwrap(), 1);
+    }
+
+    #[test]
+    fn other_file_names_are_ignored() {
+        let h = Home::new("names");
+        h.append("20261201-001", &[1, 2]);
+        for stray in ["spillway-x.jsonl", "spillway-20261201-0002.jsonl", "spillway-2026120-001.jsonl", "spillway-202612011-001.jsonl", "other.jsonl"] {
+            fs::write(logs::logs_dir(&h.0).join(stray), line(1)).unwrap();
+        }
+        let mut c = LogCountCache::default();
+        assert_eq!((c.count(&h.0, 1).unwrap(), c.count(&h.0, 2).unwrap()), (1, 1));
+        // 舊檔悄悄改掉後再寫入:雜檔不影響「只補新增」,所以舊內容仍算 id 1
+        h.rewrite_quietly("20261201-001", 2, 7, h.mtime("20261201-001"));
+        h.append("20261201-001", &[1]);
+        assert_eq!(c.count(&h.0, 1).unwrap(), 2);
+        assert_eq!(c.count(&h.0, 2).unwrap(), 1);
+    }
+
+    /// 同一天超過 999 個檔:序號依數字排序,`-1000` 才是最新的檔。
+    #[test]
+    fn sequence_numbers_past_999_keep_file_order() {
+        let h = Home::new("seq");
+        h.append("20261201-999", &[1, 2]);
+        h.append("20261201-1000", &[1]);
+        let mut c = LogCountCache::default();
+        assert_eq!((c.count(&h.0, 1).unwrap(), c.count(&h.0, 2).unwrap()), (2, 1));
+        h.rewrite_quietly("20261201-999", 2, 7, h.mtime("20261201-999"));
+        h.append("20261201-1000", &[2]);
+        assert_eq!(c.count(&h.0, 2).unwrap(), 2, "只補新增:舊檔的 id 2 仍算");
+    }
+
+    #[test]
+    fn more_than_one_megabyte_appended_and_overlong_lines() {
+        let h = Home::new("big");
+        h.append("20261201-001", &[1]);
+        let mut c = LogCountCache::default();
+        assert_eq!(c.count(&h.0, 1).unwrap(), 1);
+        let ids: Vec<i64> = (0..9000).map(|i| if i % 2 == 0 { 1 } else { 2 }).collect();
+        h.append("20261201-001", &ids);
+        assert_eq!(c.count(&h.0, 1).unwrap(), logs::count_by_ledger_id(&h.0, 1).unwrap());
+        let long = line(1).replace("\"message\":\"m\"", &format!("\"message\":\"{}\"", "a".repeat(70_000)));
+        fs::OpenOptions::new().append(true).open(h.file("20261201-001")).unwrap().write_all(long.as_bytes()).unwrap();
+        h.append("20261201-001", &[1]);
+        assert_eq!(c.count(&h.0, 1).unwrap(), logs::count_by_ledger_id(&h.0, 1).unwrap());
     }
 }
