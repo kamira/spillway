@@ -14,6 +14,7 @@ mod control;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use axum::Router;
 use axum::routing::{MethodRouter, get, post};
@@ -31,6 +32,9 @@ pub struct ServerConfig {
     pub port: u16,
     /// 測試控制開啟時的設定;None 時不掛載 `/__test__`。
     pub control: Option<ControlConfig>,
+    /// 暫停旗標(CHG-20261208-02):為 true 時新的 `/v1`、`/mcp` 請求回 503 `gateway_paused`。
+    /// 由桌面程式切換;不提供暫停的呼叫端給 `Arc::default()`。
+    pub paused: Arc<AtomicBool>,
 }
 
 pub struct ControlConfig {
@@ -48,6 +52,7 @@ pub(crate) struct AppState {
     pub data_dir: PathBuf,
     pub port: u16,
     pub control: Option<ControlState>,
+    pub paused: Arc<AtomicBool>,
 }
 
 /// spec 13.4 全部(方法, 路徑);本筆實作 clock 與 rng,其餘回 501。
@@ -76,6 +81,7 @@ pub fn app(cfg: ServerConfig) -> Router {
         data_dir: cfg.data_dir,
         port: cfg.port,
         control: cfg.control.map(|c| ControlState { clock: Clock::new(c.start_time), rng_seed: c.rng_seed }),
+        paused: cfg.paused,
     });
     let inner = routes(state.clone());
     // 前置層掛在外層 router 上,內層 router 才依改寫後的 URI 路由(`%5F` 解碼必須先於路由)

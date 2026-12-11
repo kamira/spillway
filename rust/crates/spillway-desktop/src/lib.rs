@@ -62,6 +62,13 @@ pub fn wire_full(ui: &MainWindow, ctx: PageContext, controllers: Vec<Rc<dyn page
     ui.set_version_text(format!("版本 {}", env!("CARGO_PKG_VERSION")).into());
     apply_status(ui, &GatewayStatus::Starting);
 
+    if let Some(gw) = &ctx.gateway {
+        let g = gw.clone();
+        ui.on_gateway_pause_toggled(move || if g.is_paused() { g.resume() } else { g.pause() });
+        let g = gw.clone();
+        ui.on_gateway_restart(move || g.restart_same_port());
+    }
+
     let pages = Pages::new(controllers);
     pages.install();
     // 先訂閱再 attach:控制器在 attach 內送出的寫入也會收到事件
@@ -169,11 +176,15 @@ impl Quit {
     }
 }
 
-/// 把閘道狀態寫到狀態列(主執行緒呼叫)。
+/// 把閘道狀態寫到狀態列與功能表「閘道」(主執行緒呼叫)。
 pub fn apply_status(ui: &MainWindow, status: &GatewayStatus) {
     let (dot, text) = view::gateway_text(status);
     ui.set_status_dot(dot.index());
     ui.set_status_text(SharedString::from(text));
+    let m = view::gateway_menu(status);
+    ui.set_gateway_paused(m.paused);
+    ui.set_gateway_pause_enabled(m.pause_enabled);
+    ui.set_gateway_restart_enabled(m.restart_enabled);
 }
 
 /// 把閘道狀態寫到系統匣選單。

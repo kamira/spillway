@@ -29,6 +29,8 @@ const PAGES: [(&str, &str); 7] = [
     ("設定", "settings"),
 ];
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// 兩個測試都依視窗標題找視窗,不能同時執行。
+static SCREEN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn desktop_exe() -> PathBuf {
     let me = std::env::current_exe().unwrap();
@@ -133,6 +135,7 @@ fn last_page(home: &Path) -> Option<String> {
 #[test]
 #[ignore = "需要互動式桌面工作階段;以 --ignored 執行"]
 fn real_desktop_exe_navigation_tray_close_single_instance_and_exit() {
+    let _screen = SCREEN.lock().unwrap_or_else(|e| e.into_inner());
     let out = artifacts();
     let uia = Uia::new();
     let home = std::env::temp_dir().join(format!("spillway-e2e-{}", std::process::id()));
@@ -211,5 +214,58 @@ fn real_desktop_exe_navigation_tray_close_single_instance_and_exit() {
     let code = wait("主程式結束", 40, || app.0.try_wait().unwrap().map(|s| s.code()));
     assert_eq!(code, Some(0));
     assert!(http_status(port, "/api/settings/context").is_none(), "結束後不應再監聽");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// CHG-20261208-02 T1、T2 L4:從視窗功能表暫停(`/v1` 回 503、狀態列改變、`/api` 照常)、暫停中重新啟動仍暫停、恢復;
+/// 再對登出監看視窗送與登出相同的訊息:行程在 5 秒內以結束碼 0 結束。不會登出目前的使用者。
+#[test]
+#[ignore = "需要互動式桌面工作階段;以 --ignored 執行"]
+fn gateway_menu_pause_and_simulated_logoff() {
+    let _screen = SCREEN.lock().unwrap_or_else(|e| e.into_inner());
+    let out = artifacts();
+    let uia = Uia::new();
+    let home = std::env::temp_dir().join(format!("spillway-e2e-pause-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let port = free_port();
+    let mut app = Proc(
+        Command::new(desktop_exe())
+            .args(["--port", &port.to_string(), "--test-exit-on-stdin-eof"])
+            .env("SPILLWAY_HOME", &home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    wait("閘道就緒", 30, || (http_status(port, "/api/settings/context") == Some(200)).then_some(()));
+    let running = http_status(port, "/v1/models");
+    assert!(running.is_some() && running != Some(503), "{running:?}");
+    let shows = |text: &str| {
+        let want = format!("{text} 127.0.0.1:{port}");
+        wait(&want, 20, || format_walk(&parse(&uia.run(&["walk", MAIN_TITLE])).ok()?).contains(&want).then_some(()));
+    };
+    shows("閘道執行中");
+
+    uia.run(&["menu", MAIN_TITLE, "暫停閘道"]);
+    shows("閘道已暫停");
+    assert_eq!(http_status(port, "/v1/models"), Some(503));
+    assert_eq!(http_status(port, "/mcp"), Some(503));
+    assert_eq!(http_status(port, "/api/settings/context"), Some(200));
+    uia.run(&["shot", MAIN_TITLE, out.join("9-paused.png").to_str().unwrap()]);
+
+    uia.run(&["menu", MAIN_TITLE, "重新啟動閘道"]);
+    std::thread::sleep(Duration::from_secs(2));
+    shows("閘道已暫停");
+    assert_eq!(http_status(port, "/v1/models"), Some(503), "重新啟動後仍暫停");
+
+    uia.run(&["menu", MAIN_TITLE, "恢復閘道"]);
+    shows("閘道執行中");
+    assert_eq!(http_status(port, "/v1/models"), running);
+
+    let reply = uia.run(&["endsession", MAIN_TITLE]);
+    assert!(reply.contains("\"agreed\":true"), "{reply}");
+    let code = wait("登出後結束", 5, || app.0.try_wait().unwrap().map(|s| s.code()));
+    assert_eq!(code, Some(0));
     let _ = std::fs::remove_dir_all(&home);
 }
