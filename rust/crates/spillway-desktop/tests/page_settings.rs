@@ -45,6 +45,8 @@ struct Page {
     /// 「另存新檔」替身:下一次要回的結果,以及收到的預設檔名。
     save_as: Rc<RefCell<DialogResult>>,
     save_names: Rc<RefCell<Vec<String>>>,
+    /// 「開啟舊檔」替身:下一次要回的結果。
+    open_as: Rc<RefCell<DialogResult>>,
     dir: PathBuf,
 }
 
@@ -99,7 +101,13 @@ impl Setup {
         let save_as = Rc::new(RefCell::new(Ok(None)));
         let save_names = Rc::new(RefCell::new(Vec::new()));
         let (answer, names) = (save_as.clone(), save_names.clone());
+        let open_as = Rc::new(RefCell::new(Ok(None)));
+        let open_answer = open_as.clone();
         let controller = SettingsController::new(Deps {
+            open_file: Some(Box::new(move |done| {
+                let r = open_answer.borrow().clone();
+                done(r);
+            })),
             save_file: Some(Box::new(move |name: &str, done| {
                 names.borrow_mut().push(name.to_owned());
                 let r = answer.borrow().clone();
@@ -124,7 +132,7 @@ impl Setup {
         let pages = wire_full(&ui, ctx, vec![Rc::new(controller) as Rc<dyn PageController>]);
         ui.invoke_navigate(6, "".into());
         ui.show().unwrap();
-        let page = Page { ui, pages, prefs, data, gateway, status, jobs, opened, save_as, save_names, dir: self.dir };
+        let page = Page { ui, pages, prefs, data, gateway, status, jobs, opened, save_as, save_names, open_as, dir: self.dir };
         if page.gateway.is_some() {
             page.wait_running();
         }
@@ -698,4 +706,178 @@ fn a_refused_or_failed_export_keeps_the_existing_file() {
     assert!(m.contains("bad") && !m.contains("zzz-value"), "{m}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "原檔");
     assert_eq!(names(&out), ["keep.yaml"]);
+}
+
+// ---------------------------------------------------------------- 匯入(T7)
+
+const IMPORT_FILE: &str = "version: 1\ndeployments:\n  - {id: a, model_name: m, kind: api, provider: openai, model: x, credential_ref: 'env:A_KEY'}\n  - {id: b, model_name: m, kind: api, provider: openai, model: x}\ngroups:\n  g: {all: [t]}\n";
+
+impl Page {
+    fn choose(&self, file: &Path) {
+        *self.open_as.borrow_mut() = Ok(Some(file.to_path_buf()));
+        self.click("瀏覽…");
+        self.pump_until("選檔", |p| !p.api().get_import_busy());
+    }
+
+    fn preview(&self) {
+        self.click("預覽匯入");
+        self.pump_until("預覽", |p| !p.api().get_import_busy());
+    }
+
+    fn import_file(&self, text: &str) -> PathBuf {
+        let f = self.out_dir().join("in.yaml");
+        std::fs::write(&f, text).unwrap();
+        f
+    }
+
+    fn row(&self, i: usize) -> (i32, i32, i32) {
+        let r = self.api().get_import_rows().row_data(i).unwrap();
+        (r.created, r.updated, r.deleted)
+    }
+
+    fn member_ids(&self) -> Vec<String> {
+        let conn = self.conn();
+        let mut st = conn.prepare("SELECT id FROM deployments ORDER BY id").unwrap();
+        st.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+    }
+}
+
+#[test]
+fn import_texts_follow_the_mockup() {
+    use spillway_core::store::settings::{Counts, ImportMode, ImportSummary};
+    use spillway_desktop::pages::settings::{import_message, import_rows, privileged_text};
+    let s = ImportSummary {
+        mode: ImportMode::Replace,
+        dry_run: false,
+        created: Counts { members: 2, groups: 0, routes: 1 },
+        updated: Counts { members: 3, groups: 1, routes: 0 },
+        deleted: Counts { members: 0, groups: 0, routes: 4 },
+        backup: Some("config-20261211T010203Z.yaml".into()),
+        privileged: vec!["anthropic-api".into(), "x".into()],
+        affected_ids: Default::default(),
+    };
+    let rows: Vec<(String, i32, i32, i32)> = import_rows(&s).into_iter().map(|r| (r.name.to_string(), r.created, r.updated, r.deleted)).collect();
+    assert_eq!(rows, [("成員".into(), 2, 3, 0), ("群組".into(), 0, 1, 0), ("Route".into(), 1, 0, 4)]);
+    assert_eq!(privileged_text(&s.privileged), "憑證參照、上游位址或 CLI 參數有變更:anthropic-api、x");
+    assert_eq!(privileged_text(&[]), "");
+    assert_eq!(import_message(&s), "已匯入:新增 3、更新 4、刪除 4 項。匯入前的設定已備份為資料目錄的 backups/config-20261211T010203Z.yaml。");
+    assert_eq!(import_message(&ImportSummary { backup: None, ..s }), "已匯入:新增 3、更新 4、刪除 4 項。");
+}
+
+#[test]
+fn import_needs_a_fresh_preview_and_writes_what_was_previewed() {
+    let p = setup("import").open();
+    p.click("匯入設定…");
+    assert!(p.api().get_import_open());
+    let file = p.import_file(IMPORT_FILE);
+    p.click("確定匯入");
+    assert!(!p.api().get_import_ready() && p.member_ids().is_empty(), "未預覽時不能匯入");
+
+    p.choose(&file);
+    p.preview();
+    assert!(p.api().get_import_ready(), "{}", p.api().get_import_note());
+    assert_eq!((p.row(0), p.row(1), p.row(2)), ((2, 0, 0), (1, 0, 0), (0, 0, 0)));
+    assert_eq!(p.api().get_import_privileged(), "憑證參照、上游位址或 CLI 參數有變更:a");
+    assert!(p.member_ids().is_empty(), "預覽不寫入");
+
+    // 改模式:預覽作廢
+    p.api().set_import_mode(1);
+    p.api().invoke_import_mode_changed();
+    assert!(!p.api().get_import_ready());
+    p.api().set_import_mode(0);
+    p.api().invoke_import_mode_changed();
+    // 改檔案:預覽作廢
+    p.preview();
+    p.choose(&file);
+    assert!(!p.api().get_import_ready());
+
+    // 預覽後檔案被改寫:仍匯入預覽時讀入的內容
+    p.preview();
+    std::fs::write(&file, "version: 1\ndeployments:\n  - {id: other, model_name: m, kind: api, provider: openai, model: x}\n").unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    p.data.as_ref().unwrap().subscribe(move |d| log.lock().unwrap().push(format!("{d:?}")));
+    p.click("確定匯入");
+    p.pump_until("匯入", |p| !p.api().get_import_open());
+    assert_eq!(p.member_ids(), ["a", "b"]);
+    assert!(p.api().get_message().starts_with("已匯入:新增 3、更新 0、刪除 0 項。") && !p.api().get_message_error(), "{}", p.api().get_message());
+    p.pump_until("事件", |_| seen.lock().unwrap().len() >= 4);
+    let mut got = seen.lock().unwrap().clone();
+    got.sort();
+    assert_eq!(got, ["Mcp", "Members", "Routes", "Settings"]);
+}
+
+#[test]
+fn replace_reports_the_backup_and_errors_leave_the_data_alone() {
+    let p = setup("import-replace").open();
+    p.add_member("old", "{}");
+    p.click("匯入設定…");
+    let file = p.import_file("version: 1\nroutes:\n  r: {target: {group: missing}}\n");
+    p.choose(&file);
+    p.preview();
+    let note = p.api().get_import_note().to_string();
+    assert!(!p.api().get_import_ready() && p.api().get_import_note_error() && note.contains("routes.r.target.group"), "{note}");
+
+    std::fs::write(&file, "version: 1\ngroups:\n  g: {all: ['a:b']}\n  bad: {other: []}\n").unwrap();
+    p.preview();
+    let note = p.api().get_import_note().to_string();
+    assert!(note.contains("groups.bad.other") && !note.contains("a:b"), "錯誤只列位置:{note}");
+
+    std::fs::write(&file, IMPORT_FILE).unwrap();
+    p.api().set_import_mode(1);
+    p.api().invoke_import_mode_changed();
+    p.preview();
+    assert_eq!(p.row(0), (2, 0, 1), "取代會刪除檔案外的成員");
+    p.click("確定匯入");
+    p.pump_until("匯入", |p| !p.api().get_import_open());
+    assert_eq!(p.member_ids(), ["a", "b"]);
+    let backups = names(&p.dir.join("backups"));
+    assert_eq!(backups.len(), 1);
+    assert!(p.api().get_message().contains(&backups[0]), "{}", p.api().get_message());
+}
+
+#[test]
+fn cancelling_the_file_choice_or_the_dialog_changes_nothing() {
+    let p = setup("import-cancel").open();
+    p.click("匯入設定…");
+    let file = p.import_file(IMPORT_FILE);
+    p.choose(&file);
+    p.preview();
+    *p.open_as.borrow_mut() = Ok(None);
+    p.click("瀏覽…");
+    p.pump_until("選檔", |p| !p.api().get_import_busy());
+    assert!(p.api().get_import_ready(), "取消選檔不影響預覽");
+    assert_eq!(p.api().get_import_file(), file.display().to_string().as_str());
+    *p.open_as.borrow_mut() = Err(DialogError::Busy);
+    p.click("瀏覽…");
+    p.pump_until("選檔", |p| !p.api().get_import_busy());
+    assert!(p.api().get_import_note_error());
+    p.click("取消匯入");
+    assert!(!p.api().get_import_open());
+    assert!(p.member_ids().is_empty());
+    // 重新開啟時是空白狀態
+    p.click("匯入設定…");
+    assert!(p.api().get_import_file().is_empty() && !p.api().get_import_ready());
+}
+
+#[test]
+fn import_errors_after_a_good_preview_keep_the_dialog_and_the_data() {
+    let p = setup("import-late-error").open();
+    p.conn().execute("INSERT INTO groups (name, selector) VALUES ('g', '{\"all\": [\"t\"]}')", []).unwrap();
+    p.click("匯入設定…");
+    let file = p.import_file("version: 1\nroutes:\n  r: {target: {group: g}}\n");
+    p.choose(&file);
+    p.preview();
+    assert!(p.api().get_import_ready(), "{}", p.api().get_import_note());
+    // 預覽之後群組被別處刪除:匯入在最後檢查失敗並回滾
+    p.conn().execute("DELETE FROM groups WHERE name = 'g'", []).unwrap();
+    p.click("確定匯入");
+    p.pump_until("匯入", |p| !p.api().get_import_busy());
+    let note = p.api().get_import_note().to_string();
+    assert!(p.api().get_import_open(), "失敗時對話框保持開啟");
+    assert!(note.starts_with("沒有匯入") && note.contains("routes.r.target.group") && p.api().get_import_note_error(), "{note}");
+    assert!(!p.api().get_import_ready(), "要重新預覽才能再匯入");
+    let routes: i64 = p.conn().query_row("SELECT COUNT(*) FROM routes", [], |r| r.get(0)).unwrap();
+    assert_eq!(routes, 0);
+    assert!(!p.dir.join("backups").exists(), "合併不寫備份");
 }
