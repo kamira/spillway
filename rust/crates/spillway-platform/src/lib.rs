@@ -1,10 +1,12 @@
 //! 平台服務(CHG-20261201-02 T8;決策 6、7):資料目錄鎖、檔案身分比對、帳號家目錄與 Windows Known Folder。
 //! T9 加入試綁埠與結束訊號;T11 加入認證管理員(`credentials`)與登入啟動(`autostart`)、秘密型別(`Secret`)。
 //! CHG-20261208-02 加入系統通知(`notify`)與登出、關機的監看(`SessionEndWatcher`)。
+//! CHG-20261208-03 加入把自己的視窗移到最前面(`foreground`)。
 
 pub mod autostart;
 pub mod credentials;
 pub mod dialogs;
+pub mod foreground;
 mod notify;
 mod secret;
 mod session_end;

@@ -237,7 +237,7 @@ fn gui(
     let w = ui.as_weak();
     tray.on_open_main(move || {
         if let Some(ui) = w.upgrade() {
-            let _ = ui.show();
+            spillway_desktop::bring_to_front(&ui);
         }
     });
     // L4 測試專用結束通道:背景執行緒讀到 stdin 結束就設旗標,主執行緒的計時器看到旗標後走正常的「結束」

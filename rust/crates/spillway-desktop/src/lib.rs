@@ -128,6 +128,22 @@ impl Switcher {
     }
 }
 
+/// 主視窗標題(`ui/main.slint`);找自己的視窗時用(CHG-20261208-03 決策 2)。
+pub const MAIN_WINDOW_TITLE: &str = "Spillway 溢流閘";
+
+/// 把主視窗帶到前面(CHG-20261208-03 決策 1):隱藏時顯示、最小化時還原、再移到最前面;最大化狀態保留。
+/// 系統拒絕移到前面時不強制,也不回報錯誤(決策 3)。
+pub fn bring_to_front(ui: &MainWindow) {
+    if !ui.window().is_visible() {
+        let _ = ui.show();
+    }
+    // 最小化的視窗仍算可見,show() 不會還原它;還原後回到最小化前的大小(含最大化)
+    if ui.window().is_minimized() {
+        ui.window().set_minimized(false);
+    }
+    spillway_platform::foreground::bring_to_foreground(MAIN_WINDOW_TITLE);
+}
+
 /// 結束程式的判斷(功能表、系統匣、關閉視窗共用):先問目前頁能不能離開,可以才開始正常關閉。
 pub struct Quit {
     ui: slint::Weak<MainWindow>,
@@ -155,13 +171,7 @@ impl Quit {
                 q.request();
             });
             if !self.pages.can_leave(&ui, Page::from_index(ui.get_page()), resume) {
-                // 最小化的視窗仍算可見,show() 不會還原它
-                if ui.window().is_minimized() {
-                    ui.window().set_minimized(false);
-                }
-                if !ui.window().is_visible() {
-                    let _ = ui.show();
-                }
+                bring_to_front(&ui);
                 return false;
             }
         }
