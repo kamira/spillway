@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
-use spillway_core::store::settings::{self as store, ContextSettings, Overview};
+use spillway_core::store::settings::{self as store, ContextSettings, Counts, ImportError, ImportMode, ImportSummary, Overview};
 use spillway_core::time::OffsetDateTime;
 use spillway_core::token;
 use spillway_platform::Secret;
@@ -26,7 +26,7 @@ use crate::data::{DataError, DataResult, Domain};
 use crate::dialogs::{self, DialogResult};
 use crate::settings::{LOG_DAYS, LOG_FILE_MB, Origin};
 use crate::view::{self, GatewayStatus, Page};
-use crate::{MainWindow, SettingsApi, SettingsForm, SettingsTokenDialog};
+use crate::{MainWindow, SettingsApi, SettingsForm, SettingsImportRow, SettingsTokenDialog};
 
 const YAML: dialogs::Filters = &[("YAML 檔案 (*.yaml)", "*.yaml")];
 
@@ -35,6 +35,8 @@ const TOKEN_CHECK: Duration = Duration::from_millis(250);
 
 /// 「另存新檔」:預設檔名與結果的接收者。
 type SaveFile = Box<dyn Fn(&str, Box<dyn FnOnce(DialogResult) + Send>)>;
+/// 「開啟舊檔」:結果的接收者。
+type OpenFile = Box<dyn Fn(Box<dyn FnOnce(DialogResult) + Send>)>;
 type OpenDir = Box<dyn Fn(&Path) -> std::io::Result<()>>;
 
 /// 可注入的外部動作;`None` 用正式實作。
@@ -46,6 +48,7 @@ pub struct Deps {
     pub exe: Option<PathBuf>,
     pub open_dir: Option<OpenDir>,
     pub save_file: Option<SaveFile>,
+    pub open_file: Option<OpenFile>,
 }
 
 #[derive(Default)]
@@ -77,6 +80,8 @@ impl PageController for SettingsController {
             exe: deps.exe.or_else(|| std::env::current_exe().ok()),
             open_dir: deps.open_dir.unwrap_or_else(|| Box::new(open_in_explorer)),
             save_file: deps.save_file.unwrap_or_else(|| Box::new(|name, done| dialogs::save_file("匯出設定", name, YAML, done))),
+            open_file: deps.open_file.unwrap_or_else(|| Box::new(|done| dialogs::open_file("匯入設定", YAML, done))),
+            import: RefCell::default(),
             ctx: ctx.clone(),
             max_bytes: RefCell::new(MENU_BYTES.to_vec()),
             running: Cell::new(None),
@@ -124,6 +129,22 @@ impl PageController for SettingsController {
                 s.export();
             }
         });
+        macro_rules! on {
+            ($set:ident, $method:ident) => {{
+                let s = Rc::downgrade(&state);
+                api.$set(move || {
+                    if let Some(s) = s.upgrade() {
+                        s.$method();
+                    }
+                });
+            }};
+        }
+        on!(on_import_config, import_open);
+        on!(on_import_browse, import_browse);
+        on!(on_import_mode_changed, import_mode_changed);
+        on!(on_import_preview, import_preview);
+        on!(on_import_run, import_run);
+        on!(on_import_close, import_close);
         let s = Rc::downgrade(&state);
         api.on_token_request(move || {
             if let Some(s) = s.upgrade() {
@@ -192,11 +213,23 @@ struct State {
     exe: Option<PathBuf>,
     open_dir: OpenDir,
     save_file: SaveFile,
+    open_file: OpenFile,
+    import: RefCell<Import>,
     /// 「單筆上限」選單各項的位元組數,與 `max-bytes-options` 對齊。
     max_bytes: RefCell<Vec<i64>>,
     /// 閘道目前監聽的埠;不在執行中或正要重新啟動時為 `None`。
     running: Cell<Option<u16>>,
     token_timer: Timer,
+}
+
+/// 匯入對話框的狀態(決策 11)。
+#[derive(Default)]
+struct Import {
+    file: Option<PathBuf>,
+    /// 預覽時讀入的內容與模式;「匯入」寫入的就是它,之後檔案被改寫也不影響。
+    previewed: Option<(Arc<Vec<u8>>, ImportMode)>,
+    /// 改檔案、模式或關閉時遞增;晚到的預覽結果比對不符就丟棄。
+    generation: u64,
 }
 
 /// 一次套用的內容:驗證過的值與要做的步驟。
@@ -399,6 +432,167 @@ impl State {
             None => {}
             Some(Ok(f)) => say(&api, &format!("已匯出到 {}。", f.display()), false),
             Some(Err(e)) => say(&api, &format!("沒有匯出:{e}"), true),
+        }
+    }
+
+    // ------------------------------------------------------------ 匯入
+
+    fn import_open(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let api = ui.global::<SettingsApi>();
+        if self.ctx.data.is_none() || api.get_import_open() {
+            return;
+        }
+        let generation = self.import.borrow().generation + 1;
+        *self.import.borrow_mut() = Import { generation, ..Import::default() };
+        api.set_import_file(SharedString::new());
+        api.set_import_mode(0);
+        api.set_import_busy(false);
+        api.set_import_ready(false);
+        api.set_import_rows(ModelRc::default());
+        api.set_import_privileged(SharedString::new());
+        import_note(&api, "", false);
+        api.set_import_open(true);
+    }
+
+    fn import_close(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let api = ui.global::<SettingsApi>();
+        self.import_invalidate(&api);
+        api.set_import_open(false);
+    }
+
+    /// 先前的預覽作廢。
+    fn import_invalidate(&self, api: &SettingsApi) {
+        let mut imp = self.import.borrow_mut();
+        imp.previewed = None;
+        imp.generation += 1;
+        api.set_import_ready(false);
+    }
+
+    fn import_browse(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let api = ui.global::<SettingsApi>();
+        if api.get_import_busy() {
+            return;
+        }
+        api.set_import_busy(true);
+        (self.open_file)(Box::new(|r| {
+            if let Some(s) = current() {
+                s.import_picked(r);
+            }
+        }));
+    }
+
+    fn import_picked(&self, picked: DialogResult) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let api = ui.global::<SettingsApi>();
+        api.set_import_busy(false);
+        match picked {
+            Ok(None) => {}
+            Ok(Some(file)) => {
+                self.import_invalidate(&api);
+                api.set_import_file(file.display().to_string().into());
+                self.import.borrow_mut().file = Some(file);
+                import_note(&api, "", false);
+            }
+            Err(e) => import_note(&api, &e.to_string(), true),
+        }
+    }
+
+    fn import_mode_changed(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let api = ui.global::<SettingsApi>();
+        self.import_invalidate(&api);
+        import_note(&api, "", false);
+    }
+
+    /// 在資料執行緒讀檔、驗證,並在寫入交易內試套用後回滾(決策 12);不發出任何領域的事件。
+    fn import_preview(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let api = ui.global::<SettingsApi>();
+        let (Some(data), Some(file)) = (&self.ctx.data, self.import.borrow().file.clone()) else { return };
+        if api.get_import_busy() {
+            return;
+        }
+        self.import_invalidate(&api);
+        let generation = self.import.borrow().generation;
+        let mode = mode_of(api.get_import_mode());
+        api.set_import_busy(true);
+        import_note(&api, "", false);
+        data.write(
+            [] as [Domain; 0],
+            move |tx| {
+                let bytes = std::fs::read(&file).map_err(|e| DataError::Invalid(format!("無法讀取 {}:{e}", file.display())))?;
+                let plan = store::plan(&bytes).map_err(|e| DataError::Invalid(e.to_string()))?;
+                let summary = store::preview(tx, &plan, mode).map_err(import_error)?;
+                Ok((bytes, summary))
+            },
+            move |r| {
+                if let Some(s) = current() {
+                    s.import_previewed(generation, mode, r);
+                }
+            },
+        );
+    }
+
+    fn import_previewed(&self, generation: u64, mode: ImportMode, r: DataResult<(Vec<u8>, ImportSummary)>) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let api = ui.global::<SettingsApi>();
+        api.set_import_busy(false);
+        if self.import.borrow().generation != generation {
+            return; // 預覽期間改了檔案或模式
+        }
+        match r {
+            Ok((bytes, summary)) => {
+                self.import.borrow_mut().previewed = Some((Arc::new(bytes), mode));
+                api.set_import_rows(ModelRc::new(VecModel::from(import_rows(&summary))));
+                api.set_import_privileged(privileged_text(&summary.privileged).into());
+                api.set_import_ready(true);
+            }
+            Err(e) => import_note(&api, &e.to_string(), true),
+        }
+    }
+
+    fn import_run(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let api = ui.global::<SettingsApi>();
+        let Some(data) = &self.ctx.data else { return };
+        let Some((bytes, mode)) = self.import.borrow().previewed.clone() else { return };
+        if api.get_import_busy() {
+            return;
+        }
+        api.set_import_busy(true);
+        let backup_dir = self.ctx.data_dir.join(BACKUP_DIR);
+        data.write(
+            [Domain::Members, Domain::Routes, Domain::Settings, Domain::Mcp],
+            move |tx| {
+                let plan = store::plan(&bytes).map_err(|e| DataError::Invalid(e.to_string()))?;
+                store::apply(tx, &plan, mode, &backup_dir, OffsetDateTime::now_utc()).map_err(import_error)
+            },
+            |r| {
+                if let Some(s) = current() {
+                    s.import_done(r);
+                }
+            },
+        );
+    }
+
+    fn import_done(&self, r: DataResult<ImportSummary>) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let api = ui.global::<SettingsApi>();
+        api.set_import_busy(false);
+        match r {
+            Ok(summary) => {
+                self.import_invalidate(&api);
+                api.set_import_open(false);
+                say(&api, &import_message(&summary), false);
+            }
+            Err(e) => {
+                // 交易已回滾,資料不變;要重新預覽才能再匯入
+                self.import_invalidate(&api);
+                import_note(&api, &format!("沒有匯入:{e}"), true);
+            }
         }
     }
 
@@ -634,6 +828,52 @@ impl State {
 }
 
 /// 寫同目錄的暫存檔再改名:中途失敗時原檔不變,也不留暫存檔。
+/// 資料目錄下的備份資料夾(spec 3.1.11)。
+const BACKUP_DIR: &str = "backups";
+
+fn mode_of(index: i32) -> ImportMode {
+    if index == 1 { ImportMode::Replace } else { ImportMode::Merge }
+}
+
+fn import_error(e: ImportError) -> DataError {
+    match e {
+        ImportError::Db(e) => e.into(),
+        other => DataError::Invalid(other.to_string()),
+    }
+}
+
+fn import_note(api: &SettingsApi, text: &str, error: bool) {
+    api.set_import_note(text.into());
+    api.set_import_note_error(error);
+}
+
+/// 預覽表的三列:成員、群組、Route 的新增、更新、刪除數。
+pub fn import_rows(s: &ImportSummary) -> Vec<SettingsImportRow> {
+    let n = |v: usize| i32::try_from(v).unwrap_or(i32::MAX);
+    let row = |name: &str, pick: fn(Counts) -> usize| SettingsImportRow {
+        name: name.into(),
+        created: n(pick(s.created)),
+        updated: n(pick(s.updated)),
+        deleted: n(pick(s.deleted)),
+    };
+    vec![row("成員", |c| c.members), row("群組", |c| c.groups), row("Route", |c| c.routes)]
+}
+
+/// privileged 欄位有變更的成員(spec 3.1.12);沒有時為空字串。
+pub fn privileged_text(ids: &[String]) -> String {
+    if ids.is_empty() { String::new() } else { format!("憑證參照、上游位址或 CLI 參數有變更:{}", ids.join("、")) }
+}
+
+/// 匯入完成的訊息;replace 另列備份檔名。
+pub fn import_message(s: &ImportSummary) -> String {
+    let total = |c: Counts| c.members + c.groups + c.routes;
+    let mut text = format!("已匯入:新增 {}、更新 {}、刪除 {} 項。", total(s.created), total(s.updated), total(s.deleted));
+    if let Some(name) = &s.backup {
+        text += &format!("匯入前的設定已備份為資料目錄的 {BACKUP_DIR}/{name}。");
+    }
+    text
+}
+
 fn write_file(path: &Path, content: &[u8]) -> std::io::Result<()> {
     let name = path.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
     let mut tmp = std::ffi::OsString::from(".");

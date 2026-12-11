@@ -21,6 +21,14 @@ export struct SettingsForm {
 
 export enum SettingsTokenDialog { none, confirm, show }
 
+// 匯入預覽的一列:成員、群組或 route 的新增、更新、刪除數
+export struct SettingsImportRow {
+    name: string,
+    created: int,
+    updated: int,
+    deleted: int,
+}
+
 export global SettingsApi {
     in-out property <SettingsForm> form;
     in property <SettingsForm> base;
@@ -57,6 +65,24 @@ export global SettingsApi {
     callback cancel();
     in property <bool> export-busy;
     callback export-config();
+
+    // 匯入(決策 11):選檔與模式 → 預覽 → 匯入;改檔案或模式,先前的預覽作廢
+    in-out property <bool> import-open;
+    in property <string> import-file;
+    // 0 = 合併,1 = 取代
+    in-out property <int> import-mode;
+    in property <bool> import-busy;
+    in property <bool> import-ready;
+    in property <[SettingsImportRow]> import-rows;
+    in property <string> import-privileged;
+    in property <string> import-note;
+    in property <bool> import-note-error;
+    callback import-config();
+    callback import-browse();
+    callback import-mode-changed();
+    callback import-preview();
+    callback import-run();
+    callback import-close();
     callback open-data-dir();
     // 尚未產生時直接產生;已產生時先開確認對話框
     callback token-request();
@@ -140,6 +166,15 @@ export component SettingsPage inherits Rectangle {
     VerticalLayout {
         Toolbar {
             name: "設定工具列";
+            ToolbarButton {
+                glyph: "\u{E8B5}";
+                text: "匯入設定…";
+                enabled: SettingsApi.data-ok;
+                clicked => {
+                    SettingsApi.import-config();
+                }
+            }
+
             ToolbarButton {
                 glyph: "\u{EDE1}";
                 text: "匯出設定…";
@@ -494,6 +529,125 @@ export component SettingsPage inherits Rectangle {
                 primary: true;
                 clicked => {
                     SettingsApi.token-close();
+                }
+            }
+        }
+    }
+
+    if SettingsApi.import-open: SettingsDialog {
+        title: "匯入設定";
+        dismissed => {
+            SettingsApi.import-close();
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: "檔案";
+                vertical-alignment: center;
+                color: Theme.ink;
+            }
+
+            LineEdit {
+                horizontal-stretch: 1;
+                text: SettingsApi.import-file;
+                placeholder-text: "尚未選擇";
+                read-only: true;
+                accessible-label: "匯入的檔案";
+            }
+
+            Button {
+                text: "瀏覽…";
+                enabled: !SettingsApi.import-busy;
+                clicked => {
+                    SettingsApi.import-browse();
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: "模式";
+                vertical-alignment: center;
+                color: Theme.ink;
+            }
+
+            ComboBox {
+                horizontal-stretch: 1;
+                model: ["合併", "取代(刪除檔案外的項目)"];
+                current-index <=> SettingsApi.import-mode;
+                enabled: !SettingsApi.import-busy;
+                accessible-label: "匯入模式";
+                selected => {
+                    SettingsApi.import-mode-changed();
+                }
+            }
+        }
+
+        HorizontalLayout {
+            alignment: start;
+            Button {
+                text: "預覽匯入";
+                enabled: SettingsApi.import-file != "" && !SettingsApi.import-busy;
+                clicked => {
+                    SettingsApi.import-preview();
+                }
+            }
+        }
+
+        if SettingsApi.import-ready: VerticalLayout {
+            spacing: 4px;
+            HorizontalLayout {
+                alignment: start;
+                spacing: 16px;
+                Text { width: 72px; text: ""; }
+                Text { width: 56px; text: "新增"; color: Theme.neutral-ink; horizontal-alignment: right; }
+                Text { width: 56px; text: "更新"; color: Theme.neutral-ink; horizontal-alignment: right; }
+                Text { width: 56px; text: "刪除"; color: Theme.neutral-ink; horizontal-alignment: right; }
+            }
+
+            for row in SettingsApi.import-rows: HorizontalLayout {
+                alignment: start;
+                spacing: 16px;
+                Text { width: 72px; text: row.name; color: Theme.ink; }
+                Text { width: 56px; text: row.created; color: Theme.ink; horizontal-alignment: right; }
+                Text { width: 56px; text: row.updated; color: Theme.ink; horizontal-alignment: right; }
+                Text { width: 56px; text: row.deleted; color: Theme.ink; horizontal-alignment: right; }
+            }
+        }
+
+        if SettingsApi.import-ready && SettingsApi.import-privileged != "": SettingsNote {
+            warning: true;
+            text: SettingsApi.import-privileged;
+        }
+
+        if SettingsApi.import-note != "": SettingsNote {
+            warning: SettingsApi.import-note-error;
+            text: SettingsApi.import-note;
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            SettingsNote {
+                horizontal-stretch: 1;
+                text: "只匯入可信來源的檔案。";
+            }
+
+            Button {
+                text: "取消";
+                accessible-label: "取消匯入";
+                clicked => {
+                    SettingsApi.import-close();
+                }
+            }
+
+            Button {
+                text: "匯入";
+                accessible-label: "確定匯入";
+                primary: true;
+                enabled: SettingsApi.import-ready && !SettingsApi.import-busy;
+                clicked => {
+                    SettingsApi.import-run();
                 }
             }
         }
