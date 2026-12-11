@@ -6,6 +6,7 @@
 use std::cell::RefCell;
 use std::ffi::OsString;
 use std::fs::{self, File};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::mpsc;
@@ -43,22 +44,10 @@ impl LogCounter {
     fn start(dir: PathBuf, data: DataService) -> Option<LogCounter> {
         let (tx, rx) = mpsc::channel::<(i64, CountDone)>();
         let worker = move || {
-            while let Ok(first) = rx.recv() {
-                // 連續換選取時,已排隊的同一列只讀一次
-                let mut jobs = vec![first];
-                jobs.extend(rx.try_iter());
-                let mut counted: Vec<(i64, Option<usize>)> = Vec::new();
-                for (id, done) in jobs {
-                    let n = match counted.iter().find(|(c, _)| *c == id) {
-                        Some((_, n)) => *n,
-                        None => {
-                            let n = logs::count_by_ledger_id(&dir, id).ok();
-                            counted.push((id, n));
-                            n
-                        }
-                    };
-                    data.query(move |_| Ok(n), move |r| done(r.ok().flatten()));
-                }
+            let mut cache = LogCountCache::default();
+            while let Ok((id, done)) = rx.recv() {
+                let n = cache.count(&dir, id).ok();
+                data.query(move |_| Ok(n), move |r| done(r.ok().flatten()));
             }
         };
         std::thread::Builder::new().name("spillway-ledger-logs".into()).spawn(worker).ok()?;
@@ -67,6 +56,106 @@ impl LogCounter {
 
     pub(super) fn count(&self, id: i64, done: impl FnOnce(Option<usize>) + Send + 'static) {
         let _ = self.tx.send((id, Box::new(done)));
+    }
+}
+
+/// 相關日誌筆數的快取(擁有者決定,2026-12-11:「D-5 改成快取」)。窗格與各 Context 視窗共用同一個 [`LogCounter`]
+/// 執行緒,也就共用這份快取。
+///
+/// 每次查詢先列出日誌檔(名稱、大小、修改時間;不讀內容):
+/// - 都沒變:直接用已算好的數字。
+/// - 只有最新的檔案變長、或多了更新的檔案(正常寫入與輪替):用 [`logs::read_since`] 只讀新增的部分,加到已算好的數字上。
+/// - 其他變化(刪除過期檔、舊檔被改、最新的檔案變短、新增部分超過 1 MB):全部作廢,之後查到的列重新讀全部日誌檔。
+#[derive(Default)]
+struct LogCountCache {
+    /// `counts` 算到的位置;`None` 表示還沒有任何數字。
+    cursor: Option<logs::Cursor>,
+    /// 算到 `cursor` 時(讀之前)的日誌檔清單。
+    stamps: Vec<FileStamp>,
+    counts: std::collections::HashMap<i64, usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileStamp {
+    name: OsString,
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+/// 日誌檔清單,依檔名排序(檔名含日期與序號,排序即時間順序)。不跟隨連結,與 `store::logs` 一致。
+fn file_stamps(dir: &Path) -> io::Result<Vec<FileStamp>> {
+    let rd = match fs::read_dir(logs::logs_dir(dir)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        r => r?,
+    };
+    let mut v = Vec::new();
+    for e in rd {
+        let e = e?;
+        let name = e.file_name();
+        let ours = name.to_str().is_some_and(|n| n.starts_with("spillway-") && n.ends_with(".jsonl"));
+        if !ours || !e.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        // 不用 DirEntry::metadata:Windows 的目錄項目在寫入端還開著檔案時可能是舊的大小
+        let Ok(m) = fs::symlink_metadata(e.path()) else { continue };
+        v.push(FileStamp { name, len: m.len(), modified: m.modified().ok() });
+    }
+    v.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    Ok(v)
+}
+
+impl LogCountCache {
+    fn count(&mut self, dir: &Path, id: i64) -> io::Result<usize> {
+        let now = file_stamps(dir)?;
+        if now != self.stamps {
+            self.catch_up(dir, &now)?;
+        }
+        if let Some(n) = self.counts.get(&id) {
+            return Ok(*n);
+        }
+        let filter = logs::LogFilter { ledger_id: Some(id), ..logs::LogFilter::default() };
+        let page = logs::read_latest(dir, &filter, usize::MAX, &|| false)?;
+        if self.cursor.as_ref() != Some(&page.cursor) {
+            // 第一次,或讀的期間又有寫入:以這次為準,其他列的數字作廢。清單用讀之前的,下次查詢會把差額補上。
+            self.counts.clear();
+            self.cursor = Some(page.cursor);
+            self.stamps = now;
+        }
+        self.counts.insert(id, page.entries.len());
+        Ok(page.entries.len())
+    }
+
+    /// 清單變了:只是新增內容就補上差額,否則全部作廢。
+    fn catch_up(&mut self, dir: &Path, now: &[FileStamp]) -> io::Result<()> {
+        // 最新的檔案變短時 read_since 回 None(作廢);只少了寫到一半的行則不影響筆數
+        let appended = match self.stamps.split_last() {
+            None => true,
+            Some((last, older)) => {
+                now.len() > older.len()
+                    && now[..older.len()] == *older
+                    && now[older.len()].name == last.name
+            }
+        };
+        let since = match (&self.cursor, appended) {
+            (Some(cursor), true) => logs::read_since(dir, cursor)?,
+            _ => None,
+        };
+        match since {
+            Some(page) => {
+                for id in page.entries.iter().filter_map(|e| e.ledger_id) {
+                    if let Some(n) = self.counts.get_mut(&id) {
+                        *n += 1;
+                    }
+                }
+                self.cursor = Some(page.cursor);
+            }
+            None => {
+                self.counts.clear();
+                self.cursor = None;
+            }
+        }
+        self.stamps = now.to_vec();
+        Ok(())
     }
 }
 
@@ -976,5 +1065,127 @@ pub(super) fn status_kind(status: &str) -> i32 {
         "ok" => 0,
         "skipped_precheck" => 1,
         _ => 2,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::time::{Duration, SystemTime};
+
+    /// 暫存資料目錄(不用使用者的資料);結束時刪除。
+    struct Home(PathBuf);
+    impl Home {
+        fn new(tag: &str) -> Home {
+            let unique = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+            let dir = std::env::temp_dir().join(format!("spillway-ledger-cache-{tag}-{}-{unique}", std::process::id()));
+            fs::create_dir_all(logs::logs_dir(&dir)).unwrap();
+            Home(dir)
+        }
+        fn file(&self, name: &str) -> PathBuf {
+            logs::logs_dir(&self.0).join(format!("spillway-{name}.jsonl"))
+        }
+        /// 每個 id 一行;`id` 為 0 時不帶 ledger_id。
+        fn append(&self, name: &str, ids: &[i64]) {
+            let mut f = fs::OpenOptions::new().create(true).append(true).open(self.file(name)).unwrap();
+            for id in ids {
+                f.write_all(line(*id).as_bytes()).unwrap();
+            }
+        }
+        /// 原地改寫(長度不變),並把修改時間設回 `mtime`:模擬「內容變了但檔案清單、大小與時間都沒變」。
+        fn rewrite_quietly(&self, name: &str, from: i64, to: i64, mtime: SystemTime) {
+            let p = self.file(name);
+            let text = fs::read_to_string(&p).unwrap().replace(&format!("\"ledger_id\":{from}}}"), &format!("\"ledger_id\":{to}}}"));
+            fs::write(&p, text).unwrap();
+            File::options().write(true).open(&p).unwrap().set_modified(mtime).unwrap();
+        }
+        fn mtime(&self, name: &str) -> SystemTime {
+            fs::metadata(self.file(name)).unwrap().modified().unwrap()
+        }
+    }
+    impl Drop for Home {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn line(id: i64) -> String {
+        let id = if id == 0 { String::new() } else { format!(",\"ledger_id\":{id}") };
+        format!("{{\"v\":1,\"ts\":\"2026-12-10T00:00:00.000Z\",\"level\":\"info\",\"component\":\"cli\",\"event\":\"cli_exited\",\"message\":\"m\"{id}}}\n")
+    }
+
+    #[test]
+    fn unchanged_files_are_not_read_again() {
+        let h = Home::new("same");
+        h.append("20261201-001", &[1, 1, 0]);
+        h.append("20261202-001", &[1]);
+        let mut c = LogCountCache::default();
+        assert_eq!(c.count(&h.0, 1).unwrap(), 3);
+        // 內容換掉但清單、大小、時間都沒變:快取不重讀,所以還是 3(重讀會得到 1)
+        h.rewrite_quietly("20261201-001", 1, 7, h.mtime("20261201-001"));
+        assert_eq!(c.count(&h.0, 1).unwrap(), 3);
+        assert_eq!(logs::count_by_ledger_id(&h.0, 1).unwrap(), 1, "前提:重讀的結果不同");
+    }
+
+    #[test]
+    fn appended_lines_and_new_files_are_added_without_rereading_old_files() {
+        let h = Home::new("append");
+        h.append("20261201-001", &[1, 1]);
+        h.append("20261202-001", &[1, 2]);
+        let mut c = LogCountCache::default();
+        assert_eq!((c.count(&h.0, 1).unwrap(), c.count(&h.0, 2).unwrap()), (3, 1));
+        // 舊檔悄悄改掉:之後只讀新增的部分,所以舊檔的 2 筆仍算 id 1
+        h.rewrite_quietly("20261201-001", 1, 7, h.mtime("20261201-001"));
+        h.append("20261202-001", &[1, 2, 0]);
+        assert_eq!((c.count(&h.0, 1).unwrap(), c.count(&h.0, 2).unwrap()), (4, 2));
+        // 輪替到新檔
+        h.append("20261203-001", &[2, 1]);
+        assert_eq!((c.count(&h.0, 1).unwrap(), c.count(&h.0, 2).unwrap()), (5, 3));
+    }
+
+    #[test]
+    fn a_half_written_line_is_counted_once_when_complete() {
+        let h = Home::new("half");
+        h.append("20261201-001", &[1]);
+        let mut c = LogCountCache::default();
+        assert_eq!(c.count(&h.0, 1).unwrap(), 1);
+        let whole = line(1);
+        let (head, tail) = whole.split_at(20);
+        fs::OpenOptions::new().append(true).open(h.file("20261201-001")).unwrap().write_all(head.as_bytes()).unwrap();
+        assert_eq!(c.count(&h.0, 1).unwrap(), 1);
+        fs::OpenOptions::new().append(true).open(h.file("20261201-001")).unwrap().write_all(tail.as_bytes()).unwrap();
+        assert_eq!(c.count(&h.0, 1).unwrap(), 2);
+    }
+
+    #[test]
+    fn a_removed_or_rewritten_file_is_counted_again() {
+        let h = Home::new("removed");
+        h.append("20261201-001", &[1, 1]);
+        h.append("20261202-001", &[1]);
+        h.append("20261203-001", &[1]);
+        let mut c = LogCountCache::default();
+        assert_eq!(c.count(&h.0, 1).unwrap(), 4);
+        // 過期刪除
+        fs::remove_file(h.file("20261201-001")).unwrap();
+        assert_eq!(c.count(&h.0, 1).unwrap(), 2);
+        // 舊檔改寫且時間變了
+        let t = h.mtime("20261202-001") + Duration::from_secs(10);
+        h.rewrite_quietly("20261202-001", 1, 7, t);
+        assert_eq!(c.count(&h.0, 1).unwrap(), 1);
+        // 最新的檔案變短(不是單純增加)
+        fs::write(h.file("20261203-001"), "").unwrap();
+        assert_eq!(c.count(&h.0, 1).unwrap(), 0);
+    }
+
+    #[test]
+    fn no_log_folder_counts_zero() {
+        let h = Home::new("none");
+        fs::remove_dir_all(logs::logs_dir(&h.0)).unwrap();
+        let mut c = LogCountCache::default();
+        assert_eq!(c.count(&h.0, 1).unwrap(), 0);
+        fs::create_dir_all(logs::logs_dir(&h.0)).unwrap();
+        h.append("20261201-001", &[1]);
+        assert_eq!(c.count(&h.0, 1).unwrap(), 1);
     }
 }
