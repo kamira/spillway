@@ -5,12 +5,16 @@
 
 mod emit;
 mod export;
+mod import;
 mod node;
 mod scalar;
 mod secrets;
 mod yaml;
 
 pub use export::{ExportError, export, export_filename};
+pub use import::{
+    Counts, ImportError, ImportMode, ImportSummary, MAX_ERRORS, Plan, PlanError, PlanSettings, apply, plan, preview,
+};
 pub use node::Node;
 pub use yaml::{ConfigError, parse};
 
