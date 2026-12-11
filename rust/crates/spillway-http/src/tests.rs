@@ -3,6 +3,8 @@
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use super::*;
 use crate::clock::parse_time;
@@ -61,6 +63,10 @@ impl Drop for Server {
 }
 
 fn start(tag: &str, control: Option<ControlConfig>) -> Server {
+    start_with(tag, control, Arc::default())
+}
+
+fn start_with(tag: &str, control: Option<ControlConfig>, paused: Arc<AtomicBool>) -> Server {
     let dir = std::env::temp_dir().join(format!("spillway-http-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -69,7 +75,7 @@ fn start(tag: &str, control: Option<ControlConfig>) -> Server {
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
     let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
     let port = listener.local_addr().unwrap().port();
-    let a = app(ServerConfig { db_path, data_dir: dir.clone(), port, control });
+    let a = app(ServerConfig { db_path, data_dir: dir.clone(), port, control, paused });
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     rt.spawn(run(listener, a, async {
         let _ = rx.await;
@@ -105,6 +111,62 @@ fn settings_context_defaults_and_overview() {
     let text = String::from_utf8_lossy(&r.body).into_owned();
     assert!(!text.contains(t.expose()) && !text.contains(&spillway_core::token::hash_access_token(t.expose())));
     drop(s.rt.handle().clone());
+}
+
+/// CHG-20261208-02 T1:暫停只擋 `/v1`、`/mcp`;Host、Origin 檢查仍在前面;恢復後照舊。
+#[test]
+fn paused_gateway_refuses_v1_and_mcp_only() {
+    let paused = Arc::new(AtomicBool::new(false));
+    let s = start_with("paused", None, paused.clone());
+    let p = s.port;
+    let before = req(p, "POST", "/v1/chat/completions", "{}");
+    assert_ne!(before.status, 503);
+    paused.store(true, Ordering::SeqCst);
+    for (method, path) in
+        [("POST", "/v1/chat/completions"), ("GET", "/v1/models?x=1"), ("GET", "/v1"), ("POST", "/mcp"), ("DELETE", "/mcp/all")]
+    {
+        let r = req(p, method, path, "{}");
+        assert_eq!((r.status, r.code().as_str()), (503, "gateway_paused"), "{method} {path}");
+    }
+    assert_eq!(req(p, "GET", "/v10", "").status, 404);
+    assert_eq!(req(p, "GET", "/api/settings/context", "").status, 200);
+    let r = raw(p, "POST /v1/chat/completions HTTP/1.1
+Host: evil.example", "{}");
+    assert_eq!((r.status, r.code().as_str()), (403, "host_not_allowed"));
+    let r = raw(p, &format!("POST /mcp HTTP/1.1
+Host: 127.0.0.1:{p}
+Origin: http://evil.example"), "{}");
+    assert_eq!((r.status, r.code().as_str()), (403, "origin_not_allowed"));
+    paused.store(false, Ordering::SeqCst);
+    let after = req(p, "POST", "/v1/chat/completions", "{}");
+    assert_eq!((after.status, after.body), (before.status, before.body));
+}
+
+/// 暫停前已進入的請求照常做完(`/v1` 尚未移植,以同一個前置層加一個慢的處理函式驗證)。
+#[test]
+fn request_in_flight_when_paused_completes() {
+    let paused = Arc::new(AtomicBool::new(false));
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let state = Arc::new(AppState { db_path: PathBuf::new(), data_dir: PathBuf::new(), port, control: None, paused: paused.clone() });
+    let (e, r) = (entered.clone(), release.clone());
+    let slow = get(move || async move {
+        e.notify_one();
+        r.notified().await;
+        "done"
+    });
+    let a = Router::new().route("/v1/slow", slow).layer(axum::middleware::from_fn_with_state(state, front::front));
+    rt.spawn(run(listener, a, std::future::pending()));
+    let t = std::thread::spawn(move || req(port, "GET", "/v1/slow", ""));
+    rt.block_on(async { tokio::time::timeout(Duration::from_secs(10), entered.notified()).await }).unwrap();
+    paused.store(true, Ordering::SeqCst);
+    assert_eq!(req(port, "GET", "/v1/slow", "").status, 503, "新的請求被擋");
+    release.notify_one();
+    let first = t.join().unwrap();
+    assert_eq!((first.status, first.body.as_slice()), (200, b"done".as_slice()));
 }
 
 #[test]
