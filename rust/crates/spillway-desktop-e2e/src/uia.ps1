@@ -5,6 +5,8 @@
 #   shot <視窗標題> <png 路徑>     → {"ok":true,"w":..,"h":..}(視窗範圍截圖)
 #   close <視窗標題>               → {"ok":true}(WindowPattern.Close)
 #   press <視窗標題> <按鈕名稱>    → {"ok":true}(訊息框的按鈕)
+#   menu <視窗標題> <項目文字>     → {"ok":true}(視窗功能表的項目:不在 UIA 控制檢視內,改讀 HMENU;停用或找不到時失敗)
+#   endsession <視窗標題>          → {"ok":true,"agreed":true}(對該行程的登出監看視窗送與登出相同的訊息;不會登出使用者)
 param([string]$Action, [string]$Title, [string]$Arg)
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -15,6 +17,42 @@ public static class M {
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr e);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern IntPtr GetMenu(IntPtr h);
+  [DllImport("user32.dll")] static extern IntPtr GetSubMenu(IntPtr m, int i);
+  [DllImport("user32.dll")] static extern int GetMenuItemCount(IntPtr m);
+  [DllImport("user32.dll")] static extern uint GetMenuItemID(IntPtr m, int i);
+  [DllImport("user32.dll")] static extern uint GetMenuState(IntPtr m, uint i, uint f);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetMenuStringW(IntPtr m, uint i, System.Text.StringBuilder s, int n, uint f);
+  [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowExW(IntPtr p, IntPtr after, string cls, string name);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  const uint BYPOS = 0x400;
+  static string Pick(IntPtr h, IntPtr m, string name) {
+    for (int i = 0; i < GetMenuItemCount(m); i++) {
+      IntPtr sub = GetSubMenu(m, i);
+      if (sub != IntPtr.Zero) { string r = Pick(h, sub, name); if (r != "missing") return r; continue; }
+      var s = new System.Text.StringBuilder(256);
+      GetMenuStringW(m, (uint)i, s, 256, BYPOS);
+      if (s.ToString().Split('\t')[0] != name) continue;
+      if ((GetMenuState(m, (uint)i, BYPOS) & 3) != 0) return "disabled";
+      return PostMessageW(h, 0x111, (IntPtr)(long)GetMenuItemID(m, i), IntPtr.Zero) ? "ok" : "post failed";
+    }
+    return "missing";
+  }
+  public static string Menu(IntPtr h, string name) {
+    IntPtr m = GetMenu(h);
+    return m == IntPtr.Zero ? "window has no menu" : Pick(h, m, name);
+  }
+  public static IntPtr Watcher(IntPtr main) {
+    uint want, pid; GetWindowThreadProcessId(main, out want);
+    IntPtr h = IntPtr.Zero;
+    while ((h = FindWindowExW(IntPtr.Zero, h, "SpillwaySessionEnd", null)) != IntPtr.Zero) {
+      GetWindowThreadProcessId(h, out pid);
+      if (pid == want) return h;
+    }
+    return IntPtr.Zero;
+  }
 }
 "@
 $AE = [System.Windows.Automation.AutomationElement]
@@ -100,6 +138,18 @@ switch ($Action) {
       [M]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [M]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
       Out-Json @{ ok = $true; via = "click" }
     }
+  }
+  "menu" {
+    $r = [M]::Menu([IntPtr]$win.Current.NativeWindowHandle, $Arg)
+    if ($r -ne "ok") { throw "menu item ${Arg}: $r" }
+    Out-Json @{ ok = $true }
+  }
+  "endsession" {
+    $h = [M]::Watcher([IntPtr]$win.Current.NativeWindowHandle)
+    if ($h -eq [IntPtr]::Zero) { throw "session-end window not found" }
+    $agreed = [M]::SendMessageW($h, 0x11, [IntPtr]::Zero, [IntPtr]::Zero) -ne [IntPtr]::Zero
+    [M]::SendMessageW($h, 0x16, [IntPtr]1, [IntPtr]::Zero) | Out-Null
+    Out-Json @{ ok = $true; agreed = $agreed }
   }
   default { throw "unknown action: $Action" }
 }
