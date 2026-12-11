@@ -2,19 +2,23 @@
 //! 原生選單的外觀由擁有者目視(L4)。真實的資料服務,暫存資料目錄;不呼叫 `DesktopTray::show`。
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::mpsc::{self, Receiver};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use slint::Model;
 use spillway_core::db;
 use spillway_core::rusqlite::Connection;
+use spillway_core::quota;
 use spillway_core::time::{self, OffsetDateTime};
 use spillway_desktop::data::{DataService, Domain};
-use spillway_desktop::pages::tray::{TrayController, bar, member_rows};
-use spillway_desktop::pages::{PageContext, PageController};
+use spillway_desktop::gateway::{GatewayConfig, GatewayHost};
+use spillway_desktop::pages::tray::{Low, NOTIFIED_KEY, Notifier, TrayController, TrayDeps, bar, due, low_members, low_message, member_rows};
+use spillway_desktop::pages::{PageContext, PageController, Pages};
 use spillway_desktop::settings::SettingsFile;
 use spillway_desktop::view::GatewayStatus;
 use spillway_desktop::{DesktopTray, MainWindow, TrayApi, apply_tray, wire_full};
@@ -131,22 +135,131 @@ fn measure_a_large_ledger() {
     assert_eq!(r.rows.len(), 9);
 }
 
+// ---------------------------------------------------------------- L1 低額度通知(T10)
+
+fn quotas(sql: &str) -> Vec<quota::MemberQuota> {
+    let conn = db::open(std::path::Path::new(":memory:")).unwrap();
+    conn.execute_batch(sql).unwrap();
+    quota::member_quota_rows(&conn, OffsetDateTime::now_utc()).unwrap()
+}
+
+#[test]
+fn only_enabled_limited_members_at_or_below_ten_percent_are_low() {
+    let sql = [
+        member("edge", Some(100.0), 90.0),
+        member("above", Some(100.0), 89.0),
+        member("over", Some(10.0), 50.0),
+        member("off", Some(10.0), 10.0),
+        "UPDATE deployments SET enabled = 0 WHERE id = 'off';".into(),
+        member("unlimited", None, 5.0),
+        member("typed-none", Some(10.0), 10.0),
+        "UPDATE budgets SET type = 'none' WHERE deployment_id = 'typed-none';".into(),
+    ]
+    .concat();
+    let low = low_members(&quotas(&sql));
+    let ids: Vec<&str> = low.iter().map(|l| l.id.as_str()).collect();
+    assert_eq!(ids, ["edge", "over"]);
+    assert!(low.iter().all(|l| l.period == "none"), "不重置的額度沒有期間:{low:?}");
+}
+
+#[test]
+fn a_resetting_budget_uses_its_period_start() {
+    let sql = member("m", Some(10.0), 10.0) + "UPDATE budgets SET window = 'monthly' WHERE deployment_id = 'm';";
+    let all = quotas(&sql);
+    let start = all[0].period_start.expect("每月重置有期間起點");
+    assert_eq!(low_members(&all)[0].period, start.unix_timestamp().to_string());
+}
+
+#[test]
+fn each_member_is_due_once_per_period() {
+    let low = |id: &str, period: &str| Low { id: id.into(), period: period.into(), ratio: 0.05 };
+    let all = [low("a", "100"), low("b", "none")];
+    let map = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<BTreeMap<_, _>>();
+    assert_eq!(due(&all, &map(&[])), all);
+    assert!(due(&all, &map(&[("a", "100"), ("b", "none")])).is_empty());
+    assert_eq!(due(&all, &map(&[("a", "99"), ("b", "none")])), [low("a", "100")], "換期間可再通知");
+}
+
+#[test]
+fn low_members_are_merged_into_one_message() {
+    let l = |id: &str, ratio: f64| Low { id: id.into(), period: "none".into(), ratio };
+    let (title, body) = low_message(&[l("a", 0.05), l("b", 0.0), l("c", -0.3), l("d", 0.099)]);
+    assert_eq!(title, "Spillway:成員額度偏低");
+    assert_eq!(body, "a 剩 5%、b 剩 0%、c 剩 0%、d 剩 9%");
+}
+
 // ---------------------------------------------------------------- L2
 
+/// 通知的替身:記下每次呼叫;可讓它失敗,或卡住直到測試放行。
+#[derive(Clone, Default)]
+struct Notes {
+    calls: Arc<Mutex<Vec<String>>>,
+    fail: Arc<AtomicBool>,
+    hold: Arc<Mutex<Option<Receiver<()>>>>,
+}
+
+impl Notes {
+    fn notifier(&self) -> Notifier {
+        let n = self.clone();
+        Arc::new(move |title: &str, body: &str| {
+            n.calls.lock().unwrap().push(format!("{title}|{body}"));
+            if let Some(rx) = n.hold.lock().unwrap().take() {
+                let _ = rx.recv();
+            }
+            if n.fail.load(Ordering::SeqCst) { Err(std::io::Error::other("替身失敗")) } else { Ok(()) }
+        })
+    }
+
+    fn hold(&self) -> Sender<()> {
+        let (tx, rx) = mpsc::channel();
+        *self.hold.lock().unwrap() = Some(rx);
+        tx
+    }
+
+    fn bodies(&self) -> Vec<String> {
+        self.calls.lock().unwrap().iter().map(|c| c.split_once('|').unwrap().1.to_owned()).collect()
+    }
+}
+
 struct Tray {
-    _ui: MainWindow,
+    ui: MainWindow,
     tray: DesktopTray,
+    pages: Rc<Pages>,
     data: Option<DataService>,
+    gateway: Option<GatewayHost>,
+    status: Receiver<GatewayStatus>,
     jobs: Receiver<Job>,
     events: Arc<Mutex<Vec<Domain>>>,
+    notes: Notes,
     dir: PathBuf,
 }
 
+#[derive(Default)]
+struct Opts<'a> {
+    desktop_json: Option<&'a str>,
+    gateway: bool,
+    notes: Option<Notes>,
+}
+
 fn open(tag: &str, with_data: bool, seed: &str) -> Tray {
-    i_slint_backend_testing::init_no_event_loop();
+    open_with(tag, with_data, seed, Opts::default())
+}
+
+thread_local! {
+    /// 測試後端每個執行緒只能初始化一次;同一個測試開兩次時略過第二次。
+    static BACKEND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn open_with(tag: &str, with_data: bool, seed: &str, opts: Opts) -> Tray {
+    if !BACKEND.replace(true) {
+        i_slint_backend_testing::init_no_event_loop();
+    }
     let dir = std::env::temp_dir().join(format!("spillway-desktop-tray-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    if let Some(text) = opts.desktop_json {
+        std::fs::write(dir.join("desktop.json"), text).unwrap();
+    }
     let path = dir.join(db::DB_FILENAME);
     db::open(&path).unwrap().execute_batch(seed).unwrap();
     let (tx, jobs) = mpsc::channel::<Job>();
@@ -165,17 +278,29 @@ fn open(tag: &str, with_data: bool, seed: &str) -> Tray {
         let e = events.clone();
         d.subscribe(move |domain| e.lock().unwrap().push(domain));
     }
+    let (st, status) = mpsc::channel();
+    let gateway = opts.gateway.then(|| {
+        GatewayHost::start(
+            GatewayConfig { db_path: path.clone(), data_dir: dir.clone(), port: 0, grace: Duration::from_secs(2) },
+            Arc::new(move |s| {
+                let _ = st.send(s);
+            }),
+        )
+    });
     let ui = MainWindow::new().unwrap();
     let tray = DesktopTray::new().unwrap();
     let ctx = PageContext {
         data: data.clone(),
         data_dir: dir.clone(),
         prefs: Rc::new(RefCell::new(SettingsFile::load(&dir))),
-        gateway: None,
+        gateway: gateway.clone(),
         tray: Some(tray.as_weak()),
     };
-    wire_full(&ui, ctx, vec![Rc::new(TrayController::default()) as Rc<dyn PageController>]);
-    Tray { _ui: ui, tray, data, jobs, events, dir }
+    // 測試一律用替身:正式的通知會出現在桌面
+    let notes = opts.notes.unwrap_or_default();
+    let controller = TrayController::new(TrayDeps { notify: Some(notes.notifier()) });
+    let pages = wire_full(&ui, ctx, vec![Rc::new(controller) as Rc<dyn PageController>]);
+    Tray { ui, tray, pages, data, gateway, status, jobs, events, notes, dir }
 }
 
 impl Tray {
@@ -209,10 +334,46 @@ impl Tray {
     fn sql(&self, sql: &str) {
         db::open(&self.dir.join(db::DB_FILENAME)).unwrap().execute_batch(sql).unwrap();
     }
+
+    fn calls(&self) -> usize {
+        self.notes.calls.lock().unwrap().len()
+    }
+
+    fn desktop_json(&self) -> Option<String> {
+        std::fs::read_to_string(self.dir.join("desktop.json")).ok()
+    }
+
+    fn recorded(&self) -> Option<serde_json::Value> {
+        let v: serde_json::Value = serde_json::from_str(&self.desktop_json()?).ok()?;
+        v.get(NOTIFIED_KEY).cloned()
+    }
+
+    /// 寫一筆零元帳本,觸發 `Ledger` 事件與重查。
+    fn touch(&self) {
+        self.events.lock().unwrap().clear();
+        self.sql("INSERT INTO usage_ledger (ts, deployment_id, status, cost_usd) VALUES (strftime('%Y-%m-%dT%H:%M:%SZ','now'), 'a', 'ok', 0);");
+        self.pump_until("重查", |t| t.events.lock().unwrap().contains(&Domain::Ledger));
+        self.pump_for(Duration::from_millis(400));
+    }
+
+    /// 等閘道送出符合條件的狀態,並轉給控制器。
+    fn wait_status(&self, want: impl Fn(&GatewayStatus) -> bool) {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let s = self.status.recv_timeout(end.saturating_duration_since(Instant::now())).expect("閘道狀態逾時");
+            self.pages.gateway_status(&self.ui, &s);
+            if want(&s) {
+                return;
+            }
+        }
+    }
 }
 
 impl Drop for Tray {
     fn drop(&mut self) {
+        if let Some(g) = &self.gateway {
+            g.shutdown();
+        }
         if let Some(d) = &self.data {
             d.shutdown();
         }
@@ -293,4 +454,94 @@ fn without_a_data_service_only_the_original_items_remain() {
     assert!(t.rows().is_empty() && !t.api().get_can_clear());
     t.api().invoke_clear_cooldowns();
     assert_eq!(t.api().get_note(), "");
+}
+
+// ---------------------------------------------------------------- 暫停與低額度通知(T10)
+
+#[test]
+fn the_pause_item_follows_the_gateway() {
+    let t = open("no-gateway", true, "");
+    assert!(!t.api().get_has_gateway(), "沒有閘道時不顯示");
+    drop(t);
+
+    let t = open_with("pause", true, "", Opts { gateway: true, ..Opts::default() });
+    assert!(t.api().get_has_gateway() && !t.api().get_pause_enabled(), "啟動中停用");
+    t.wait_status(|s| matches!(s, GatewayStatus::Running { .. }));
+    assert!(t.api().get_pause_enabled() && !t.api().get_paused());
+    t.api().invoke_pause_toggled();
+    t.wait_status(|s| matches!(s, GatewayStatus::Paused { .. }));
+    assert!(t.api().get_paused() && t.api().get_pause_enabled() && t.gateway.as_ref().unwrap().is_paused());
+    t.api().invoke_pause_toggled();
+    t.wait_status(|s| matches!(s, GatewayStatus::Running { .. }));
+    assert!(!t.api().get_paused() && !t.gateway.as_ref().unwrap().is_paused());
+}
+
+#[test]
+fn a_low_member_is_notified_once_and_not_again_after_a_restart() {
+    let seed = member("a", Some(100.0), 95.0) + &member("ok", Some(100.0), 10.0);
+    let t = open("notify", true, &seed);
+    t.pump_until("通知", |t| t.calls() == 1);
+    assert_eq!(t.notes.calls.lock().unwrap()[0], "Spillway:成員額度偏低|a 剩 5%");
+    t.pump_until("紀錄", |t| t.recorded().is_some());
+    assert_eq!(t.recorded().unwrap(), serde_json::json!({"a": "none"}));
+    t.touch();
+    assert_eq!(t.calls(), 1, "同一期間不重送");
+
+    let saved = t.desktop_json().unwrap();
+    drop(t);
+    let t = open_with("notify", true, &seed, Opts { desktop_json: Some(&saved), ..Opts::default() });
+    t.pump_until("載入", |t| !t.rows().is_empty());
+    t.pump_for(Duration::from_millis(400));
+    assert_eq!(t.calls(), 0, "重開程式後同一期間不重送");
+}
+
+#[test]
+fn with_the_switch_off_nothing_is_sent_or_recorded() {
+    let text = "{\"low_quota_notify\": false}";
+    let t = open_with("notify-off", true, &member("a", Some(100.0), 95.0), Opts { desktop_json: Some(text), ..Opts::default() });
+    t.pump_until("載入", |t| !t.rows().is_empty());
+    t.touch();
+    assert_eq!(t.calls(), 0);
+    assert_eq!(t.desktop_json().unwrap(), text);
+}
+
+#[test]
+fn a_corrupt_desktop_json_keeps_the_record_in_memory_only() {
+    let t = open_with("notify-corrupt", true, &member("a", Some(100.0), 95.0), Opts { desktop_json: Some("不是 JSON"), ..Opts::default() });
+    t.pump_until("通知", |t| t.calls() == 1);
+    t.touch();
+    assert_eq!(t.calls(), 1, "記在記憶體,本次執行不重送");
+    assert_eq!(t.desktop_json().unwrap(), "不是 JSON", "不覆寫原檔");
+}
+
+#[test]
+fn a_stuck_notification_does_not_block_and_new_members_join_the_next_one() {
+    let notes = Notes::default();
+    let release = notes.hold();
+    let t = open_with("notify-stuck", true, &member("a", Some(100.0), 95.0), Opts { notes: Some(notes), ..Opts::default() });
+    t.pump_until("第一則", |t| t.calls() == 1);
+    t.sql(&member("b", Some(100.0), 96.0));
+    t.pump_until("GUI 執行緒照常更新", |t| t.rows().iter().any(|r| r.starts_with("b\t")));
+    t.touch();
+    assert_eq!(t.calls(), 1, "前一則返回前不送下一則");
+    assert!(t.recorded().is_none(), "還沒返回,不記為已通知");
+    release.send(()).unwrap();
+    t.pump_until("第二則", |t| t.calls() == 2);
+    assert_eq!(t.notes.bodies(), ["a 剩 5%", "b 剩 4%"]);
+    t.pump_until("紀錄", |t| t.recorded() == Some(serde_json::json!({"a": "none", "b": "none"})));
+}
+
+#[test]
+fn a_failed_notification_is_not_recorded_and_is_retried() {
+    let notes = Notes::default();
+    notes.fail.store(true, Ordering::SeqCst);
+    let t = open_with("notify-fail", true, &member("a", Some(100.0), 95.0), Opts { notes: Some(notes), ..Opts::default() });
+    t.pump_until("通知", |t| t.calls() == 1);
+    t.pump_for(Duration::from_millis(400));
+    assert!(t.recorded().is_none());
+    assert_eq!(t.calls(), 1, "失敗後不立即重送");
+    t.notes.fail.store(false, Ordering::SeqCst);
+    t.touch();
+    t.pump_until("重送", |t| t.calls() == 2);
+    t.pump_until("紀錄", |t| t.recorded().is_some());
 }

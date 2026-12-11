@@ -102,6 +102,11 @@ impl PageController for SettingsController {
         api.set_base(first.clone());
         api.set_form(first);
         show_status(&api, &GatewayStatus::Starting);
+        api.set_has_gateway(ctx.gateway.is_some());
+        if let Some(g) = &ctx.gateway {
+            let g = g.clone();
+            api.on_pause_toggled(move || if g.is_paused() { g.resume() } else { g.pause() });
+        }
 
         let s = Rc::downgrade(&state);
         api.on_apply(move || {
@@ -189,8 +194,9 @@ impl PageController for SettingsController {
     fn on_gateway_status(&self, ui: &MainWindow, status: &GatewayStatus) {
         show_status(&ui.global::<SettingsApi>(), status);
         if let Some(s) = self.state() {
+            // 暫停中仍在監聽,埠號算使用中:改其他設定不必試綁也不必重新啟動
             s.running.set(match status {
-                GatewayStatus::Running { addr } => Some(addr.port()),
+                GatewayStatus::Running { addr } | GatewayStatus::Paused { addr } => Some(addr.port()),
                 _ => None,
             });
         }
@@ -255,6 +261,7 @@ struct Prefs {
     close_to_tray: bool,
     log_days: u32,
     log_mb: u32,
+    low_quota: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -269,7 +276,7 @@ impl Step {
     fn name(self) -> &'static str {
         match self {
             Step::Context => "Context 記錄",
-            Step::Prefs => "桌面設定(埠號、系統匣、日誌)",
+            Step::Prefs => "桌面設定(埠號、系統匣、日誌、通知)",
             Step::Autostart => "登入啟動",
             Step::Restart => "閘道重新啟動",
         }
@@ -319,6 +326,7 @@ impl State {
         f.close_to_tray = p.values.close_to_tray;
         f.log_days = p.values.log_retention_days.to_string().into();
         f.log_mb = p.values.log_max_file_mb.to_string().into();
+        f.low_quota = p.values.low_quota_notify;
         f
     }
 
@@ -750,10 +758,14 @@ impl State {
         if !errors.is_empty() {
             return Err(errors);
         }
-        let prefs_changed = port_changed || form.close_to_tray != base.close_to_tray || form.log_days != base.log_days || form.log_mb != base.log_mb;
+        let prefs_changed = port_changed
+            || form.close_to_tray != base.close_to_tray
+            || form.log_days != base.log_days
+            || form.log_mb != base.log_mb
+            || form.low_quota != base.low_quota;
         let plan = Plan {
             context: (context != ContextEdit::default()).then_some(context),
-            prefs: prefs_changed.then_some(Prefs { port, close_to_tray: form.close_to_tray, log_days, log_mb }),
+            prefs: prefs_changed.then_some(Prefs { port, close_to_tray: form.close_to_tray, log_days, log_mb, low_quota: form.low_quota }),
             autostart: (form.autostart != base.autostart).then_some(form.autostart),
             restart: must_start.then_some(port),
         };
@@ -807,6 +819,7 @@ impl State {
         prefs.values.close_to_tray = p.close_to_tray;
         prefs.values.log_retention_days = p.log_days;
         prefs.values.log_max_file_mb = p.log_mb;
+        prefs.values.low_quota_notify = p.low_quota;
         let r = match prefs.save() {
             Ok(true) => return Ok(()),
             Ok(false) => "desktop.json 無法讀取,不覆寫原檔".to_owned(),
@@ -922,7 +935,7 @@ fn merge(form: SettingsForm, old: &SettingsForm, new: &SettingsForm) -> Settings
             SettingsForm { $($f: if form.$f == old.$f { new.$f.clone() } else { form.$f }),* }
         };
     }
-    keep!(port, autostart, close_to_tray, record_context, retention_days, max_bytes, log_days, log_mb)
+    keep!(port, autostart, close_to_tray, record_context, retention_days, max_bytes, log_days, log_mb, low_quota)
 }
 
 fn rebase(api: &SettingsApi, new: SettingsForm) {
@@ -942,6 +955,9 @@ fn say(api: &SettingsApi, text: &str, error: bool) {
 }
 
 fn show_status(api: &SettingsApi, status: &GatewayStatus) {
+    let m = view::gateway_menu(status);
+    api.set_gateway_paused(m.paused);
+    api.set_pause_enabled(m.pause_enabled);
     let (dot, text) = view::gateway_text(status);
     api.set_gateway_dot(dot.index());
     api.set_gateway_text(text.strip_prefix("閘道").unwrap_or(&text).into());

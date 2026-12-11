@@ -10,6 +10,11 @@ export global TrayApi {
     in property <bool> has-data;
     in property <bool> can-clear;
     callback clear-cooldowns();
+    // 暫停(CHG-20261208-02,Q1);沒有閘道時不顯示
+    in property <bool> has-gateway;
+    in property <bool> paused;
+    in property <bool> pause-enabled;
+    callback pause-toggled();
 }
 
 export component DesktopTray inherits SystemTrayIcon {
@@ -64,6 +69,14 @@ export component DesktopTray inherits SystemTrayIcon {
             enabled: TrayApi.can-clear;
             activated => {
                 TrayApi.clear-cooldowns();
+            }
+        }
+
+        if TrayApi.has-gateway: MenuItem {
+            title: TrayApi.paused ? "恢復閘道" : "暫停閘道";
+            enabled: TrayApi.pause-enabled;
+            activated => {
+                TrayApi.pause-toggled();
             }
         }
 

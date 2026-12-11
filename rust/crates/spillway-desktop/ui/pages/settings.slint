@@ -17,6 +17,7 @@ export struct SettingsForm {
     max-bytes: int,
     log-days: string,
     log-mb: string,
+    low-quota: bool,
 }
 
 export enum SettingsTokenDialog { none, confirm, show }
@@ -41,6 +42,11 @@ export global SettingsApi {
     // 0 綠、1 黃、2 紅、3 灰(同狀態列)
     in property <int> gateway-dot: 1;
     in property <string> gateway-text;
+    // 暫停(CHG-20261208-02,Q1):沒有閘道(例如測試)時不顯示按鈕
+    in property <bool> has-gateway;
+    in property <bool> gateway-paused;
+    in property <bool> pause-enabled;
+    callback pause-toggled();
     in property <string> token-text;
     in property <bool> token-issued;
     // 已讀到 token 狀態;為 false 時不能產生
@@ -235,6 +241,14 @@ export component SettingsPage inherits Rectangle {
                                     vertical-alignment: center;
                                     wrap: word-wrap;
                                 }
+
+                                if SettingsApi.has-gateway: Button {
+                                    text: SettingsApi.gateway-paused ? "恢復閘道" : "暫停閘道";
+                                    enabled: SettingsApi.pause-enabled;
+                                    clicked => {
+                                        SettingsApi.pause-toggled();
+                                    }
+                                }
                             }
                         }
 
@@ -270,8 +284,9 @@ export component SettingsPage inherits Rectangle {
                         }
 
                         CheckBox {
-                            text: "成員額度偏低時通知(尚未提供)";
-                            enabled: false;
+                            text: "成員額度偏低時通知";
+                            enabled: SettingsApi.prefs-ok && !SettingsApi.busy;
+                            checked <=> SettingsApi.form.low-quota;
                         }
 
                         if !SettingsApi.prefs-ok: SettingsNote {
