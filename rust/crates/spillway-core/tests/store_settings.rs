@@ -701,3 +701,376 @@ fn cross_upsert_members() {
     }
     tx.commit().unwrap();
 }
+
+// ---------------------------------------------------------------- T4 匯入
+
+use settings::{Counts, ImportError, ImportMode, PlanError};
+
+const SEED: &str = r#"version: 1
+settings:
+  context_retention_days: 30
+deployments:
+  - id: keep
+    model_name: k
+    kind: api
+    provider: openai
+    model: x
+    tags: [t]
+  - id: old-cli
+    model_name: c
+    kind: cli
+    provider: claude-cli
+    model: x
+groups:
+  g: {all: [t]}
+routes:
+  r:
+    target: {group: g}
+    targets: [[{deployment: keep}]]
+"#;
+
+fn t0() -> OffsetDateTime {
+    OffsetDateTime::from_unix_timestamp(1_796_000_000).unwrap()
+}
+
+fn import(conn: &Connection, dir: &std::path::Path, text: &str, mode: ImportMode) -> Result<settings::ImportSummary, ImportError> {
+    let plan = settings::plan(text.as_bytes()).unwrap_or_else(|e| panic!("{e}"));
+    settings::apply(conn, &plan, mode, &dir.join("backups"), t0())
+}
+
+fn invalid(text: &str) -> Vec<String> {
+    match settings::plan(text.as_bytes()) {
+        Err(PlanError::Invalid(errors)) => errors,
+        other => panic!("預期驗證錯誤,得到 {other:?}"),
+    }
+}
+
+/// 全部表的內容(比對「完全沒變」用)。
+fn snapshot(conn: &Connection) -> Vec<String> {
+    let mut out = Vec::new();
+    for t in ["deployments", "deployment_tags", "budgets", "cooldowns", "groups", "routes", "route_targets", "settings", "usage_ledger"] {
+        let mut st = conn.prepare(&format!("SELECT * FROM {t} ORDER BY 1, 2")).unwrap();
+        let n = st.column_count();
+        let rows = st
+            .query_map([], |r| {
+                (0..n).map(|i| r.get::<_, spillway_core::rusqlite::types::Value>(i).map(|v| format!("{v:?}"))).collect::<Result<Vec<_>, _>>()
+            })
+            .unwrap();
+        for row in rows {
+            out.push(format!("{t}: {}", row.unwrap().join(" | ")));
+        }
+    }
+    out
+}
+
+fn backups(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir.join("backups"))
+        .map(|rd| rd.map(|e| e.unwrap().file_name().into_string().unwrap()).collect())
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+#[test]
+fn plan_reads_every_section_with_the_python_defaults() {
+    let plan = settings::plan(SEED.as_bytes()).unwrap();
+    assert_eq!(plan.settings, settings::PlanSettings { retention_days: Some(30), ..Default::default() });
+    assert_eq!(plan.members.len(), 2);
+    let m = &plan.members[0];
+    assert!(m.enabled && m.budget.is_none() && m.params.is_empty() && m.credential_ref.is_none());
+    assert_eq!(m.tags, ["t"]);
+    let r = &plan.routes[0];
+    assert_eq!(r.targets[0].deployment, "keep");
+    assert_eq!((r.targets[0].slot, r.targets[0].position), (1, 0));
+    assert_eq!(r.settings.record_context, None);
+    let plan = settings::plan(
+        b"version: 1\ndeployments:\n  - {id: a, model_name: m, kind: api, provider: p, model: x, tags: [b, a, b],\n     budget: {type: usd, limit_amount: 3}}\n",
+    )
+    .unwrap();
+    assert_eq!(plan.members[0].tags, ["a", "b"], "tag 排序去重,同 Python");
+    let b = plan.members[0].budget.as_ref().unwrap();
+    assert_eq!((b.limit_amount, b.window.as_str()), (Some(3.0), "monthly"));
+}
+
+#[test]
+fn plan_reports_up_to_twenty_errors_by_position_without_values() {
+    let tags: Vec<String> = (0..25).map(|_| "\"\"".to_owned()).collect();
+    let errors = invalid(&format!(
+        "version: 1\ndeployments:\n  - {{id: a, model_name: m, kind: api, provider: p, model: x, tags: [{}]}}\n",
+        tags.join(", ")
+    ));
+    assert_eq!(errors.len(), settings::MAX_ERRORS);
+    assert!(errors[0].starts_with("deployments[0].tags[0]:"), "{errors:?}");
+    let errors = invalid("version: 1\ndeployments:\n  - {id: a, model_name: m, kind: api, provider: p, model: x, params: {api_key: sk-test-SECRET1abcdefghijklmnop}}\n");
+    assert!(errors[0].starts_with("deployments[0].params"), "{errors:?}");
+    assert!(!errors.join(" ").contains("SECRET1"));
+}
+
+#[test]
+fn plan_rejects_what_the_python_file_model_rejects() {
+    let member = |extra: &str| format!("version: 1\ndeployments:\n  - {{id: a, model_name: m, kind: api, provider: p, model: x{extra}}}\n");
+    let route = |body: &str| format!("version: 1\nroutes:\n  r: {body}\n");
+    for (doc, at) in [
+        ("version: 1\nextra: 1\n".to_owned(), "extra"),
+        ("version: 1\ndeployments: null\n".to_owned(), "deployments"),
+        ("version: 1\nsettings: {context_retention_days: 36501}\n".to_owned(), "settings.context_retention_days"),
+        ("version: 1\nsettings: {context_max_bytes: 1023}\n".to_owned(), "settings.context_max_bytes"),
+        ("version: 1\nsettings: {record_context_default: 1}\n".to_owned(), "settings.record_context_default"),
+        ("version: 1\nsettings: {context_retention_days: true}\n".to_owned(), "settings.context_retention_days"),
+        (member(", enabled: 1"), "deployments[0].enabled"),
+        ("version: 1\ndeployments:\n  - {id: a, model_name: 5, kind: api, provider: p, model: x}\n".to_owned(), "deployments[0].model_name"),
+        (member(", budget: {type: usd, reset_anchor: true}"), "deployments[0].budget.reset_anchor"),
+        (member(", budget: {type: usd, limit_amount: '5'}"), "deployments[0].budget.limit_amount"), // Rust 較嚴
+        (member(", budget: {type: usd, limit_amount: -1}"), "deployments[0].budget.limit_amount"),
+        (member(", params: {x: .nan}"), "deployments[0].params.x"),                                 // Rust 較嚴
+        (member(", capabilities: null"), "deployments[0].capabilities"),
+        ("version: 1\ndeployments:\n  - {id: a, model_name: m, kind: other, provider: p, model: x}\n".to_owned(), "deployments[0].kind"),
+        (member(", other: 1"), "deployments[0].other"),
+        (route("{target: {group: g, tags: {}}}"), "routes.r.target"),
+        (route("{target: {group: ''}}"), "routes.r.target"),
+        (route("{target: {tags: {some: [a]}}}"), "routes.r.target.tags.some"),
+        (route("{target: {group: g}, targets: [[]]}"), "routes.r.targets[0]"),
+        (route("{target: {group: g}, targets: [[{deployment: a}], [{deployment: a}]]}"), "routes.r.targets"),
+        (route("{target: {group: g}, targets: [[{deployment: a, weight: huge}]]}"), "routes.r.targets[0][0].weight"),
+        (route("{target: {group: g}, budget_precheck: null}"), "routes.r.budget_precheck"),
+        (route("{target: {group: g}, name: r}"), "routes.r.name"),
+        ("version: 1\nroutes:\n  \"a\\x1cb\": {target: {group: g}}\n".to_owned(), "routes[\"a\\u001cb\"]"),
+        ("version: 1\ngroups:\n  all: {}\n".to_owned(), "groups.all"),
+        (
+            "version: 1\ndeployments:\n  - {id: a, model_name: m, kind: api, provider: p, model: x}\n  - {id: a, model_name: m, kind: api, provider: p, model: x}\n"
+                .to_owned(),
+            "deployments[1].id",
+        ),
+    ] {
+        let errors = invalid(&doc);
+        assert!(errors.iter().any(|e| e.starts_with(&format!("{at}:"))), "{doc}\n→ {errors:?}");
+    }
+    // null 等於未給
+    let plan = settings::plan(b"version: 1\nsettings: {record_context_default: null}\nroutes:\n  r: {target: {group: g}, record_context: null, targets: null}\n").unwrap();
+    assert_eq!(plan.settings, settings::PlanSettings::default());
+    assert!(plan.routes[0].targets.is_empty());
+}
+
+#[test]
+fn merge_touches_only_what_the_file_lists() {
+    let (conn, d) = fresh("import-merge");
+    import(&conn, &d.0, SEED, ImportMode::Merge).unwrap();
+    conn.execute("INSERT INTO cooldowns VALUES ('keep', '2099-01-01T00:00:00Z', 'rate_limited')", []).unwrap();
+    let s = import(
+        &conn,
+        &d.0,
+        "version: 1\ndeployments:\n  - {id: new, model_name: n, kind: api, provider: openai, model: y}\ngroups:\n  g: {any: [u]}\n",
+        ImportMode::Merge,
+    )
+    .unwrap();
+    assert_eq!((s.created, s.updated, s.deleted), (
+        Counts { members: 1, groups: 0, routes: 0 },
+        Counts { members: 0, groups: 1, routes: 0 },
+        Counts::default()
+    ));
+    assert_eq!(s.backup, None);
+    assert_eq!((count(&conn, "deployments"), count(&conn, "routes"), count(&conn, "route_targets"), count(&conn, "cooldowns")), (3, 1, 1, 1));
+    assert_eq!(stored(&conn, "context_retention_days").as_deref(), Some("30"));
+}
+
+#[test]
+fn replace_deletes_the_rest_and_restores_missing_context_keys_but_keeps_token_and_ledger() {
+    let (conn, d) = fresh("import-replace");
+    import(&conn, &d.0, SEED, ImportMode::Merge).unwrap();
+    drop(token::rotate_access_token(&conn).unwrap());
+    let hash = token::get_access_token_hash(&conn).unwrap();
+    conn.execute_batch(
+        "INSERT INTO settings (key, value) VALUES ('other_key', 'v');
+         INSERT INTO usage_ledger (ts, deployment_id, status) VALUES ('2026-12-01T00:00:00Z', 'old-cli', 'ok');
+         INSERT INTO cooldowns VALUES ('keep', '2099-01-01T00:00:00Z', 'rate_limited');",
+    )
+    .unwrap();
+    let s = import(
+        &conn,
+        &d.0,
+        "version: 1\nsettings: {record_context_default: false}\ndeployments:\n  - {id: keep, model_name: k2, kind: api, provider: openai, model: x}\n",
+        ImportMode::Replace,
+    )
+    .unwrap();
+    assert_eq!(s.deleted, Counts { members: 1, groups: 1, routes: 1 });
+    assert_eq!(s.updated.members, 1);
+    assert_eq!(s.backup, Some(settings::export_filename(t0()).replace("spillway-config-", "config-")));
+    assert_eq!(backups(&d.0), [s.backup.clone().unwrap()]);
+    assert_eq!(stored(&conn, "context_retention_days"), None, "缺少的 context 鍵回到預設");
+    assert_eq!(stored(&conn, "record_context_default").as_deref(), Some("0"));
+    assert_eq!(stored(&conn, "other_key").as_deref(), Some("v"));
+    assert_eq!(token::get_access_token_hash(&conn).unwrap(), hash);
+    assert_eq!((count(&conn, "usage_ledger"), count(&conn, "cooldowns"), count(&conn, "groups")), (1, 1, 0));
+    // 備份即匯入前的匯出,可以原樣再匯入還原
+    let text = std::fs::read_to_string(d.0.join("backups").join(s.backup.unwrap())).unwrap();
+    import(&conn, &d.0, &text, ImportMode::Replace).unwrap();
+    assert_eq!((count(&conn, "deployments"), count(&conn, "routes")), (2, 1));
+    assert_eq!(stored(&conn, "context_retention_days").as_deref(), Some("30"));
+}
+
+#[test]
+fn preview_counts_like_apply_and_changes_nothing() {
+    let (conn, d) = fresh("import-preview");
+    import(&conn, &d.0, SEED, ImportMode::Merge).unwrap();
+    let before = snapshot(&conn);
+    let plan = settings::plan(b"version: 1\ngroups:\n  h: {}\n").unwrap();
+    let p = settings::preview(&conn, &plan, ImportMode::Replace).unwrap();
+    assert!(p.dry_run && p.backup.is_none());
+    assert_eq!(snapshot(&conn), before);
+    assert!(backups(&d.0).is_empty(), "預覽不寫備份");
+    let a = settings::apply(&conn, &plan, ImportMode::Replace, &d.0.join("backups"), t0()).unwrap();
+    assert_eq!((p.created, p.updated, p.deleted, p.privileged), (a.created, a.updated, a.deleted, a.privileged));
+}
+
+#[test]
+fn backups_never_overwrite_and_must_be_a_real_directory() {
+    let (conn, d) = fresh("import-backup");
+    let names: Vec<String> = (0..3).map(|_| import(&conn, &d.0, SEED, ImportMode::Replace).unwrap().backup.unwrap()).collect();
+    let stamp = settings::export_filename(t0()).replace("spillway-config-", "config-");
+    assert_eq!(names, [stamp.clone(), stamp.replace(".yaml", "-2.yaml"), stamp.replace(".yaml", "-3.yaml")]);
+
+    let (conn, d) = fresh("import-backup-file");
+    std::fs::write(d.0.join("backups"), "not a directory").unwrap();
+    let before = snapshot(&conn);
+    assert!(matches!(import(&conn, &d.0, SEED, ImportMode::Replace), Err(ImportError::Backup(_))));
+    assert_eq!(snapshot(&conn), before);
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(d.0.join("backups")).unwrap();
+        std::fs::create_dir(d.0.join("real")).unwrap();
+        std::os::unix::fs::symlink(d.0.join("real"), d.0.join("backups")).unwrap();
+        assert!(matches!(import(&conn, &d.0, SEED, ImportMode::Replace), Err(ImportError::Backup(_))));
+        assert!(std::fs::read_dir(d.0.join("real")).unwrap().next().is_none());
+    }
+}
+
+#[test]
+fn any_failure_rolls_back_everything_including_the_backup() {
+    let (conn, d) = fresh("import-rollback");
+    import(&conn, &d.0, SEED, ImportMode::Merge).unwrap();
+    let before = snapshot(&conn);
+    let file_backups = backups(&d.0);
+    for (text, mode, at) in [
+        // 目標群組不在檔案中:replace 會刪掉它
+        ("version: 1\ndeployments:\n  - {id: keep, model_name: k, kind: api, provider: openai, model: x}\nroutes:\n  r: {target: {group: g}}\n", ImportMode::Replace, "routes.r.target.group"),
+        // replace 時 targets 只能參照檔案中的成員
+        ("version: 1\nroutes:\n  r: {target: {tags: {}}, targets: [[{deployment: keep}]]}\n", ImportMode::Replace, "routes.r.targets[0][0].deployment"),
+        ("version: 1\nroutes:\n  r: {target: {tags: {}}, targets: [[{deployment: nobody}]]}\n", ImportMode::Merge, "routes.r.targets[0][0].deployment"),
+        ("version: 1\nroutes:\n  x: {target: {group: missing}}\n", ImportMode::Merge, "routes.x.target.group"),
+    ] {
+        match import(&conn, &d.0, text, mode) {
+            Err(ImportError::Invalid { path, .. }) => assert_eq!(path, at, "{text}"),
+            other => panic!("{text}\n→ {other:?}"),
+        }
+        assert_eq!(snapshot(&conn), before, "{text}");
+        assert_eq!(backups(&d.0), file_backups, "失敗時刪除本次的備份:{text}");
+    }
+    // merge 時 targets 可參照資料庫中的成員
+    import(&conn, &d.0, "version: 1\nroutes:\n  r2: {target: {tags: {}}, targets: [[{deployment: keep}]]}\n", ImportMode::Merge).unwrap();
+}
+
+#[test]
+fn single_providers_are_checked_on_the_final_state() {
+    let (conn, d) = fresh("import-single");
+    import(&conn, &d.0, SEED, ImportMode::Merge).unwrap();
+    let before = snapshot(&conn);
+    let add = "version: 1\ndeployments:\n  - {id: new-cli, model_name: c, kind: cli, provider: claude-cli, model: x}\n";
+    match import(&conn, &d.0, add, ImportMode::Merge) {
+        Err(ImportError::Single { provider, ids }) => assert_eq!((provider.as_str(), ids), ("claude-cli", vec!["new-cli".to_owned(), "old-cli".to_owned()])),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(snapshot(&conn), before);
+    // replace 以新成員換掉舊成員:逐筆檢查會誤擋,最後才檢查則通過
+    let swap = "version: 1\ndeployments:\n  - {id: keep, model_name: k, kind: api, provider: openai, model: x, tags: [t]}\n  - {id: new-cli, model_name: c, kind: cli, provider: claude-cli, model: x}\n";
+    import(&conn, &d.0, swap, ImportMode::Replace).unwrap();
+    assert_eq!(count(&conn, "deployments"), 2);
+}
+
+#[test]
+fn privileged_lists_new_or_changed_sensitive_fields() {
+    let (conn, d) = fresh("import-privileged");
+    import(
+        &conn,
+        &d.0,
+        "version: 1\ndeployments:\n  - {id: a, model_name: m, kind: api, provider: openai, model: x, params: {timeout: 30, api_base: 'http://h'}}\n  - {id: c, model_name: m, kind: cli, provider: claude-cli, model: x, params: {cwd: /tmp}}\n",
+        ImportMode::Merge,
+    )
+    .unwrap();
+    let doc = |a: &str, c: &str| format!("version: 1\ndeployments:\n  - {{id: a, model_name: m, kind: api, {a}model: x}}\n  - {{id: c, model_name: m, kind: cli, provider: claude-cli, model: x, {c}}}\n");
+    let same_a = "provider: openai, params: {timeout: 99, api_base: 'http://h'}, ";
+    let privileged = |a: &str, c: &str| {
+        let plan = settings::plan(doc(a, c).as_bytes()).unwrap();
+        settings::preview(&conn, &plan, ImportMode::Merge).unwrap().privileged
+    };
+    assert_eq!(privileged(same_a, "params: {cwd: /tmp}"), Vec::<String>::new(), "timeout 不算");
+    assert_eq!(privileged("provider: openai, params: {api_base: 'http://other'}, ", "params: {cwd: /tmp}"), ["a"]);
+    assert_eq!(privileged("provider: litellm, params: {timeout: 99, api_base: 'http://h'}, ", "params: {cwd: /tmp}"), ["a"]);
+    assert_eq!(privileged(same_a, "params: {cwd: /tmp}, credential_ref: 'env:X'"), ["c"]);
+    assert_eq!(privileged(same_a, "params: {cwd: /other}"), ["c"]);
+}
+
+#[test]
+fn export_then_replace_into_an_empty_database_round_trips() {
+    let (conn, d) = fresh("import-roundtrip");
+    import(&conn, &d.0, SEED, ImportMode::Merge).unwrap();
+    let text = settings::export(&conn).unwrap();
+    let (other, d2) = fresh("import-roundtrip-2");
+    import(&other, &d2.0, &text, ImportMode::Replace).unwrap();
+    assert_eq!(settings::export(&other).unwrap(), text);
+}
+
+/// `SPILLWAY_CROSS_DOCS`:`{名稱: 文件}`;`SPILLWAY_CROSS_OUT`:`{名稱: {"ok": true} | {"error": 第一筆錯誤}}`。
+#[test]
+#[ignore = "由 tests/parity/test_cross_settings.py 驅動"]
+fn cross_plan() {
+    let docs: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(&std::fs::read_to_string(env("SPILLWAY_CROSS_DOCS")).unwrap()).unwrap();
+    let mut out = serde_json::Map::new();
+    for (name, text) in docs {
+        let got = match settings::plan(text.as_str().unwrap().as_bytes()) {
+            Ok(_) => serde_json::json!({"ok": true}),
+            Err(PlanError::Syntax(e)) => serde_json::json!({"syntax": e.to_string()}),
+            Err(PlanError::Invalid(errors)) => serde_json::json!({"error": errors[0], "all": errors}),
+        };
+        out.insert(name, got);
+    }
+    std::fs::write(env("SPILLWAY_CROSS_OUT"), serde_json::Value::Object(out).to_string()).unwrap();
+}
+
+/// `SPILLWAY_CROSS_DB`、`SPILLWAY_CROSS_FILE`(設定檔)、`SPILLWAY_CROSS_MODE`(merge、replace,前加 `dry-` 為預覽)、
+/// `SPILLWAY_CROSS_BACKUP`(備份目錄);`SPILLWAY_CROSS_OUT`:結果 JSON,格式同 Python 匯入 API 的回應,
+/// 失敗時為 `{"status": 422|409|500, "path": 路徑}`。
+#[test]
+#[ignore = "由 tests/parity/test_cross_settings.py 驅動"]
+fn cross_import() {
+    let conn = db::open(std::path::Path::new(&env("SPILLWAY_CROSS_DB"))).unwrap();
+    let mode_text = env("SPILLWAY_CROSS_MODE");
+    let (dry, mode) = match mode_text.strip_prefix("dry-") {
+        Some(m) => (true, m.to_owned()),
+        None => (false, mode_text.clone()),
+    };
+    let mode = if mode == "replace" { ImportMode::Replace } else { ImportMode::Merge };
+    let plan = settings::plan(&std::fs::read(env("SPILLWAY_CROSS_FILE")).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+    let result = if dry {
+        settings::preview(&conn, &plan, mode)
+    } else {
+        settings::apply(&conn, &plan, mode, std::path::Path::new(&env("SPILLWAY_CROSS_BACKUP")), OffsetDateTime::now_utc())
+    };
+    let counts = |c: Counts| serde_json::json!({"deployments": c.members, "groups": c.groups, "routes": c.routes});
+    let out = match result {
+        Ok(s) => serde_json::json!({
+            "mode": if s.mode == ImportMode::Replace { "replace" } else { "merge" },
+            "dry_run": s.dry_run,
+            "created": counts(s.created),
+            "updated": counts(s.updated),
+            "deleted": counts(s.deleted),
+            "backup": s.backup,
+            "privileged": s.privileged,
+        }),
+        Err(ImportError::Invalid { path, .. }) => serde_json::json!({"status": 422, "path": path}),
+        Err(ImportError::Single { .. }) => serde_json::json!({"status": 409, "path": "deployments"}),
+        Err(ImportError::Backup(_)) => serde_json::json!({"status": 500, "path": ""}),
+        Err(ImportError::Db(e)) => panic!("{e}"),
+    };
+    std::fs::write(env("SPILLWAY_CROSS_OUT"), out.to_string()).unwrap();
+}
