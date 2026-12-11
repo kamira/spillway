@@ -43,6 +43,7 @@ windows-sys = { version = "=0.61.2", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Controls_Dialogs",
     "Win32_UI_Shell_Common",
+    "Win32_Graphics_Gdi",
 ] }
 # 決策 1 定案:不得引入 Skia(建置時會下載未稽核的二進位)
 slint = { version = "=1.19.0", default-features = false, features = ["std", "backend-winit", "renderer-femtovg", "renderer-software", "accessibility", "compat-1-2", "system-tray"] }
