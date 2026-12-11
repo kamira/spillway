@@ -10,7 +10,7 @@
 //! `--test-exit-on-stdin-eof`(L4 測試專用結束通道:照常顯示視窗,stdin 關閉時走與「結束」相同的正常關閉)。
 //! 本筆不簽發存取 token(由 D-6 / 首次設定精靈,GUI CHG;或 `spillway-rs init`)。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::{Read, Write};
 use std::rc::Rc;
 use std::sync::{Arc, mpsc};
@@ -19,12 +19,12 @@ use slint::ComponentHandle;
 use spillway_core::dirs::{DirInputs, data_dir};
 use spillway_core::{LockError, db, lock_data_dir};
 use spillway_desktop::data::{DataService, event_loop_dispatch};
-use spillway_desktop::gateway::{GRACE, Gateway, GatewayConfig, GatewayHost, Notify};
+use spillway_desktop::gateway::{GRACE, Gateway, GatewayConfig, GatewayHost, Notify, SESSION_END_LIMIT, end_session};
 use spillway_desktop::pages::{PageContext, Pages};
 use spillway_desktop::settings::SettingsFile;
 use spillway_desktop::view::GatewayStatus;
 use spillway_desktop::{DesktopTray, MainWindow, Quit, apply_status, apply_tray, pages, tray_image, wire_full};
-use spillway_platform::message_box;
+use spillway_platform::{SessionEndWatcher, message_box};
 
 const TITLE: &str = "Spillway";
 const EXIT_LOCKED: i32 = 1;
@@ -215,6 +215,17 @@ fn gui(
             let _ = slint::quit_event_loop();
         })
     };
+    // 登出與關機(CHG-20261208-02 T2):不詢問未儲存的變更(決策 8),在時限內關閉後離開事件迴圈。
+    // 監看不起來時只是回到由 Windows 直接終止,不阻擋啟動
+    let session_ended = Rc::new(Cell::new(false));
+    let _session_end = {
+        let (gateway, data, ended) = (gateway.clone(), data.clone(), session_ended.clone());
+        SessionEndWatcher::new(move || {
+            ended.set(true);
+            end_session(data, &gateway, SESSION_END_LIMIT);
+            let _ = slint::quit_event_loop();
+        })
+    };
     let q = quit.clone();
     ui.on_quit(move || {
         q.request();
@@ -260,7 +271,7 @@ fn gui(
     }
     slint::run_event_loop_until_quit()?;
     // 正常路徑下閘道已在「結束」時關閉;其他路徑(例如事件迴圈自行結束)在此收尾
-    if !quit.started() {
+    if !quit.started() && !session_ended.get() {
         gateway.shutdown();
     }
     Ok(())

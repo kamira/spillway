@@ -1,11 +1,13 @@
 //! 先於路由執行的前置層(spec 9.1.4;CHG-20261108-01 AM-15 ⑥):
 //! - Host/Origin 檢查(403 `host_not_allowed` / `origin_not_allowed`);
+//! - 暫停中的桌面閘道:新的 `/v1`、`/mcp` 請求回 503 `gateway_paused`(CHG-20261208-02);
 //! - 測試控制開啟時才把 `/__test__` 前綴中的 `%5F` 解碼(未開啟時不存在該路由,一律落到全域 404);
 //! - `/api/*` 與(開啟時)`/__test__/*` 的回應加 `Cache-Control: no-store`、`X-Content-Type-Options: nosniff`。
 //!
 //! 不記錄任何 header 值。
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
@@ -65,12 +67,20 @@ fn is_test_path(path: &str) -> bool {
     path == TEST_PREFIX || path.starts_with(&format!("{TEST_PREFIX}/"))
 }
 
+/// 暫停時擋下的路徑:`/v1`、`/mcp` 本身與其下(`/v10`、`/api` 不算)。
+pub fn pausable(path: &str) -> bool {
+    ["/v1", "/mcp"].iter().any(|p| path.strip_prefix(p).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
+}
+
 pub(crate) async fn front(State(st): State<Arc<AppState>>, mut req: Request, next: Next) -> Response {
     if !host_ok(req.headers()) {
         return ApiError::new(StatusCode::FORBIDDEN, "host_not_allowed", "Host 必須是 127.0.0.1 或 localhost").into_response();
     }
     if !origin_ok(req.headers(), st.port) {
         return ApiError::new(StatusCode::FORBIDDEN, "origin_not_allowed", "Origin 必須是本機的 spillway 位址").into_response();
+    }
+    if st.paused.load(Ordering::SeqCst) && pausable(req.uri().path()) {
+        return ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "gateway_paused", "閘道已暫停,請在 Spillway 恢復閘道").into_response();
     }
     let control = st.control.is_some();
     if control && let Some(path) = decode_test_path(req.uri().path()) {
@@ -142,6 +152,16 @@ mod tests {
             assert!(!origin_ok(&hm(&[("origin", bad.as_bytes())]), 8787), "{bad}");
         }
         assert!(!origin_ok(&hm(&[("origin", b"http://localhost:8787"), ("origin", b"http://localhost:8787")]), 8787));
+    }
+
+    #[test]
+    fn pausable_paths() {
+        for p in ["/v1", "/v1/", "/v1/chat/completions", "/mcp", "/mcp/", "/mcp/all"] {
+            assert!(pausable(p), "{p}");
+        }
+        for p in ["/", "/v10", "/v1x/y", "/mcpx", "/api/settings", "/api/v1", "/api/mcp", "/V1", ""] {
+            assert!(!pausable(p), "{p}");
+        }
     }
 
     #[test]
