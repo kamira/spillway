@@ -65,10 +65,13 @@ impl LogCounter {
 /// 每次查詢先列出日誌檔(名稱、大小、修改時間;不讀內容):
 /// - 都沒變:直接用已算好的數字。
 /// - 只有最新的檔案變長、或多了更新的檔案(正常寫入與輪替):用 [`logs::read_since`] 只讀新增的部分,加到已算好的數字上。
-/// - 其他變化(刪除過期檔、舊檔被改、最新的檔案變短、新增部分超過 1 MB):全部作廢,之後查到的列重新讀全部日誌檔。
+/// - 其他變化(刪除過期檔、舊檔被改、最新的檔案變短或被重建、新增部分超過 1 MB):全部作廢。
+///
+/// 沒有數字時用 [`logs::count_ledger_ids`] 讀全部日誌檔一次,算出所有列(擁有者 2026-12-11 選 A,驗收發現 2),
+/// 所以換列不必再讀檔。
 #[derive(Default)]
 struct LogCountCache {
-    /// `counts` 算到的位置;`None` 表示還沒有任何數字。
+    /// `counts` 算到的位置;`None` 表示要重讀。
     cursor: Option<logs::Cursor>,
     /// 算到 `cursor` 時(讀之前)的日誌檔清單。
     stamps: Vec<FileStamp>,
@@ -136,20 +139,15 @@ impl LogCountCache {
         if now != self.stamps {
             self.catch_up(dir, &now)?;
         }
-        if let Some(n) = self.counts.get(&id) {
-            return Ok(*n);
-        }
-        let filter = logs::LogFilter { ledger_id: Some(id), ..logs::LogFilter::default() };
-        let page = logs::read_latest(dir, &filter, usize::MAX, &|| false)?;
-        if self.cursor.as_ref() != Some(&page.cursor) {
-            // 第一次,或讀的期間又有寫入:以這次為準,其他列的數字作廢。清單用讀之前的,下次查詢會把差額補上。
-            self.counts.clear();
-            self.cursor = Some(page.cursor);
+        if self.cursor.is_none() {
+            // 一次算出所有列。清單用讀之前的:讀的期間又有寫入時,下次查詢會由位置補上差額
+            let (counts, cursor) = logs::count_ledger_ids(dir, &|| false)?;
+            self.counts = counts;
+            self.cursor = Some(cursor);
             self.head = now.last().map(|f| file_head(dir, &f.name)).unwrap_or_default();
             self.stamps = now;
         }
-        self.counts.insert(id, page.entries.len());
-        Ok(page.entries.len())
+        Ok(self.counts.get(&id).copied().unwrap_or(0))
     }
 
     /// 清單變了:只是新增內容就補上差額,否則全部作廢。
@@ -171,9 +169,7 @@ impl LogCountCache {
         match since {
             Some(page) => {
                 for id in page.entries.iter().filter_map(|e| e.ledger_id) {
-                    if let Some(n) = self.counts.get_mut(&id) {
-                        *n += 1;
-                    }
+                    *self.counts.entry(id).or_insert(0) += 1;
                 }
                 self.cursor = Some(page.cursor);
             }
@@ -1171,6 +1167,24 @@ mod tests {
         // 輪替到新檔
         h.append("20261203-001", &[2, 1]);
         assert_eq!((c.count(&h.0, 1).unwrap(), c.count(&h.0, 2).unwrap()), (5, 3));
+    }
+
+    /// 驗收發現 2:讀一次就供所有列使用;寫入中換列只補新增,不讓其他列的數字作廢。
+    #[test]
+    fn one_read_serves_every_row_even_while_logs_are_written() {
+        let h = Home::new("all");
+        h.append("20261201-001", &[1, 2, 2]);
+        h.append("20261202-001", &[3]);
+        let mut c = LogCountCache::default();
+        assert_eq!(c.count(&h.0, 1).unwrap(), 1);
+        // 舊檔悄悄改掉:別的列不再讀檔,所以仍是第一次讀到的數字(重讀會得到 0)
+        h.rewrite_quietly("20261201-001", 2, 7, h.mtime("20261201-001"));
+        // 沒有日誌的列也不觸發重讀
+        assert_eq!(c.count(&h.0, 8).unwrap(), 0);
+        assert_eq!(c.count(&h.0, 2).unwrap(), 2);
+        // 新增的部分有第一次出現的列,也一併算上
+        h.append("20261202-001", &[3, 2, 9]);
+        assert_eq!((c.count(&h.0, 3).unwrap(), c.count(&h.0, 2).unwrap(), c.count(&h.0, 9).unwrap(), c.count(&h.0, 8).unwrap()), (2, 3, 1, 0));
     }
 
     #[test]

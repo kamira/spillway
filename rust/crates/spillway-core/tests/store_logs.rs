@@ -2,7 +2,7 @@
 
 use spillway_core::store::logs::{
     Component, Counts, GatewayFailure, ImportMode, Level, LocalClock, LogEntry, LogEvent, LogFilter, LogPolicy, LogWriter, MASK, SkipReason,
-    UpstreamFailure, Weight, count_by_ledger_id, count_since, encode, export, logs_dir, parse_line, read_latest, read_since, redact,
+    UpstreamFailure, Weight, count_by_ledger_id, count_ledger_ids, count_since, encode, export, logs_dir, parse_line, read_latest, read_since, redact,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -609,4 +609,44 @@ fn local_clock_converts_both_ways() {
     assert_eq!((&st[..10], &st[10..]), (&text[..10], " 00:00:00.000"));
     let before = c.text(start - 1).unwrap();
     assert!(before.ends_with(" 23:59:59.999") && before[..10] != text[..10], "{before}");
+}
+
+/// 一次算出所有帳本列的事件數(CHG-20261207-04):與逐列的 `count_by_ledger_id` 相同,位置與 `read_latest` 相同,
+/// 之後用 `read_since` 補上的部分不重複也不遺漏。
+#[test]
+fn counting_all_ledger_ids_matches_per_id_counts_and_read_latest() {
+    use std::io::Write;
+    let d = Tmp::new("count-ids");
+    let never = || false;
+    assert_eq!(count_ledger_ids(&d.0, &never).unwrap(), (Default::default(), read_latest(&d.0, &LogFilter::default(), 1, &never).unwrap().cursor));
+    let (w, now) = writer(&d.0, LogPolicy { retention_days: 14, max_file_bytes: 600 });
+    for i in 0..40i64 {
+        let e = if i % 5 == 0 { closed(i as usize) } else { cli("m", 0, i % 4 + 1) };
+        w.write(&e, &[]).unwrap();
+        if i == 20 {
+            now.fetch_add(86_400_000, Ordering::SeqCst);
+        }
+    }
+    // 無法解讀、過長、結尾沒有換行的行都不算
+    let newest = names(&d.0).pop().unwrap();
+    let mut f = std::fs::OpenOptions::new().append(true).open(logs_dir(&d.0).join(&newest)).unwrap();
+    let long = line(&cli("m", 0, 1)).replace("\"message\":\"", &format!("\"message\":\"{}", "x".repeat(70_000)));
+    write!(f, "garbage\n{long}{}", line(&cli("m", 0, 2)).trim_end()).unwrap();
+    drop(f);
+    assert!(names(&d.0).len() > 2, "跨日與依大小輪替");
+    let (counts, cursor) = count_ledger_ids(&d.0, &never).unwrap();
+    for id in 1..=5 {
+        assert_eq!(counts.get(&id).copied().unwrap_or(0), count_by_ledger_id(&d.0, id).unwrap(), "id {id}");
+    }
+    assert_eq!(counts.values().sum::<usize>(), 32);
+    assert_eq!(cursor, read_latest(&d.0, &LogFilter::default(), 1, &never).unwrap().cursor);
+    // 補完半行再寫一筆:read_since 從這個位置剛好讀到這兩筆
+    let mut f = std::fs::OpenOptions::new().append(true).open(logs_dir(&d.0).join(&newest)).unwrap();
+    writeln!(f).unwrap();
+    drop(f);
+    w.write(&cli("m", 0, 3), &[]).unwrap();
+    let ids: Vec<_> = read_since(&d.0, &cursor).unwrap().unwrap().entries.iter().map(|e| e.ledger_id).collect();
+    assert_eq!(ids, [Some(3), Some(2)]);
+    // 取消
+    assert_eq!(count_ledger_ids(&d.0, &|| true).unwrap_err().kind(), std::io::ErrorKind::Interrupted);
 }

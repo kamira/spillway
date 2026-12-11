@@ -394,5 +394,5 @@ flowchart TD
 ```
 
 - 桌面程式的 GUI 在行程內直接呼叫核心,不經 HTTP;`spillway-http` 只服務外部客戶端(黑箱測試、腳本、之後的 `/v1`、`/mcp/*`)(DIR-6 規則 4,design D46)。
-- 執行緒:GUI 事件迴圈在主執行緒;閘道在專用背景執行緒的 tokio 執行期,狀態經回呼與 `slint::invoke_from_event_loop` 回到主執行緒(design D47)。資料服務另一條專用執行緒擁有自己的 SQLite 連線,查詢結果與變更事件同樣經 `invoke_from_event_loop` 回主執行緒,GUI 執行緒不碰 SQLite(design D48)。讀日誌檔的執行緒也不碰 SQLite:日誌頁的 `spillway-logs` 經 `Dispatch` 回主執行緒(design D50);帳本頁與 Context 視窗的相關日誌筆數由 `spillway-ledger-logs` 呼叫 `store::logs::count_by_ledger_id`,結果交給資料服務轉送回主執行緒(CHG-20261207-04)。
+- 執行緒:GUI 事件迴圈在主執行緒;閘道在專用背景執行緒的 tokio 執行期,狀態經回呼與 `slint::invoke_from_event_loop` 回到主執行緒(design D47)。資料服務另一條專用執行緒擁有自己的 SQLite 連線,查詢結果與變更事件同樣經 `invoke_from_event_loop` 回主執行緒,GUI 執行緒不碰 SQLite(design D48)。讀日誌檔的執行緒也不碰 SQLite:日誌頁的 `spillway-logs` 經 `Dispatch` 回主執行緒(design D50);帳本頁與 Context 視窗的相關日誌筆數由 `spillway-ledger-logs` 計算:以 `store::logs::count_ledger_ids` 一次算出所有列並快取,日誌檔只有新增時以 `read_since` 補上差額,結果交給資料服務轉送回主執行緒(CHG-20261207-04)。
 - `spillway-desktop-e2e` 與其他 crate 之間沒有程式碼相依;它只認執行檔路徑、無障礙名稱與 HTTP 回應,換掉 GUI 內部實作不影響它。
