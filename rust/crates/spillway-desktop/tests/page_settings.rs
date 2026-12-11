@@ -169,6 +169,18 @@ impl Page {
         }
     }
 
+    /// 等閘道送出符合條件的狀態(途中的狀態也轉給控制器)。
+    fn wait_status(&self, want: impl Fn(&GatewayStatus) -> bool) -> GatewayStatus {
+        let end = Instant::now() + WAIT;
+        loop {
+            let s = self.status.recv_timeout(end.saturating_duration_since(Instant::now())).expect("閘道狀態逾時");
+            self.pages.gateway_status(&self.ui, &s);
+            if want(&s) {
+                return s;
+            }
+        }
+    }
+
     fn edit(&self, f: impl FnOnce(&mut SettingsForm)) {
         let mut form = self.api().get_form();
         f(&mut form);
@@ -880,4 +892,48 @@ fn import_errors_after_a_good_preview_keep_the_dialog_and_the_data() {
     let routes: i64 = p.conn().query_row("SELECT COUNT(*) FROM routes", [], |r| r.get(0)).unwrap();
     assert_eq!(routes, 0);
     assert!(!p.dir.join("backups").exists(), "合併不寫備份");
+}
+
+// ---------------------------------------------------------------- 暫停與低額度通知(T10)
+
+#[test]
+fn pausing_keeps_the_port_in_use_so_other_changes_do_not_restart() {
+    let port = free_port();
+    let mut s = setup("pause").desktop_json(&format!(r#"{{"port": {port}}}"#));
+    s.gateway_port = Some(port);
+    let p = s.open();
+    assert!(p.api().get_has_gateway() && p.api().get_pause_enabled() && !p.api().get_gateway_paused());
+    p.click("暫停閘道");
+    p.wait_status(|s| matches!(s, GatewayStatus::Paused { .. }));
+    assert!(p.api().get_gateway_paused() && p.api().get_pause_enabled());
+    assert!(p.api().get_gateway_text().starts_with("已暫停"), "{}", p.api().get_gateway_text());
+
+    p.edit(|f| f.log_days = "5".into());
+    p.apply();
+    assert_eq!(p.api().get_message(), "已套用。");
+    assert!(p.status.recv_timeout(Duration::from_millis(500)).is_err(), "閘道不應試綁或重啟");
+    assert!(p.gateway.as_ref().unwrap().is_paused());
+
+    // 改埠號:重新啟動後仍暫停
+    let new = free_port();
+    p.edit(|f| f.port = new.to_string().into());
+    p.apply();
+    let s = p.wait_status(|s| matches!(s, GatewayStatus::Paused { addr } if addr.port() == new));
+    assert!(matches!(s, GatewayStatus::Paused { .. }));
+    p.click("恢復閘道");
+    p.wait_status(|s| matches!(s, GatewayStatus::Running { addr } if addr.port() == new));
+    assert!(!p.api().get_gateway_paused());
+}
+
+#[test]
+fn the_low_quota_switch_is_saved_to_desktop_json() {
+    let p = setup("low-quota").open();
+    assert!(!p.api().get_has_gateway(), "沒有閘道時不顯示暫停");
+    assert!(p.api().get_form().low_quota, "預設開啟");
+    p.edit(|f| f.low_quota = false);
+    p.apply();
+    assert_eq!(p.api().get_message(), "已套用。");
+    assert_eq!(p.json()["low_quota_notify"], false);
+    assert!(!p.prefs.borrow().values.low_quota_notify);
+    assert!(!p.api().get_dirty());
 }
