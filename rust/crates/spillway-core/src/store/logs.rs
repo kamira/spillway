@@ -9,6 +9,7 @@
 //!
 //! 正式程式尚未呼叫 [`LogWriter`]:把閘道事件接上由協調 CHG 施作(介面見 CHG-20261207-06)。
 
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::net::SocketAddr;
@@ -868,6 +869,26 @@ pub fn count_since(data_dir: &Path, since_ms: i64, upto: &Cursor, cancel: &dyn F
 pub fn count_by_ledger_id(data_dir: &Path, ledger_id: i64) -> io::Result<usize> {
     let filter = LogFilter { ledger_id: Some(ledger_id), ..LogFilter::default() };
     Ok(read_latest(data_dir, &filter, usize::MAX, &|| false)?.entries.len())
+}
+
+/// 每個帳本列 id 的事件數,以及讀到的位置(之後的由 [`read_since`] 累加;D-5、D-9 的相關日誌筆數快取,CHG-20261207-04)。
+/// 讀取全部日誌檔一次:在背景執行緒呼叫。行的規則與位置都與 [`read_latest`] 相同:過長、無法解讀與結尾沒有換行的行不算,
+/// 位置為最新檔案最後一個完整行的結尾。`cancel` 回 `true` 時盡快以 `Interrupted` 結束。
+pub fn count_ledger_ids(data_dir: &Path, cancel: &dyn Fn() -> bool) -> io::Result<(HashMap<i64, usize>, Cursor)> {
+    let (mut counts, mut cursor) = (HashMap::new(), Cursor::default());
+    for id in list_files(data_dir)?.into_iter().rev() {
+        let Some((mut file, len)) = open_file(data_dir, id)? else { continue };
+        let end = lines_rev(&mut file, len, cancel, &mut |line| {
+            if let Some(ledger_id) = parse_bytes(line).and_then(|e| e.ledger_id) {
+                *counts.entry(ledger_id).or_insert(0) += 1;
+            }
+            true
+        })?;
+        if cursor.file.is_none() {
+            cursor = Cursor { file: Some(id), offset: end };
+        }
+    }
+    Ok((counts, cursor))
 }
 
 /// 把全部符合的事件原樣寫到 `dest`(舊到新;已存在則取代),回傳筆數。先寫暫存檔再改名,失敗不留下半個檔案。
