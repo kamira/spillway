@@ -925,6 +925,23 @@ fn pausing_keeps_the_port_in_use_so_other_changes_do_not_restart() {
     assert!(!p.api().get_gateway_paused());
 }
 
+/// `--port` 覆寫:`desktop.json` 記的是別的埠。暫停中把埠號改成實際執行的埠,不應試綁(會被自己占用)也不重新啟動。
+#[test]
+fn while_paused_the_running_port_still_counts_as_in_use() {
+    let (port, other) = (free_port(), free_port());
+    let mut s = setup("pause-override").desktop_json(&format!(r#"{{"port": {other}}}"#));
+    s.gateway_port = Some(port);
+    let p = s.open();
+    p.click("暫停閘道");
+    p.wait_status(|s| matches!(s, GatewayStatus::Paused { .. }));
+    p.edit(|f| f.port = port.to_string().into());
+    p.apply();
+    assert_eq!(p.api().get_message(), "已套用。");
+    assert_eq!(p.prefs.borrow().values.port, port);
+    assert!(p.status.recv_timeout(Duration::from_millis(500)).is_err(), "不應重新啟動");
+    assert!(p.gateway.as_ref().unwrap().is_paused());
+}
+
 #[test]
 fn the_low_quota_switch_is_saved_to_desktop_json() {
     let p = setup("low-quota").open();
