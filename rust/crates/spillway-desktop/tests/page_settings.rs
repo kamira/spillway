@@ -954,3 +954,252 @@ fn the_low_quota_switch_is_saved_to_desktop_json() {
     assert!(!p.prefs.borrow().values.low_quota_notify);
     assert!(!p.api().get_dirty());
 }
+
+// ---------------------------------------------------------------- L4:真實執行檔(T5–T7、T10)
+
+/// 真實的 `spillway-desktop.exe`、暫存資料目錄。產物在 `artifacts/chg-20261207-05/`。
+/// 執行時會在桌面開啟視窗、檔案對話框並截圖,執行前先確認畫面空閒。登入啟動只讀不寫;token 只截確認對話框(按取消),
+/// 不產生也不顯示明文。
+#[cfg(windows)]
+mod real_exe {
+    use super::*;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Child, Command, Stdio};
+
+    use serde_json::Value;
+
+    const TITLE: &str = "Spillway 溢流閘";
+    /// 走訪與截圖沿用 spillway-desktop-e2e 的腳本(唯讀引用)。
+    const UIA: &str = include_str!("../../spillway-desktop-e2e/src/uia.ps1");
+    /// 只用 UIA 的 pattern,不移動滑鼠、不送按鍵。`dialog`:在標題為 `$Name` 的檔案對話框,把 stdin 填進
+    /// AutomationId 為 `$Id` 的檔名欄(另存 1001、開啟 1148),再按 AutomationId 為 1 的按鈕。
+    const ACT: &str = r#"param([string]$Action, [string]$Title, [string]$Name, [string]$Id)
+$ErrorActionPreference = "Stop"
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$AE = [System.Windows.Automation.AutomationElement]
+$S = [System.Windows.Automation.TreeScope]
+function Named($n) { New-Object System.Windows.Automation.PropertyCondition($AE::NameProperty, $n) }
+function ById($n) { New-Object System.Windows.Automation.PropertyCondition($AE::AutomationIdProperty, $n) }
+$win = $AE::RootElement.FindFirst($S::Children, (Named $Title))
+if (-not $win) { throw "window not found" }
+if ($Action -eq "maximize") {
+  $win.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).SetWindowVisualState("Maximized")
+  exit 0
+}
+if ($Action -eq "dialog") {
+  $value = [Console]::In.ReadToEnd()
+  for ($i = 0; $i -lt 80; $i++) {
+    $dlg = $AE::RootElement.FindFirst($S::Children, (Named $Name))
+    if (-not $dlg) { $dlg = $win.FindFirst($S::Children, (Named $Name)) }
+    if ($dlg) {
+      $p = $null
+      foreach ($el in $dlg.FindAll($S::Descendants, (ById $Id))) {
+        if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$p)) { break }
+        $p = $null
+      }
+      $ok = $dlg.FindFirst($S::Descendants, (ById "1"))
+      if ($p -and $ok) {
+        $p.SetValue($value)
+        $ok.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        exit 0
+      }
+    }
+    Start-Sleep -Milliseconds 250
+  }
+  throw "file dialog not ready: $Name"
+}
+$cond = Named $Name
+for ($i = 0; $i -lt 40; $i++) {
+  foreach ($el in $win.FindAll($S::Descendants, $cond)) {
+    $p = $null
+    if ($el.Current.IsEnabled -and $el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$p)) {
+      $p.Invoke()
+      exit 0
+    }
+  }
+  Start-Sleep -Milliseconds 250
+}
+throw "no enabled element: $Name"
+"#;
+
+    struct Proc(Child);
+    impl Drop for Proc {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn script(dir: &Path, name: &str, text: &str) -> PathBuf {
+        let p = dir.join(name);
+        // PowerShell 5.1 以系統字碼頁讀取沒有 BOM 的檔案
+        std::fs::write(&p, format!("\u{feff}{text}")).unwrap();
+        p
+    }
+
+    #[track_caller]
+    fn powershell(script: &Path, args: &[&str], stdin: &str) -> String {
+        let mut c = Command::new("powershell")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(script)
+            .args(args)
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        c.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+        let out = c.wait_with_output().unwrap();
+        assert!(out.status.success(), "{args:?} 失敗:{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    #[track_caller]
+    fn wait(what: &str, mut f: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !f() {
+            assert!(Instant::now() < deadline, "等待逾時:{what}");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    fn walk_text(n: &Value, depth: usize, out: &mut String) {
+        let s = |k: &str| n[k].as_str().unwrap_or_default();
+        out.push_str(&format!("{}{} \"{}\"\n", "  ".repeat(depth), s("role"), s("name")));
+        match &n["children"] {
+            Value::Array(a) => a.iter().for_each(|c| walk_text(c, depth + 1, out)),
+            // PowerShell 把單一元素的陣列展開成物件
+            c @ Value::Object(_) => walk_text(c, depth + 1, out),
+            _ => {}
+        }
+    }
+
+    /// `/v1` 的 HTTP 狀態碼(暫停時為 503)。
+    fn v1_status(port: u16) -> u16 {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        write!(s, "GET /v1/models HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n").unwrap();
+        let mut head = [0u8; 12];
+        s.read_exact(&mut head).unwrap();
+        std::str::from_utf8(&head[9..12]).unwrap().parse().unwrap()
+    }
+
+    #[test]
+    #[ignore = "會在桌面開啟視窗與檔案對話框並截圖;以 --ignored 執行"]
+    fn real_exe_settings_token_export_import_and_pause() {
+        let scratch = Scratch(std::env::temp_dir().join(format!("spillway-settings-exe-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&scratch.0);
+        let (data, out) = (scratch.0.join("data"), scratch.0.join("out"));
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        let (uia, act) = (script(&scratch.0, "uia.ps1", UIA), script(&scratch.0, "act.ps1", ACT));
+        let art = Path::new("../../../artifacts/chg-20261207-05");
+        std::fs::create_dir_all(art).unwrap();
+        // .NET Framework 的 Image.Save 不接受 `\\?\` 前綴
+        let art = PathBuf::from(std::fs::canonicalize(art).unwrap().to_string_lossy().trim_start_matches(r"\\?\").to_owned());
+
+        // 已產生 token,按鈕才是「重新產生…」;明文立即丟棄
+        let conn = db::open(&data.join(db::DB_FILENAME)).unwrap();
+        drop(token::ensure_access_token(&conn).unwrap());
+        conn.execute("INSERT INTO deployments (id, model_name, kind, provider, model) VALUES ('a', 'm', 'api', 'openai', 'x')", []).unwrap();
+        let hash = token::get_access_token_hash(&conn).unwrap();
+
+        let exe = std::env::current_exe().unwrap();
+        let exe = exe.ancestors().skip(1).map(|d| d.join("spillway-desktop.exe")).find(|p| p.is_file()).expect("找不到 spillway-desktop.exe");
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let mut app = Proc(
+            Command::new(exe)
+                .args(["--port", &port.to_string(), "--test-exit-on-stdin-eof"])
+                .env("SPILLWAY_HOME", &data)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        wait("閘道就緒", || TcpStream::connect(("127.0.0.1", port)).is_ok());
+
+        let mut log = String::new();
+        let mut walk = |step: &str| {
+            let tree: Value = serde_json::from_str(&powershell(&uia, &["walk", TITLE], "")).unwrap();
+            let mut text = String::new();
+            walk_text(&tree, 0, &mut text);
+            log.push_str(&format!("== {step}\n{text}"));
+            // 每一步都寫出:中途失敗時仍有紀錄可查
+            std::fs::write(art.join("uia-walk.txt"), &log).unwrap();
+            text
+        };
+        let shot = |name: &str| {
+            let p = art.join(name);
+            powershell(&uia, &["shot", TITLE, p.to_str().unwrap()], "");
+            assert!(std::fs::metadata(&p).unwrap().len() > 1000, "{name} 太小");
+        };
+        let press = |name: &str| drop(powershell(&act, &["press", TITLE, name], ""));
+        let dialog = |title: &str, id: &str, file: &Path| drop(powershell(&act, &["dialog", TITLE, title, id], file.to_str().unwrap()));
+
+        // T5:設定頁(只檢視,不套用登入啟動)
+        powershell(&act, &["maximize", TITLE, ""], "");
+        press("設定");
+        wait("設定頁", || {
+            let t = walk("設定頁");
+            t.contains("\"成員額度偏低時通知\"") && t.contains("\"暫停閘道\"")
+        });
+        shot("settings.png");
+
+        // T6:只截確認對話框,按取消;token 不變
+        press("重新產生…");
+        wait("確認對話框", || walk("確認重新產生").contains("\"確定重新產生\""));
+        shot("token-confirm.png");
+        press("取消重新產生");
+        wait("關閉對話框", || !walk("取消後").contains("\"確定重新產生\""));
+        assert_eq!(token::get_access_token_hash(&conn).unwrap(), hash, "取消不應改變 token");
+
+        // T7 匯出:經真實的另存新檔對話框
+        let exported = out.join("l4-export.yaml");
+        press("匯出設定…");
+        dialog("匯出設定", "1001", &exported);
+        wait("匯出檔", || exported.is_file());
+        wait("匯出完成", || walk("匯出後").contains("已匯出到"));
+        assert_eq!(std::fs::read_to_string(&exported).unwrap(), settings::export(&conn).unwrap());
+
+        // T7 匯入:預覽並截圖,取消後資料不變
+        let incoming = out.join("l4-import.yaml");
+        std::fs::write(&incoming, "version: 1\ndeployments:\n  - {id: l4-new, model_name: m, kind: api, provider: openai, model: x}\n").unwrap();
+        press("匯入設定…");
+        press("瀏覽…");
+        dialog("匯入設定", "1148", &incoming);
+        wait("選好檔案", || walk("選檔後").contains("l4-import.yaml"));
+        press("預覽匯入");
+        wait("預覽", || walk("預覽").contains("\"新增\""));
+        shot("import-preview.png");
+        press("取消匯入");
+        let ids: i64 = conn.query_row("SELECT COUNT(*) FROM deployments", [], |r| r.get(0)).unwrap();
+        assert_eq!(ids, 1, "預覽與取消不寫入");
+
+        // T10:暫停與恢復各一次
+        assert_ne!(v1_status(port), 503);
+        press("暫停閘道");
+        wait("暫停生效", || v1_status(port) == 503);
+        wait("狀態顯示暫停", || walk("暫停").contains("\"恢復閘道\""));
+        shot("paused.png");
+        press("恢復閘道");
+        wait("恢復", || v1_status(port) != 503);
+        walk("恢復");
+
+        drop(app.0.stdin.take());
+        let mut code = None;
+        wait("程式結束", || {
+            code = app.0.try_wait().unwrap();
+            code.is_some()
+        });
+        assert_eq!(code.unwrap().code(), Some(0));
+    }
+}
