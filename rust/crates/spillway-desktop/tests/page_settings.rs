@@ -973,7 +973,7 @@ mod real_exe {
     const UIA: &str = include_str!("../../spillway-desktop-e2e/src/uia.ps1");
     /// 只用 UIA 的 pattern,不移動滑鼠、不送按鍵。`dialog`:在標題為 `$Name` 的檔案對話框,把 stdin 填進
     /// AutomationId 為 `$Id` 的檔名欄(另存 1001、開啟 1148),再按 AutomationId 為 1 的按鈕。
-    const ACT: &str = r#"param([string]$Action, [string]$Title, [string]$Name, [string]$Id)
+    const ACT: &str = r##"param([string]$Action, [string]$Title, [string]$Name, [string]$Id)
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $AE = [System.Windows.Automation.AutomationElement]
@@ -993,10 +993,14 @@ if ($Action -eq "dialog") {
     if (-not $dlg) { $dlg = $win.FindFirst($S::Children, (Named $Name)) }
     if ($dlg) {
       $p = $null
-      foreach ($el in $dlg.FindAll($S::Descendants, (ById $Id))) {
-        if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$p)) { break }
-        $p = $null
+      $edits = $dlg.FindAll($S::Descendants, (New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)))
+      # 新式對話框的檔名欄為 $Id(另存 1001、開啟 1148);舊式為 1152;都沒有時用第一個可填的 Edit
+      $ordered = @($edits | Where-Object { @($Id, "1152") -contains $_.Current.AutomationId }) + @($edits)
+      foreach ($el in $ordered) {
+        $q = $null
+        if ($el.Current.IsEnabled -and $el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$q) -and -not $q.Current.IsReadOnly) { $p = $q; break }
       }
+      if ($i -eq 79) { [Console]::Error.WriteLine("edits: " + (@($edits | ForEach-Object { $_.Current.AutomationId }) -join ",")) }
       $ok = $dlg.FindFirst($S::Descendants, (ById "1"))
       if ($p -and $ok) {
         $p.SetValue($value)
@@ -1006,7 +1010,10 @@ if ($Action -eq "dialog") {
     }
     Start-Sleep -Milliseconds 250
   }
-  throw "file dialog not ready: $Name"
+  $names = @($AE::RootElement.FindAll($S::Children, [System.Windows.Automation.Condition]::TrueCondition) | Where-Object { $_.Current.ClassName -eq "#32770" } | ForEach-Object { "[" + $_.Current.Name + "]" }) -join " "
+  $kids = @($win.FindAll($S::Children, [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { "[" + $_.Current.Name + "|" + $_.Current.ClassName + "]" }) -join " "
+  [Console]::Error.WriteLine("top: $names / main: $kids")
+  throw "file dialog not ready"
 }
 $cond = Named $Name
 for ($i = 0; $i -lt 40; $i++) {
@@ -1020,7 +1027,7 @@ for ($i = 0; $i -lt 40; $i++) {
   Start-Sleep -Milliseconds 250
 }
 throw "no enabled element: $Name"
-"#;
+"##;
 
     struct Proc(Child);
     impl Drop for Proc {
@@ -1162,6 +1169,16 @@ throw "no enabled element: $Name"
         wait("關閉對話框", || !walk("取消後").contains("\"確定重新產生\""));
         assert_eq!(token::get_access_token_hash(&conn).unwrap(), hash, "取消不應改變 token");
 
+        // T10:暫停與恢復各一次
+        assert_ne!(v1_status(port), 503);
+        press("暫停閘道");
+        wait("暫停生效", || v1_status(port) == 503);
+        wait("狀態顯示暫停", || walk("暫停").contains("\"恢復閘道\""));
+        shot("paused.png");
+        press("恢復閘道");
+        wait("恢復", || v1_status(port) != 503);
+        walk("恢復");
+
         // T7 匯出:經真實的另存新檔對話框
         let exported = out.join("l4-export.yaml");
         press("匯出設定…");
@@ -1183,16 +1200,6 @@ throw "no enabled element: $Name"
         press("取消匯入");
         let ids: i64 = conn.query_row("SELECT COUNT(*) FROM deployments", [], |r| r.get(0)).unwrap();
         assert_eq!(ids, 1, "預覽與取消不寫入");
-
-        // T10:暫停與恢復各一次
-        assert_ne!(v1_status(port), 503);
-        press("暫停閘道");
-        wait("暫停生效", || v1_status(port) == 503);
-        wait("狀態顯示暫停", || walk("暫停").contains("\"恢復閘道\""));
-        shot("paused.png");
-        press("恢復閘道");
-        wait("恢復", || v1_status(port) != 503);
-        walk("恢復");
 
         drop(app.0.stdin.take());
         let mut code = None;
