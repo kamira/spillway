@@ -90,7 +90,7 @@ struct FileStamp {
 }
 
 /// 檔名 `spillway-YYYYMMDD-NNN.jsonl` 的(日期, 序號);規則同 `store::logs`(序號至少三位,不多補零)。
-/// 日期是否存在不檢查:不存在的日期 `store::logs` 不讀,這裡多列只會讓快取多作廢,不影響筆數。
+/// 日期不存在的檔 `store::logs` 不讀,這裡也不列(否則排在最後,讓每次寫入都被當成舊檔被改)。
 fn file_key(name: &str) -> Option<(u32, u32)> {
     let (date, seq) = name.strip_prefix("spillway-")?.strip_suffix(".jsonl")?.split_once('-')?;
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
@@ -98,6 +98,18 @@ fn file_key(name: &str) -> Option<(u32, u32)> {
         return None;
     }
     let key: (u32, u32) = (date.parse().ok()?, seq.parse().ok()?);
+    let (y, m, d) = (key.0 / 10_000, key.0 / 100 % 100, key.0 % 100);
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let days = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if !(1..=days).contains(&d) {
+        return None;
+    }
     (format!("{:03}", key.1) == seq).then_some(key)
 }
 
@@ -1283,7 +1295,7 @@ mod tests {
     fn other_file_names_are_ignored() {
         let h = Home::new("names");
         h.append("20261201-001", &[1, 2]);
-        for stray in ["spillway-x.jsonl", "spillway-20261201-0002.jsonl", "spillway-2026120-001.jsonl", "spillway-202612011-001.jsonl", "other.jsonl"] {
+        for stray in ["spillway-x.jsonl", "spillway-20261201-0002.jsonl", "spillway-2026120-001.jsonl", "spillway-202612011-001.jsonl", "spillway-20261399-001.jsonl", "spillway-20270229-001.jsonl", "other.jsonl"] {
             fs::write(logs::logs_dir(&h.0).join(stray), line(1)).unwrap();
         }
         let mut c = LogCountCache::default();
