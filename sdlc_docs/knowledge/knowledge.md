@@ -14,6 +14,7 @@
 | DIR-5 | 使用者確認 | 全分支 · language | 保留 Python 版並新增 Rust 版,Python 版不退役(2026-11-08);測試能共用則共用,不能共用則各自獨立,兩邊輸入輸出必須一致(spec 15);順序為鎖定相依 → 測試黑箱化 → 差分管線 → Rust 骨架 → 逐模組移植 → 追齊差距清單後兩邊同步;Rust 骨架 CHG 開立前不新增 Rust 程式碼 | 部分取代:規則 1「Python 版不退役」由 DIR-6 取代;規則 2–4 有效;規則 5 的終點改為 Python 退役(DIR-6 規則 3) |
 | KN-001 | shallow | 全分支 · governance | 方向型 CHG(改產品形態或實作策略)開立時,逐條對照前一筆方向 CHG 的「後續 CHG」清單、被取代 DIR 的各條規則與 spec 中引用它的章節,逐項標明保留、改寫或作廢 | 生效 |
 | DIR-6 | 使用者確認 | 全分支 · language · ui · platform | 產品改為 Rust 原生桌面程式(無 Web UI、不用 webview);Python 版凍結只修缺陷,Rust 版追齊後退役;`/api` 保留給測試與腳本,GUI 在行程內呼叫核心;Windows 先(2026-12-01,CHG-20261201-01) | 生效 |
+| DIR-7 | 使用者確認 | 全分支 · git · governance | 所有 commit 的 author 與 committer 一律為 kamira <superfishman9@gmail.com>;repo 的 `.git/config` 已設定,提交前以 `git var GIT_AUTHOR_IDENT` 確認(2026-12-14,CHG-20261214-01) | 生效 |
 
 ## DIR-1 — 審議採最簡化機制:審議席只給位置與意見,獨立審議席統整裁決
 - 日期 / 分支:2026-10-29(UTC+0)/ all
@@ -113,4 +114,15 @@
 - 情境:擁有者改變產品形態或實作策略時開立的 CHG。
 - 證據:CHG-20261108-01(雙實作,取代「Python 退役」)與 CHG-20261201-01(桌面版,恢復「追齊後退役」)動機相同——改變 M5 終點;第二次施工時,獨立驗收抓到 README 仍以現行口吻寫被取代的規則、spec 15.2 表的落點與測試衝突(CHG-20261201-01 P1、P3)。
 - 規則:開立方向型 CHG 時,逐條列出前一筆方向 CHG 的「後續 CHG」、被取代 DIR 的各條規則、Guideline 里程碑列、spec 與 README 中引用它們的段落,逐項標明保留、改寫或作廢;改 spec 前先查有沒有測試解析該段落(`tests/` grep `spec.md`)。
+- 狀態:生效
+
+## DIR-7 — 所有 commit 的作者一律為 kamira
+- 日期 / 分支:2026-12-14(UTC+0)/ all
+- 情境:任何 session、任何 worktree 或 WSL 內的提交。
+- 規則:
+  1. author 與 committer 都必須是 kamira <superfishman9@gmail.com>。
+  2. repo 共用的 `.git/config` 已設定;另開的 clone(例如 `~/spillway-gate`、驗收用的暫存副本)若要提交,要自己設定同樣的值。
+  3. 提交前以 `git var GIT_AUTHOR_IDENT` 確認。
+- 原因:擁有者指示,原話「github 的username 強制使用 kamira <superfishman9@gmail.com>,所有commit都需要修改」。2026-12-01 起的 commit 因 repo 沒有設定而使用了作業系統帳號,已於 CHG-20261214-01 改寫。
+- 信度:使用者確認
 - 狀態:生效
