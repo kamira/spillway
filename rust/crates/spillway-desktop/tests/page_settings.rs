@@ -986,51 +986,6 @@ if ($Action -eq "maximize") {
   $win.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).SetWindowVisualState("Maximized")
   exit 0
 }
-if ($Action -eq "dialog") {
-  # UIA 的 ValuePattern.SetValue 對檔案對話框的檔名欄會逾時(2026-12-14 L4),改用 Win32 訊息:
-  # 以控制項 id 找檔名欄(ComboBox 時用其中的 Edit),WM_SETTEXT 填入,再對對話框 PostMessage WM_COMMAND IDOK。
-  Add-Type -TypeDefinition @"
-using System; using System.Runtime.InteropServices; using System.Text; using System.Collections.Generic;
-public static class W {
-  public delegate bool EnumProc(IntPtr h, IntPtr l);
-  [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr p, EnumProc f, IntPtr l);
-  [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr h);
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, string l);
-  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
-  public static string Cls(IntPtr h) { var sb = new StringBuilder(128); GetClassName(h, sb, 128); return sb.ToString(); }
-  public static List<IntPtr> Kids(IntPtr p) { var all = new List<IntPtr>(); EnumChildWindows(p, (h, l) => { all.Add(h); return true; }, IntPtr.Zero); return all; }
-  public static IntPtr Field(IntPtr dlg, int id) {
-    foreach (var h in Kids(dlg)) {
-      if (GetDlgCtrlID(h) != id) continue;
-      var c = Cls(h);
-      if (c == "Edit") return h;
-      if (c.StartsWith("ComboBox")) foreach (var k in Kids(h)) if (Cls(k) == "Edit") return k;
-    }
-    return IntPtr.Zero;
-  }
-  public static string Dump(IntPtr dlg) { var sb = new StringBuilder(); foreach (var h in Kids(dlg)) sb.Append(GetDlgCtrlID(h)).Append(':').Append(Cls(h)).Append(' '); return sb.ToString(); }
-}
-"@
-  $value = [Console]::In.ReadToEnd()
-  for ($i = 0; $i -lt 80; $i++) {
-    $dlg = $AE::RootElement.FindFirst($S::Children, (Named $Name))
-    if (-not $dlg) { $dlg = $win.FindFirst($S::Children, (Named $Name)) }
-    if ($dlg) {
-      $h = [IntPtr]$dlg.Current.NativeWindowHandle
-      $edit = [W]::Field($h, [int]$Id)
-      if ($edit -eq [IntPtr]::Zero) { $edit = [W]::Field($h, 1152) }
-      if ($edit -ne [IntPtr]::Zero) {
-        [void][W]::SendMessage($edit, 0x000C, [IntPtr]::Zero, $value)
-        [void][W]::PostMessage($h, 0x0111, [IntPtr]1, [IntPtr]::Zero)
-        exit 0
-      }
-      if ($i -eq 79) { [Console]::Error.WriteLine("controls: " + [W]::Dump($h)) }
-    }
-    Start-Sleep -Milliseconds 250
-  }
-  throw "file dialog not ready"
-}
 $cond = Named $Name
 for ($i = 0; $i -lt 40; $i++) {
   foreach ($el in $win.FindAll($S::Descendants, $cond)) {
@@ -1117,7 +1072,7 @@ throw "no enabled element: $Name"
 
     #[test]
     #[ignore = "會在桌面開啟視窗與檔案對話框並截圖;以 --ignored 執行"]
-    fn real_exe_settings_token_export_import_and_pause() {
+    fn real_exe_settings_token_and_pause() {
         let scratch = Scratch(std::env::temp_dir().join(format!("spillway-settings-exe-{}", std::process::id())));
         let _ = std::fs::remove_dir_all(&scratch.0);
         let (data, out) = (scratch.0.join("data"), scratch.0.join("out"));
@@ -1166,7 +1121,6 @@ throw "no enabled element: $Name"
             assert!(std::fs::metadata(&p).unwrap().len() > 1000, "{name} 太小");
         };
         let press = |name: &str| drop(powershell(&act, &["press", TITLE, name], ""));
-        let dialog = |title: &str, id: &str, file: &Path| drop(powershell(&act, &["dialog", TITLE, title, id], file.to_str().unwrap()));
 
         // T5:設定頁(只檢視,不套用登入啟動)
         powershell(&act, &["maximize", TITLE, ""], "");
@@ -1195,28 +1149,8 @@ throw "no enabled element: $Name"
         wait("恢復", || v1_status(port) != 503);
         walk("恢復");
 
-        // T7 匯出:經真實的另存新檔對話框
-        let exported = out.join("l4-export.yaml");
-        press("匯出設定…");
-        dialog("匯出設定", "1001", &exported);
-        wait("匯出檔", || exported.is_file());
-        wait("匯出完成", || walk("匯出後").contains("已匯出到"));
-        assert_eq!(std::fs::read_to_string(&exported).unwrap(), settings::export(&conn).unwrap());
-
-        // T7 匯入:預覽並截圖,取消後資料不變
-        let incoming = out.join("l4-import.yaml");
-        std::fs::write(&incoming, "version: 1\ndeployments:\n  - {id: l4-new, model_name: m, kind: api, provider: openai, model: x}\n").unwrap();
-        press("匯入設定…");
-        press("瀏覽…");
-        dialog("匯入設定", "1148", &incoming);
-        wait("選好檔案", || walk("選檔後").contains("l4-import.yaml"));
-        press("預覽匯入");
-        wait("預覽", || walk("預覽").contains("\"新增\""));
-        shot("import-preview.png");
-        press("取消匯入");
-        let ids: i64 = conn.query_row("SELECT COUNT(*) FROM deployments", [], |r| r.get(0)).unwrap();
-        assert_eq!(ids, 1, "預覽與取消不寫入");
-
+        // T7 匯出與匯入的真實檔案對話框不自動操作:WM_SETTEXT 只改顯示、對話框仍以預設檔名存到上次的資料夾;
+        // 鍵盤輸入會落到前景的其他視窗(2026-12-15 L4)。改由擁有者手動驗收,步驟見 CHG。
         drop(app.0.stdin.take());
         let mut code = None;
         wait("程式結束", || {
