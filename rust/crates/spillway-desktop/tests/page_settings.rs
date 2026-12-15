@@ -987,32 +987,48 @@ if ($Action -eq "maximize") {
   exit 0
 }
 if ($Action -eq "dialog") {
+  # UIA 的 ValuePattern.SetValue 對檔案對話框的檔名欄會逾時(2026-12-14 L4),改用 Win32 訊息:
+  # 以控制項 id 找檔名欄(ComboBox 時用其中的 Edit),WM_SETTEXT 填入,再對對話框 PostMessage WM_COMMAND IDOK。
+  Add-Type -TypeDefinition @"
+using System; using System.Runtime.InteropServices; using System.Text; using System.Collections.Generic;
+public static class W {
+  public delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr p, EnumProc f, IntPtr l);
+  [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr h);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, string l);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  public static string Cls(IntPtr h) { var sb = new StringBuilder(128); GetClassName(h, sb, 128); return sb.ToString(); }
+  public static List<IntPtr> Kids(IntPtr p) { var all = new List<IntPtr>(); EnumChildWindows(p, (h, l) => { all.Add(h); return true; }, IntPtr.Zero); return all; }
+  public static IntPtr Field(IntPtr dlg, int id) {
+    foreach (var h in Kids(dlg)) {
+      if (GetDlgCtrlID(h) != id) continue;
+      var c = Cls(h);
+      if (c == "Edit") return h;
+      if (c.StartsWith("ComboBox")) foreach (var k in Kids(h)) if (Cls(k) == "Edit") return k;
+    }
+    return IntPtr.Zero;
+  }
+  public static string Dump(IntPtr dlg) { var sb = new StringBuilder(); foreach (var h in Kids(dlg)) sb.Append(GetDlgCtrlID(h)).Append(':').Append(Cls(h)).Append(' '); return sb.ToString(); }
+}
+"@
   $value = [Console]::In.ReadToEnd()
   for ($i = 0; $i -lt 80; $i++) {
     $dlg = $AE::RootElement.FindFirst($S::Children, (Named $Name))
     if (-not $dlg) { $dlg = $win.FindFirst($S::Children, (Named $Name)) }
     if ($dlg) {
-      $p = $null
-      $edits = $dlg.FindAll($S::Descendants, (New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)))
-      # 新式對話框的檔名欄為 $Id(另存 1001、開啟 1148);舊式為 1152;都沒有時用第一個可填的 Edit
-      $ordered = @($edits | Where-Object { @($Id, "1152") -contains $_.Current.AutomationId }) + @($edits)
-      foreach ($el in $ordered) {
-        $q = $null
-        if ($el.Current.IsEnabled -and $el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$q) -and -not $q.Current.IsReadOnly) { $p = $q; break }
-      }
-      if ($i -eq 79) { [Console]::Error.WriteLine("edits: " + (@($edits | ForEach-Object { $_.Current.AutomationId }) -join ",")) }
-      $ok = $dlg.FindFirst($S::Descendants, (ById "1"))
-      if ($p -and $ok) {
-        $p.SetValue($value)
-        $ok.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+      $h = [IntPtr]$dlg.Current.NativeWindowHandle
+      $edit = [W]::Field($h, [int]$Id)
+      if ($edit -eq [IntPtr]::Zero) { $edit = [W]::Field($h, 1152) }
+      if ($edit -ne [IntPtr]::Zero) {
+        [void][W]::SendMessage($edit, 0x000C, [IntPtr]::Zero, $value)
+        [void][W]::PostMessage($h, 0x0111, [IntPtr]1, [IntPtr]::Zero)
         exit 0
       }
+      if ($i -eq 79) { [Console]::Error.WriteLine("controls: " + [W]::Dump($h)) }
     }
     Start-Sleep -Milliseconds 250
   }
-  $names = @($AE::RootElement.FindAll($S::Children, [System.Windows.Automation.Condition]::TrueCondition) | Where-Object { $_.Current.ClassName -eq "#32770" } | ForEach-Object { "[" + $_.Current.Name + "]" }) -join " "
-  $kids = @($win.FindAll($S::Children, [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { "[" + $_.Current.Name + "|" + $_.Current.ClassName + "]" }) -join " "
-  [Console]::Error.WriteLine("top: $names / main: $kids")
   throw "file dialog not ready"
 }
 $cond = Named $Name
