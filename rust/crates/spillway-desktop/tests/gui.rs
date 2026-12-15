@@ -13,7 +13,7 @@ use spillway_desktop::gateway::{Gateway, GatewayConfig, GatewayHost};
 use spillway_desktop::pages::PageContext;
 use spillway_desktop::settings::SettingsFile;
 use spillway_desktop::view::GatewayStatus;
-use spillway_desktop::{MainWindow, apply_status, wire, wire_full};
+use spillway_desktop::{MAIN_WINDOW_TITLE, MainWindow, apply_status, bring_to_front, wire, wire_full};
 
 fn home(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("spillway-desktop-gui-{tag}-{}", std::process::id()));
@@ -165,4 +165,37 @@ fn gateway_menu_pauses_resumes_and_restarts() {
     assert!(!ui.get_gateway_paused());
     gw.shutdown();
     std::fs::remove_dir_all(&d).ok();
+}
+
+/// CHG-20261208-03 T2 L2:隱藏時顯示;最小化時還原;最大化狀態保留;已在前面時不改狀態。
+#[test]
+fn bring_to_front_shows_restores_and_keeps_maximized() {
+    let (ui, _prefs, d) = setup("front");
+    let w = ui.window();
+
+    ui.hide().unwrap();
+    assert!(!w.is_visible());
+    bring_to_front(&ui);
+    assert!(w.is_visible() && !w.is_minimized(), "隱藏時要顯示");
+
+    w.set_minimized(true);
+    assert!(w.is_minimized());
+    bring_to_front(&ui);
+    assert!(w.is_visible() && !w.is_minimized(), "最小化時要還原");
+
+    w.set_maximized(true);
+    w.set_minimized(true);
+    bring_to_front(&ui);
+    assert!(!w.is_minimized() && w.is_maximized(), "最大化狀態要保留");
+
+    bring_to_front(&ui);
+    assert!(w.is_visible() && !w.is_minimized() && w.is_maximized(), "已在前面時不改狀態");
+    std::fs::remove_dir_all(&d).ok();
+}
+
+/// 找自己的視窗靠標題:常數要和 `ui/main.slint` 一致。
+#[test]
+fn main_window_title_constant_matches_slint() {
+    let slint = include_str!("../ui/main.slint");
+    assert!(slint.contains(&format!("title: \"{MAIN_WINDOW_TITLE}\";")), "MAIN_WINDOW_TITLE 與 main.slint 不一致");
 }
