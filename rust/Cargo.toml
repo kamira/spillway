@@ -20,7 +20,7 @@ spillway-platform = { path = "crates/spillway-platform" }
 tokio = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync", "io-util"] }
 axum = "=0.8.9"
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 # 不開 load_extension、buildtime_bindgen(AM-16)
 rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled"] }
 clap = { version = "=4.6.9", features = ["derive"] }
