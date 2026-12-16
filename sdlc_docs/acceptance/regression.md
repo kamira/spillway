@@ -102,8 +102,8 @@ R1 與 R2 合起來就是 CHG-20261030-02 的本機閘(`python -m pytest -q && p
 | R86 | `cargo test -p spillway-desktop --test page_members --target x86_64-pc-windows-gnu --offline --locked`(在 `rust/`,WSL 交叉建置、Windows 執行;只用暫存 `SPILLWAY_HOME` 與假的認證儲存) | exit 0;0 failed(ACC-20261207-01 時 48 passed、1 ignored);輸出沒有 `sk-test` | D-2 成員頁:新增、編輯、停用、刪除與確認對話框;憑證三種方式與金鑰輸入清除;認證管理員帳號只差大小寫時擋下、殘留項目不被採用;一般欄位貼上金鑰時擋下且不回顯;千分位逗號;提交失敗時的告知;對話框後方不可操作(`rust/crates/spillway-desktop/tests/page_members.rs`) | ACC-20261207-01 | rust、desktop、members、安全 |
 | R87 | `cargo test -p spillway-desktop --test page_members --target x86_64-pc-windows-gnu --offline --locked -- --ignored real_exe_select_replace_key_disable_and_delete`(在 `rust/`;需要 Windows 互動式工作階段,會操作畫面並在真實認證管理員建立 `spillway-test-<隨機>` 項目後清除,執行前先取得擁有者同意) | exit 0;`artifacts/chg-20261207-01/` 的截圖與 `artifacts/chg-20261207-01/uia-walk.txt` 非空;走訪紀錄與資料目錄的 `sk-test` 命中 0;結束後認證管理員沒有 `spillway-test-` 項目 | 真實桌面執行檔的成員頁:選取、更換金鑰後讀回比對、停用、刪除並確認資料庫 | ACC-20261207-01 | rust、desktop、members、安全 |
 | R97 | `cargo test -p spillway-core --test store_log_sink --offline --locked` 與 `cargo test -p spillway-rs --test serve_logs --offline --locked`(在 `rust/`,WSL 原生;只用暫存資料目錄) | exit 0;0 failed | ACC-20261216-01 | 日誌、閘道 |
-| R98 | `cargo test -p spillway-desktop --test headless_logs --target x86_64-pc-windows-gnu --offline --locked`(在 `rust/`,WSL 交叉建置、Windows 執行;需要同一 target 目錄下的 `spillway-desktop.exe`) | exit 0;0 failed | ACC-20261216-01 | 日誌、桌面 |
-| R99 | `python -m pytest tests/unit/test_local_gate_script.py -q`(WSL,`.venv`) | exit 0;4 passed | ACC-20261216-01 | 本機閘 |
+| R98 | `cargo test -p spillway-desktop --test headless_logs --target x86_64-pc-windows-gnu --offline --locked`(在 `rust/`,WSL 交叉建置、Windows 執行;需要同一 target 目錄下已建好的 spillway-desktop 執行檔) | exit 0;0 failed | ACC-20261216-01 | 日誌、桌面 |
+| R99 | `python -m pytest tests/unit/test_local_gate_script.py -q`(WSL,專案的 venv) | exit 0;4 passed | ACC-20261216-01 | 本機閘 |
 
 ## Interaction spec(M2)
 
