@@ -335,6 +335,112 @@ pub fn recent_activity(conn: &Connection, since_24h: &str, since_7d: &str) -> ru
     st.query_map([since_24h, since_7d], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?.collect()
 }
 
+// ================================================================ 總覽的彙總(CHG-20261216-02 T1;spec 10.4)
+
+/// 趨勢線的一個本機日。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Day {
+    /// 本機日期 `YYYY-MM-DD`。
+    pub date: String,
+    /// 帳本列數,不含沒有送出的 `skipped_precheck`(決策 D1)。
+    pub requests: i64,
+    /// `cost_usd` 的和,NULL 不計。
+    pub cost: f64,
+    /// 當日有 `cost_usd` 不為 NULL 的列。
+    pub has_cost: bool,
+    /// 當日有 `quota_exhausted` 或 `rate_limited` 的列(曾進入冷卻,spec 10.4.4)。
+    pub cooled: bool,
+}
+
+/// 一個成員近 7 個本機日的用量,由舊到新,最後一天為當日。
+#[derive(Debug, Clone, PartialEq)]
+pub struct DailyUsage {
+    pub deployment_id: String,
+    pub days: Vec<Day>,
+}
+
+/// 各成員(含已刪除的成員,不含沒有成員的列)近 7 個本機日的每日用量,依 id 排序;只列 7 日內有紀錄的成員,
+/// 無資料的日子補 0(spec 10.4.1、10.4.3、10.4.6)。範圍同 `period_since(Last7Days)` 起、明日本機 0 時止。
+pub fn daily_usage(conn: &Connection, now: i64) -> rusqlite::Result<Vec<DailyUsage>> {
+    let now_s = utc(now);
+    let dates: Vec<String> = (0..7)
+        .rev()
+        .map(|back| conn.query_row("SELECT date(?1, 'localtime', ?2)", (&now_s, format!("-{back} days")), |r| r.get(0)))
+        .collect::<rusqlite::Result<_>>()?;
+    let since = period_since(conn, now, Period::Last7Days)?;
+    let until: String = conn.query_row(
+        "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', ?1, 'localtime', 'start of day', '+1 day', 'utc')",
+        [&now_s],
+        |r| r.get(0),
+    )?;
+    let mut st = conn.prepare(
+        "SELECT deployment_id, date(ts, 'localtime'), \
+         SUM(CASE WHEN status != 'skipped_precheck' THEN 1 ELSE 0 END), COALESCE(SUM(cost_usd), 0.0), \
+         MAX(cost_usd IS NOT NULL), MAX(status IN ('quota_exhausted', 'rate_limited')) \
+         FROM usage_ledger WHERE deployment_id IS NOT NULL AND ts >= ?1 AND ts < ?2 \
+         GROUP BY 1, 2 ORDER BY 1, 2",
+    )?;
+    let mut out: Vec<DailyUsage> = Vec::new();
+    let rows = st.query_map([&since, &until], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, f64>(3)?, r.get::<_, bool>(4)?, r.get::<_, bool>(5)?))
+    })?;
+    for row in rows {
+        let (id, date, requests, cost, has_cost, cooled) = row?;
+        if out.last().is_none_or(|u| u.deployment_id != id) {
+            let days = dates
+                .iter()
+                .map(|d| Day { date: d.clone(), requests: 0, cost: 0.0, has_cost: false, cooled: false })
+                .collect();
+            out.push(DailyUsage { deployment_id: id, days });
+        }
+        let u = out.last_mut().expect("剛放入");
+        if let Some(day) = u.days.iter_mut().find(|d| d.date == date) {
+            *day = Day { date, requests, cost, has_cost, cooled };
+        }
+    }
+    Ok(out)
+}
+
+/// 總覽的摘要卡(決策 C1)。請求數只算現存成員、不含 `skipped_precheck`,與 `quota::member_quota_rows` 的 `requests_24h` 同口徑。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Summary {
+    /// 滾動 24 小時(`now − 24h` 起)。
+    pub requests_24h: i64,
+    /// 前一個 24 小時(`now − 48h` 含、`now − 24h` 不含)。
+    pub requests_prev_24h: i64,
+    /// 現存 `api` 成員自本機今日 0 時起的花費,不分結果,NULL 不計(與 D-6 系統匣的「今日 API 花費」同定義)。
+    pub api_spend_today: f64,
+    /// 同上,自本機本月 1 日 0 時起。
+    pub api_spend_month: f64,
+    /// 近 24 小時 `api` 成員的請求數。
+    pub overflow_api: i64,
+    /// 近 24 小時 `local` 成員的請求數。
+    pub overflow_local: i64,
+}
+
+pub fn summary(conn: &Connection, now: i64) -> rusqlite::Result<Summary> {
+    let since_24h = utc(now.saturating_sub(DAY));
+    let since_48h = utc(now.saturating_sub(2 * DAY));
+    let (requests_24h, requests_prev_24h, overflow_api, overflow_local) = conn.query_row(
+        "SELECT COALESCE(SUM(l.ts >= ?1), 0), COALESCE(SUM(l.ts < ?1), 0), \
+         COALESCE(SUM(l.ts >= ?1 AND d.kind = 'api'), 0), COALESCE(SUM(l.ts >= ?1 AND d.kind = 'local'), 0) \
+         FROM usage_ledger l JOIN deployments d ON d.id = l.deployment_id \
+         WHERE l.ts >= ?2 AND l.status != 'skipped_precheck'",
+        [&since_24h, &since_48h],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )?;
+    let (api_spend_today, api_spend_month) = conn.query_row(
+        "SELECT COALESCE(SUM(CASE WHEN l.ts >= strftime('%Y-%m-%dT%H:%M:%SZ', ?1, 'localtime', 'start of day', 'utc') \
+                                  THEN l.cost_usd END), 0.0), \
+                COALESCE(SUM(l.cost_usd), 0.0) \
+         FROM usage_ledger l JOIN deployments d ON d.id = l.deployment_id \
+         WHERE d.kind = 'api' AND l.ts >= strftime('%Y-%m-%dT%H:%M:%SZ', ?1, 'localtime', 'start of month', 'utc')",
+        [utc(now)],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok(Summary { requests_24h, requests_prev_24h, api_spend_today, api_spend_month, overflow_api, overflow_local })
+}
+
 /// 匯出的列數上限(spec 9.2.6)。
 pub const CSV_MAX_ROWS: i64 = 100_000;
 
