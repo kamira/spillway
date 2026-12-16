@@ -195,7 +195,7 @@ export component OverviewTable inherits Rectangle {
                             height: 6px;
                             y: (parent.height - 6px) / 2;
                             border-radius: 3px;
-                            background: Theme.hover;
+                            background: Theme.line;
                             clip: true;
                             Rectangle {
                                 x: 0;
@@ -242,6 +242,16 @@ export component OverviewTable inherits Rectangle {
                                 stroke-width: 1.5px;
                             }
 
+                            Rectangle {
+                                x: 2px + r.today.x * 1px - 2.5px;
+                                y: 2px + r.today.y * 1px - 2.5px;
+                                width: 5px;
+                                height: 5px;
+                                border-radius: 2.5px;
+                                background: Theme.accent-dark;
+                            }
+
+                            // 冷卻菱形畫在當日點之上(當日也冷卻時仍看得到)
                             if r.cooled != "": Path {
                                 x: 2px;
                                 y: 2px;
@@ -251,14 +261,6 @@ export component OverviewTable inherits Rectangle {
                                 viewbox-height: 22;
                                 commands: r.cooled;
                                 fill: Theme.danger;
-                            }
-                            Rectangle {
-                                x: 2px + r.today.x * 1px - 2.5px;
-                                y: 2px + r.today.y * 1px - 2.5px;
-                                width: 5px;
-                                height: 5px;
-                                border-radius: 2.5px;
-                                background: Theme.accent-dark;
                             }
                         }
 

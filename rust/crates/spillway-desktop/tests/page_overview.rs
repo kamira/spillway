@@ -641,3 +641,60 @@ fn every_scenario_has_one_test() {
     assert!(!want.is_empty());
     assert_eq!(got, want);
 }
+
+// ================================================================ 驗收操作 (3) 的資料(手動執行)
+
+/// 在 Windows 暫存目錄建立驗收用的資料目錄(現在時間為實際時間,不碰真實資料):
+/// `spillway-accept-chg-20261216-02\ac23`:AC-23 的成員 A(每日花費、第 3 天冷卻)、B(訂閱 CLI,花費皆 NULL)、
+/// C(冷卻中)、L(local);`...\bulk`:另加 100 個成員與 10,000 列帳本(NFR-2 量級,量測一次更新的時間)。
+/// 執行:`cargo test -p spillway-desktop --test page_overview -- --ignored --exact seed_acceptance_data`
+#[test]
+#[ignore = "手動執行:建立驗收資料"]
+fn seed_acceptance_data() {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let root = std::env::temp_dir().join("spillway-accept-chg-20261216-02");
+    let _ = std::fs::remove_dir_all(&root);
+    for (name, bulk) in [("ac23", false), ("bulk", true)] {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let c = db::open(&dir.join(db::DB_FILENAME)).unwrap();
+        let s = OffsetDateTime::parse(&ledger::period_since(&c, now, Period::Last7Days).unwrap(), &Rfc3339).unwrap().unix_timestamp();
+        let at = |k: i64, h: i64| (s + k * DAY + h * HOUR).min(now - 60);
+        member(&c, "A", "api");
+        member(&c, "B", "cli");
+        member(&c, "C", "api");
+        member(&c, "L", "local");
+        c.execute("UPDATE deployments SET model_name = 'codex-cli' WHERE id = 'B'", []).unwrap();
+        c.execute("INSERT INTO budgets (deployment_id, type, limit_amount, window) VALUES ('A', 'usd', 50.0, 'monthly')", []).unwrap();
+        for k in 0..7 {
+            add(&c, at(k, 2), "A", "ok", Some(0.8 + 0.3 * k as f64));
+            for j in 0..(k % 3 + 1) {
+                add(&c, at(k, 3 + j), "B", "ok", None);
+            }
+            add(&c, at(k, 4), "L", "ok", None);
+        }
+        add(&c, at(2, 5), "A", "quota_exhausted", None);
+        add(&c, now - 120, "A", "skipped_precheck", None);
+        add(&c, now - 600, "C", "rate_limited", None);
+        cool(&c, "C", now + 2 * HOUR, "rate_limited");
+        if bulk {
+            for i in 0..100 {
+                member(&c, &format!("m{i:03}"), ["api", "cli", "local"][i % 3]);
+            }
+            let tx = c.unchecked_transaction().unwrap();
+            for n in 0..10_000_i64 {
+                let id = format!("m{:03}", n % 100);
+                tx.execute(
+                    "INSERT INTO usage_ledger (ts, deployment_id, status, cost_usd) VALUES (?1, ?2, 'ok', ?3)",
+                    (ledger::utc(now - 60 - n * 60), id, (n % 2 == 0).then_some(0.01)),
+                )
+                .unwrap();
+            }
+            tx.commit().unwrap();
+            let t = Instant::now();
+            page::load(&c, now).unwrap();
+            println!("bulk load: {:?}", t.elapsed());
+        }
+    }
+    println!("SPILLWAY_HOME={}", root.join("ac23").display());
+}

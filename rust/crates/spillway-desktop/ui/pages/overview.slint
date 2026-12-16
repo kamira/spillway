@@ -150,7 +150,8 @@ export component OverviewPage inherits Rectangle {
                             padding-left: 12px;
                             spacing: 10px;
                             Text {
-                                text: "⚠";
+                                text: "\u{E7BA}";
+                                font-family: Theme.icons;
                                 color: #9d5d00;
                                 vertical-alignment: center;
                             }
@@ -207,7 +208,9 @@ export component OverviewPage inherits Rectangle {
                                     OverviewApi.dismiss-infobar();
                                 }
                                 Text {
-                                    text: "✕";
+                                    text: "\u{E711}";
+                                    font-family: Theme.icons;
+                                    font-size: 10px;
                                     color: Theme.ink;
                                     horizontal-alignment: center;
                                     vertical-alignment: center;
