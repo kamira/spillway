@@ -17,6 +17,8 @@ use std::sync::{Arc, mpsc};
 
 use slint::ComponentHandle;
 use spillway_core::dirs::{DirInputs, data_dir};
+use spillway_core::store::log_sink::{LogSink, database_failure};
+use spillway_core::store::logs::{LogEvent, LogPolicy, LogWriter};
 use spillway_core::{LockError, db, lock_data_dir};
 use spillway_desktop::data::{DataService, event_loop_dispatch};
 use spillway_desktop::gateway::{GRACE, Gateway, GatewayConfig, GatewayHost, Notify, SESSION_END_LIMIT, end_session};
@@ -30,6 +32,8 @@ const TITLE: &str = "Spillway";
 const EXIT_LOCKED: i32 = 1;
 const EXIT_USAGE: i32 = 2;
 const EXIT_STARTUP: i32 = 3;
+/// 結束前等日誌寫完的上限(不拖延結束)。
+const LOG_FLUSH: std::time::Duration = std::time::Duration::from_millis(500);
 
 #[derive(Default)]
 struct Args {
@@ -98,23 +102,37 @@ fn real_main() -> i32 {
             return EXIT_LOCKED;
         }
     };
+    // 日誌(CHG-20261216-01):取得鎖之後才開(同一資料目錄只有一個寫入端);開不起來時不寫日誌,其餘照常
+    let log = LogWriter::open(&dir, LogPolicy::default()).map_or_else(|_| LogSink::disabled(), LogSink::start);
     let db_path = dir.join(db::DB_FILENAME);
     if let Err(e) = db::open(&db_path) {
+        log.send(LogEvent::DatabaseFailed { kind: database_failure(&e) });
+        log.flush(LOG_FLUSH);
         report(h, &format!("啟動失敗:{e}"));
         return EXIT_STARTUP;
     }
+    log.send(LogEvent::DatabaseChecked { schema_version: db::SCHEMA_VERSION as u32 });
     let prefs = SettingsFile::load(&dir);
-    let cfg = GatewayConfig { db_path, data_dir: dir.clone(), port: args.port.unwrap_or(prefs.values.port), grace: GRACE };
-    if h {
-        return headless(cfg);
-    }
-    match gui(cfg, &dir, prefs, args.autostart, args.test_exit_on_stdin_eof) {
-        Ok(()) => 0,
-        Err(e) => {
-            report(false, &format!("無法建立視窗:{e}"));
-            EXIT_STARTUP
+    let cfg = GatewayConfig {
+        db_path,
+        data_dir: dir.clone(),
+        port: args.port.unwrap_or(prefs.values.port),
+        grace: GRACE,
+        log: log.clone(),
+    };
+    let code = if h {
+        headless(cfg)
+    } else {
+        match gui(cfg, &dir, prefs, args.autostart, args.test_exit_on_stdin_eof) {
+            Ok(()) => 0,
+            Err(e) => {
+                report(false, &format!("無法建立視窗:{e}"));
+                EXIT_STARTUP
+            }
         }
-    }
+    };
+    log.flush(LOG_FLUSH);
+    code
 }
 
 fn headless(cfg: GatewayConfig) -> i32 {
