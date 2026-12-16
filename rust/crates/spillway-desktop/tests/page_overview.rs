@@ -247,7 +247,7 @@ impl App {
         let (tx, rx) = mpsc::channel::<GatewayStatus>();
         let tx = Mutex::new(tx);
         let gateway = with_gateway.then(|| {
-            let cfg = GatewayConfig { db_path: path.clone(), data_dir: dir.clone(), port: 0, grace: Duration::from_secs(5) };
+            let cfg = GatewayConfig { db_path: path.clone(), data_dir: dir.clone(), port: 0, grace: Duration::from_secs(5), log: spillway_core::store::log_sink::LogSink::disabled() };
             GatewayHost::start(cfg, Arc::new(move |s| drop(tx.lock().unwrap().send(s))))
         });
         let ui = MainWindow::new().unwrap();

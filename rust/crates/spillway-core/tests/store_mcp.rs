@@ -136,6 +136,9 @@ fn catalog_has_four_sections_and_only_mcp() {
     for k in ["http", "tool", "sdk_transport"] {
         assert!(!c["errors"][k].as_array().unwrap().is_empty(), "{k}");
     }
+    let paused: Vec<_> = c["errors"]["http"].as_array().unwrap().iter().filter(|e| e["code"] == "gateway_paused").collect();
+    assert_eq!(paused.len(), 1, "CHG-20261216-01 F6:介面參考列出暫停時的錯誤碼");
+    assert_eq!(paused[0]["status"], 503);
     let text = c.to_string();
     assert!(!text.contains("/api/") && !text.contains("/v1"), "只列 MCP 介面(AC-22)");
     drop(conn);
@@ -191,7 +194,10 @@ fn cross_matches_python_output() {
     assert!(catalogs.len() >= 4);
     for (group, w) in catalogs {
         // stdio 的執行檔名稱是允許差異(spec 15.11):兩側用同一個名稱比對其餘內容
-        assert_eq!(&mcp::catalog(&conn, group, port, "spillway").unwrap(), w, "{group}");
+        let mut got = mcp::catalog(&conn, group, port, "spillway").unwrap();
+        // 僅 Rust 版的錯誤碼(CHG-20261216-01 決策 7):Python 版沒有暫停,比對前移除
+        got["errors"]["http"].as_array_mut().unwrap().retain(|e| e["code"] != "gateway_paused");
+        assert_eq!(&got, w, "{group}");
     }
 }
 
