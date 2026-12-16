@@ -223,3 +223,44 @@ fn clear_cooldowns_removes_only_listed_members() {
     let ledger_rows: i64 = d.query_row("SELECT COUNT(*) FROM usage_ledger", [], |r| r.get(0)).unwrap();
     assert_eq!((budgets, ledger_rows), (1, 1), "額度設定與帳本不變");
 }
+
+/// T3 L2:Python 版建立的資料庫(`tests/parity/test_cross_overview.py` 呼叫;單獨執行時缺環境變數會失敗)。
+/// 比對 `daily_usage`、`summary` 與預期值後,清除成員 a 的冷卻,由 Python 版重新啟動後確認。
+#[test]
+#[ignore = "由 tests/parity/test_cross_overview.py 呼叫"]
+fn cross_reads_python_overview() {
+    let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("缺環境變數 {k}"));
+    let conn = db::open(std::path::Path::new(&var("SPILLWAY_CROSS_DB"))).unwrap();
+    let now = unix(&var("SPILLWAY_CROSS_NOW"));
+    let want: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(var("SPILLWAY_CROSS_EXPECT")).unwrap()).unwrap();
+    let close = |a: f64, b: f64| (a - b).abs() <= 1e-9 * b.abs().max(1.0); // 兩側的 SQLite 版本不同,SUM 的最後一位可能不同
+
+    let got = ledger::daily_usage(&conn, now).unwrap();
+    let wd = want["daily"].as_array().unwrap();
+    assert_eq!(got.iter().map(|u| u.deployment_id.as_str()).collect::<Vec<_>>(),
+               wd.iter().map(|w| w["id"].as_str().unwrap()).collect::<Vec<_>>());
+    for (u, w) in got.iter().zip(wd) {
+        let days = w["days"].as_array().unwrap();
+        assert_eq!(u.days.len(), days.len());
+        for (d, w) in u.days.iter().zip(days) {
+            let at = format!("{} {}", u.deployment_id, d.date);
+            assert_eq!(d.date, w["date"].as_str().unwrap(), "{at}");
+            assert_eq!(d.requests, w["requests"].as_i64().unwrap(), "{at} requests");
+            assert!(close(d.cost, w["cost"].as_f64().unwrap()), "{at} cost {} != {}", d.cost, w["cost"]);
+            assert_eq!(d.has_cost, w["has_cost"].as_bool().unwrap(), "{at} has_cost");
+            assert_eq!(d.cooled, w["cooled"].as_bool().unwrap(), "{at} cooled");
+        }
+    }
+
+    let s = ledger::summary(&conn, now).unwrap();
+    let ws = &want["summary"];
+    let int = |k: &str| ws[k].as_i64().unwrap();
+    assert_eq!(
+        (s.requests_24h, s.requests_prev_24h, s.overflow_api, s.overflow_local),
+        (int("requests_24h"), int("requests_prev_24h"), int("overflow_api"), int("overflow_local"))
+    );
+    assert!(close(s.api_spend_today, ws["api_spend_today"].as_f64().unwrap()), "today {}", s.api_spend_today);
+    assert!(close(s.api_spend_month, ws["api_spend_month"].as_f64().unwrap()), "month {}", s.api_spend_month);
+
+    members::clear_cooldowns(&conn, &["a"]).unwrap();
+}
