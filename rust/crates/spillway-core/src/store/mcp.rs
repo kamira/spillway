@@ -521,6 +521,8 @@ fn http_errors() -> Value {
             "缺少或錯誤的 Authorization: Bearer token,或尚未產生 token;帶 WWW-Authenticate: Bearer"
         ),
         e("shutting_down", 503, "閘道停機中或尚未啟動完成"),
+        // 僅 Rust 版(CHG-20261216-01 決策 7):桌面閘道的暫停(CHG-20261208-02);Python 版凍結、沒有暫停
+        e("gateway_paused", 503, "桌面程式的閘道已暫停;在 Spillway 恢復閘道後再試"),
         e("not_found", 404, "群組端點不存在(群組名不是既有群組也不是 all)"),
     ])
 }

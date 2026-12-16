@@ -93,7 +93,7 @@ export component RoutesBody inherits Rectangle {
         running: false;
         triggered => {
             self.running = false;
-            content.viewport-y = min(0px, content.visible-height - content.viewport-height);
+            content.content-y = min(0px, content.visible-height - content.content-height);
         }
     }
 

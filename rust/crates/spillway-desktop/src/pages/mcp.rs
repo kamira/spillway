@@ -195,7 +195,7 @@ impl PageController for McpController {
 
     fn on_gateway_status(&self, ui: &MainWindow, status: &GatewayStatus) {
         let port = match status {
-            GatewayStatus::Running { addr } => Some(addr.port()),
+            GatewayStatus::Running { addr } | GatewayStatus::Paused { addr } => Some(addr.port()),
             _ => None,
         };
         self.inner.running_port.set(port);

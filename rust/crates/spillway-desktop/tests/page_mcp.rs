@@ -224,6 +224,15 @@ fn running_gateway_port_is_used() {
 }
 
 #[test]
+fn paused_gateway_port_is_still_the_one_in_use() {
+    // CHG-20261216-01 決策 6:暫停時仍監聽同一個位址,不得退回 desktop.json 的埠號
+    let fx = Fx::new("paused", SEED);
+    let paused = GatewayStatus::Paused { addr: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 9555) };
+    fx.ctl.on_gateway_status(&fx.ui, &paused);
+    assert!(fx.api().get_content().contains("http://127.0.0.1:9555/mcp/all"));
+}
+
+#[test]
 fn deleted_group_falls_back_to_all() {
     let fx = Fx::new("deleted", SEED);
     fx.group("research");

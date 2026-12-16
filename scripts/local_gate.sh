@@ -4,7 +4,11 @@
 #   SPILLWAY_PARITY_CMD_B=<Rust 版 spillway-rs 路徑> scripts/local_gate.sh
 #
 # 必須前景執行(含 SIGINT 類測試,不可放到背景);全程超過 10 分鐘。任一段失敗就以非 0 結束,但每一段都會跑完並回報。
-# 終端輸出只有測試 id、狀態與計數,不轉印失敗內容(可能含秘密;spec 15.10.4);要看細節時單獨重跑該測試。
+# 終端輸出只有測試 id、狀態與計數,不轉印失敗內容(可能含秘密;spec 15.10.4)。pytest 段失敗時,失敗內容(--tb=short)
+# 寫到 artifacts/gate/<sha>-failures.log(權限 600,artifacts/ 不進 git;CHG-20261216-01 決策 9 (d)),不印到終端。
+#
+# 環境(CHG-20261216-01 決策 9):本腳本自己設 PATH(~/.cargo/bin)、RUSTUP_AUTO_INSTALL=0、PYTHONPATH;
+# SPILLWAY_PARITY_CMD_B 的執行檔轉成絕對路徑;SIGINT 被忽略(例如以 nohup 或 & 放到背景)時拒絕執行,結束碼 2。
 #
 # 第二實作(DIR-5 規則 5 (c)):未設 SPILLWAY_PARITY_CMD_B、或其執行檔不存在、不可執行,判失敗(結束碼 1),不得略過。
 # 第一側(Python)各段看不到 SPILLWAY_PARITY_CMD_B 與 SPILLWAY_CMD;需要第二實作的段落(skeleton、cross-open、Rust 側)明確帶入。
@@ -14,6 +18,14 @@
 # 跑閘時不要同時跑其他重負載(建置、其他專案的容器或測試)。
 
 set -u
+
+# SIGINT 被忽略時,含 Ctrl+C 的測試結論不可信(12-14 背景啟動的教訓);SigIgn 的位元 1 是 SIGINT
+sigign=$(awk '/^SigIgn:/{print $2}' /proc/$$/status 2>/dev/null)
+if [ -n "$sigign" ] && (( (16#$sigign & 2) != 0 )); then
+  echo "local_gate: SIGINT 被忽略(SigIgn=$sigign);請以前景或 setsid -f 執行,不要用 nohup 或 &" >&2
+  exit 2
+fi
+export PATH="$HOME/.cargo/bin:$PATH" RUSTUP_AUTO_INSTALL=0
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd) || exit 2
 cd "$ROOT" || exit 2
@@ -27,16 +39,20 @@ if [ -z "$B" ]; then
   echo "local_gate: 未設 SPILLWAY_PARITY_CMD_B(Rust 版執行檔);雙實作閘不得略過(DIR-5 規則 5 (c))" >&2
   exit 1
 fi
-read -r B_EXE _ <<<"$B"
+read -r B_EXE B_ARGS <<<"$B"
 if [ ! -f "$B_EXE" ] || [ ! -x "$B_EXE" ]; then
   echo "local_gate: SPILLWAY_PARITY_CMD_B 的執行檔不存在或不可執行:$B_EXE" >&2
   exit 1
 fi
+# 各段的工作目錄不同:轉成絕對路徑(CHG-20261216-01 決策 9 (b))
+B_EXE=$(realpath "$B_EXE") || exit 2
+B="$B_EXE${B_ARGS:+ $B_ARGS}"
 SHA=$(git rev-parse HEAD) || exit 2
 START_STATUS=$(git status --porcelain) || exit 2
 if [ -n "$START_STATUS" ]; then DIRTY=1; else DIRTY=0; fi
 # 報告只來自這一次執行:中途中止或彙整被拒時,不留下同一 commit 的舊結論
-rm -f "artifacts/gate/$SHA.json"
+FAILURES="artifacts/gate/$SHA-failures.log"
+rm -f "artifacts/gate/$SHA.json" "$FAILURES"
 
 export PYTHONPATH="$ROOT/src" LITELLM_LOCAL_MODEL_COST_MAP=True
 for name in SPILLWAY_CMD SPILLWAY_IMPL SPILLWAY_PARITY_CMD_B SPILLWAY_BLACKBOX_GUARD PYTEST_ADDOPTS PYTEST_PLUGINS; do
@@ -56,11 +72,16 @@ record() {  # 段名 種類 結束碼 秒數 結果檔
 }
 
 run_pytest() {  # 段名 pytest 參數...
-  local name=$1 out="$WORK/$1.json" start=$SECONDS rc
+  local name=$1 out="$WORK/$1.json" txt="$WORK/$1.txt" start=$SECONDS rc
   shift
-  # --tb=no -rN:只留進度與總計,失敗內容與 short summary 都不印
-  "$PY" -m pytest -q --tb=no -rN -p no:cacheprovider -p tests.parity.gate_report "--gate-results=$out" "$@" 2>&1 | tail -3
-  rc=${PIPESTATUS[0]}
+  # --tb=short 的完整輸出只寫暫存檔;終端只印最後的總計一行(失敗內容不上終端)
+  "$PY" -m pytest -q --tb=short -rN -p no:cacheprovider -p tests.parity.gate_report "--gate-results=$out" "$@" >"$txt" 2>&1
+  rc=$?
+  tail -n 1 "$txt"
+  if [ "$rc" -ne 0 ]; then
+    mkdir -p artifacts/gate
+    (umask 077; { echo "===== $name(exit=$rc)"; cat "$txt"; } >>"$FAILURES")
+  fi
   record "$name" pytest "$rc" "$((SECONDS - start))" "$out"
 }
 
