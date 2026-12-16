@@ -6,6 +6,7 @@
 - `typecheck`:對 Windows gnu 與 Linux 兩個目標跑 `cargo clippy --workspace --all-targets --offline --locked
   --message-format=json`(Rust 的型別檢查由編譯器完成,clippy 另加常見錯誤樣式),把每則 error 或 warning 的
   compiler-message 轉成 mypy `--output=json` 的格式(一行一個物件,`severity: error`),交給 autopilot 的判讀器。
+  建置目錄為 `CARGO_TARGET_DIR`,沒設時為 `~/cargo-target/spillway`;平行的 worktree 要各設一個(CHG-20261208-02)。
   manifest 層級的 unused-dependency 提示不是 compiler-message,不在報告內(兩個未使用相依已記入 CHG)。
 - `osv`:把 `rust/Cargo.lock` 每個 crates.io 套件送到 OSV(https://api.osv.dev/v1/querybatch,生態系 `crates.io`),
   命中的公告以 pip-audit 的 JSON 格式寫出(`{"dependencies":[{"name","version","vulns":[{"id","description"}]}]}`)。
@@ -32,9 +33,14 @@ OSV_VULN = "https://api.osv.dev/v1/vulns/"
 UA = "spillway-quality/0.1 (governance tooling)"
 
 
+def target_dir() -> str:
+    """建置目錄:有設 `CARGO_TARGET_DIR` 時用它(平行的 worktree 各用各的,不沿用彼此的舊產物),沒設或為空時用預設。"""
+    return os.environ.get("CARGO_TARGET_DIR") or os.path.expanduser("~/cargo-target/spillway")
+
+
 def typecheck(out: Path) -> int:
     env = {**os.environ, "RUSTUP_AUTO_INSTALL": "0",
-           "CARGO_TARGET_DIR": os.path.expanduser("~/cargo-target/spillway"),
+           "CARGO_TARGET_DIR": target_dir(),
            "PATH": os.path.expanduser("~/.cargo/bin") + os.pathsep + os.environ.get("PATH", "")}
     lines: list[str] = []
     for t in TARGETS:

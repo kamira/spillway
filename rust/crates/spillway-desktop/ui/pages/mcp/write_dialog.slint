@@ -1,0 +1,166 @@
+// D-4 寫入專案資料夾(CHG-20261207-03 T5)。mockup:WriteDialog.dc.html。視窗內的覆蓋層;按「寫入」之前不寫任何檔案。
+import { Button, CheckBox, LineEdit, ScrollView } from "std-widgets.slint";
+import { Theme } from "../../theme.slint";
+import { McpApi } from "api.slint";
+
+export component McpWriteDialog inherits Rectangle {
+    background: #00000030;
+    init => {
+        fs.focus();
+    }
+    // 擋住下層的點擊與捲動
+    TouchArea {
+        scroll-event(_) => {
+            return accept;
+        }
+    }
+
+    fs := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Escape && !McpApi.writing {
+                McpApi.cancel();
+                return accept;
+            }
+            return reject;
+        }
+
+        Rectangle {
+            width: min(640px, root.width - 24px);
+            height: min(520px, root.height - 24px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.control-line;
+            border-radius: 6px;
+            drop-shadow-blur: 24px;
+            drop-shadow-offset-y: 8px;
+            drop-shadow-color: #0000002e;
+            accessible-role: groupbox;
+            accessible-label: "寫入專案資料夾";
+            VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+                Text {
+                    text: "寫入專案資料夾";
+                    font-size: 15px;
+                    font-weight: 600;
+                }
+
+                Text {
+                    text: McpApi.dialog-intro;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: "資料夾";
+                        vertical-alignment: center;
+                    }
+
+                    LineEdit {
+                        text: McpApi.folder;
+                        read-only: true;
+                        horizontal-stretch: 1;
+                        accessible-label: "資料夾";
+                    }
+
+                    Button {
+                        text: "瀏覽…";
+                        enabled: !McpApi.writing && !McpApi.busy;
+                        clicked => {
+                            McpApi.browse();
+                        }
+                    }
+                }
+
+                if McpApi.dialog-error != "": Text {
+                    text: McpApi.dialog-error;
+                    color: Theme.danger;
+                    wrap: word-wrap;
+                }
+
+                if McpApi.dialog-notice != "": Text {
+                    text: McpApi.dialog-notice;
+                    color: Theme.warning-ink;
+                    wrap: word-wrap;
+                }
+
+                Text {
+                    text: McpApi.diff-title;
+                    font-size: 12px;
+                    color: Theme.muted;
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    min-height: 60px;
+                    background: #fafafa;
+                    border-width: 1px;
+                    border-color: Theme.line;
+                    border-radius: 4px;
+                    clip: true;
+                    ScrollView {
+                        content-width: max(self.visible-width, lines.preferred-width);
+                        content-height: max(self.visible-height, lines.preferred-height);
+                        lines := VerticalLayout {
+                            alignment: start;
+                            padding-top: 6px;
+                            padding-bottom: 6px;
+                            for l in McpApi.diff: Rectangle {
+                                height: 19px;
+                                background: l.kind == 1 ? Theme.success-bg : l.kind == 2 ? Theme.danger-bg : transparent;
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    Text {
+                                        text: (l.kind == 1 ? "+ " : l.kind == 2 ? "- " : "  ") + l.text;
+                                        font-family: "Cascadia Mono";
+                                        font-size: 12px;
+                                        color: l.kind == 1 ? Theme.success-ink : l.kind == 2 ? Theme.danger : l.kind == 3 ? Theme.muted : Theme.ink;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if McpApi.backup-name != "": CheckBox {
+                    text: "寫入前先備份為 " + McpApi.backup-name;
+                    checked <=> McpApi.backup;
+                    enabled: !McpApi.writing;
+                }
+
+                if McpApi.backup-name != "": Text {
+                    text: "備份是原檔的完整複本,可能含其他服務的金鑰,請勿加入版本控制。";
+                    font-size: 12px;
+                    color: Theme.muted;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    Button {
+                        text: "寫入";
+                        primary: true;
+                        enabled: McpApi.can-confirm;
+                        clicked => {
+                            McpApi.confirm();
+                        }
+                    }
+
+                    Button {
+                        text: "取消";
+                        enabled: !McpApi.writing;
+                        clicked => {
+                            McpApi.cancel();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
