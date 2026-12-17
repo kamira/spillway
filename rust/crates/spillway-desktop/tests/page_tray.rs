@@ -281,7 +281,7 @@ fn open_with(tag: &str, with_data: bool, seed: &str, opts: Opts) -> Tray {
     let (st, status) = mpsc::channel();
     let gateway = opts.gateway.then(|| {
         GatewayHost::start(
-            GatewayConfig { db_path: path.clone(), data_dir: dir.clone(), port: 0, grace: Duration::from_secs(2) },
+            GatewayConfig { db_path: path.clone(), data_dir: dir.clone(), port: 0, grace: Duration::from_secs(2), log: spillway_core::store::log_sink::LogSink::disabled() },
             Arc::new(move |s| {
                 let _ = st.send(s);
             }),

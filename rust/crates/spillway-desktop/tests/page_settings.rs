@@ -89,7 +89,7 @@ impl Setup {
         let gateway = self.gateway_port.map(|port| {
             drop(db::open(&db_path).unwrap());
             GatewayHost::start(
-                GatewayConfig { db_path: db_path.clone(), data_dir: self.dir.clone(), port, grace: Duration::from_secs(2) },
+                GatewayConfig { db_path: db_path.clone(), data_dir: self.dir.clone(), port, grace: Duration::from_secs(2), log: spillway_core::store::log_sink::LogSink::disabled() },
                 Arc::new(move |s| {
                     let _ = st.send(s);
                 }),
