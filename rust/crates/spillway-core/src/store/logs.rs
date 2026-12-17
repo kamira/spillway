@@ -7,7 +7,7 @@
 //! 寫入只收 [`LogEvent`]:每種事件只有固定欄位,**沒有可放 prompt、回應或上游錯誤內文的欄位**;名稱類欄位去除控制字元、
 //! 遮罩並截短,整則訊息再遮罩一次(規則同 Python 版 `redact.py`,spec 2.4.4)。新增事件時不得加入任意文字欄位。
 //!
-//! 正式程式尚未呼叫 [`LogWriter`]:把閘道事件接上由協調 CHG 施作(介面見 CHG-20261207-06)。
+//! 正式程式經 [`super::log_sink::LogSink`](專用執行緒與有上限佇列)寫入(CHG-20261216-01)。
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
@@ -591,6 +591,11 @@ impl LogWriter {
         cur.len += line.len() as u64;
         st.current = Some(cur);
         Ok(())
+    }
+
+    /// 依本寫入端的時鐘,今天的 UTC 日期(`YYYYMMDD`);換日判斷用。
+    pub fn today(&self) -> u32 {
+        date_of((self.clock)())
     }
 
     pub fn set_policy(&self, policy: LogPolicy) {

@@ -319,6 +319,17 @@ pub fn delete(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
     Ok(conn.execute("DELETE FROM deployments WHERE id = ?1", [id])? > 0)
 }
 
+/// 清除指定成員的冷卻(刪除 `cooldowns` 列,同 Python `QuotaService.clear`);額度設定與帳本不動。
+/// 不存在或沒有冷卻的 id 略過。回傳刪除的列數。CHG-20261216-02 決策 11(D-1 總覽;擁有者確認 A1 准許本筆只新增此函式)。
+pub fn clear_cooldowns(conn: &Connection, ids: &[&str]) -> rusqlite::Result<usize> {
+    let mut st = conn.prepare("DELETE FROM cooldowns WHERE deployment_id = ?1")?;
+    let mut n = 0;
+    for id in ids {
+        n += st.execute([id])?;
+    }
+    Ok(n)
+}
+
 fn check_cardinality(conn: &Connection, m: &Member, modules: &[Module]) -> Result<(), MemberError> {
     if cardinality_of(modules, &m.kind, &m.provider) != Some(Cardinality::Single) {
         return Ok(());

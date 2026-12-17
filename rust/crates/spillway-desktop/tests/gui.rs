@@ -88,7 +88,7 @@ fn gateway_status_reaches_status_bar_through_channel() {
     drop(spillway_core::db::open(&db_path).unwrap());
     let (tx, rx) = mpsc::channel();
     let gw = Gateway::start(
-        GatewayConfig { db_path, data_dir: d.clone(), port: 0, grace: Duration::from_secs(30) },
+        GatewayConfig { db_path, data_dir: d.clone(), port: 0, grace: Duration::from_secs(30) , log: spillway_core::store::log_sink::LogSink::disabled() },
         Arc::new(move |s| {
             let _ = tx.send(s);
         }),
@@ -131,7 +131,7 @@ fn gateway_menu_pauses_resumes_and_restarts() {
     let ui = MainWindow::new().unwrap();
     let (tx, rx) = mpsc::channel();
     let gw = GatewayHost::start(
-        GatewayConfig { db_path, data_dir: d.clone(), port: 0, grace: Duration::from_secs(30) },
+        GatewayConfig { db_path, data_dir: d.clone(), port: 0, grace: Duration::from_secs(30) , log: spillway_core::store::log_sink::LogSink::disabled() },
         Arc::new(move |s| {
             let _ = tx.send(s);
         }),

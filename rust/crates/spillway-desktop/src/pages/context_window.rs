@@ -128,9 +128,8 @@ pub(super) fn open(
     });
     api.on_related_logs(move || {
         if let Some((w, main)) = find(key).and_then(|w| w.main.upgrade().map(|m| (w, m))) {
-            // 主視窗可能已縮到系統匣或最小化;被本視窗蓋住時移到前面,等外殼的共用函式(CHG-20261208-03)
-            let _ = main.show();
-            main.window().set_minimized(false);
+            // 主視窗可能已縮到系統匣、最小化或被本視窗蓋住(CHG-20261215-01 S1)
+            crate::bring_to_front(&main);
             open_related_logs(&main, w.id.get());
         }
     });

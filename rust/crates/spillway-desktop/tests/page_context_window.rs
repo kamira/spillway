@@ -317,6 +317,25 @@ fn related_logs_brings_the_main_window_back() {
     assert_eq!(a.ui.get_page(), 5);
 }
 
+/// CHG-20261215-01 T1 L2:主視窗最小化(含最大化後最小化)時按「相關日誌」,主視窗還原且保留最大化。
+/// 「被蓋住時移到最前面」測試後端看不到,由 T2 的 S1 在真實畫面驗證。
+#[test]
+fn related_logs_restores_a_minimized_main_window() {
+    let a = App::start("ctx-logs-min", seed);
+    let w = open(&a, "a2");
+    let main = a.ui.window();
+    main.set_minimized(true);
+    press(&a, &w, "相關日誌");
+    assert!(main.is_visible() && !main.is_minimized(), "最小化時要還原");
+    assert_eq!(a.ui.get_page(), 5);
+
+    main.set_maximized(true);
+    main.set_minimized(true);
+    press(&a, &w, "相關日誌");
+    assert!(!main.is_minimized() && main.is_maximized(), "最大化狀態要保留");
+    assert_eq!(a.logs.borrow().len(), 2);
+}
+
 /// Context 視窗的「相關日誌」顯示筆數(spec 10.5.4),換筆時跟著換。
 #[test]
 fn related_logs_link_shows_the_count() {
