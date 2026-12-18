@@ -81,6 +81,25 @@ fn escape(text: &str) -> String {
     out
 }
 
+/// 從檔案讀設定檔內容,最多讀 [`MAX_CONFIG_BYTES`](CHG-20261218-01 決策 8,ACC-20261207-05 F1):
+/// 檔案大小超過上限時不讀內容,直接回錯誤;讀的途中檔案變大也只多讀一個位元組就停。
+/// 錯誤訊息是給使用者看的文字。
+pub fn read_config_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let too_large = || format!("設定檔超過上限 {MAX_CONFIG_BYTES} 位元組");
+    let cannot = |e: std::io::Error| format!("無法讀取 {}:{e}", path.display());
+    let file = std::fs::File::open(path).map_err(cannot)?;
+    if file.metadata().map_err(cannot)?.len() > MAX_CONFIG_BYTES as u64 {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_CONFIG_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(cannot)?;
+    if bytes.len() > MAX_CONFIG_BYTES {
+        return Err(too_large());
+    }
+    Ok(bytes)
+}
+
 /// 讀取設定檔:頂層必須是 mapping,`version` 必須是整數 1。
 pub fn parse(bytes: &[u8]) -> Result<Node, ConfigError> {
     let plain = |path: &str, reason: String| ConfigError { path: path.into(), line: None, column: None, reason };

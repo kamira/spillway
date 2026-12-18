@@ -118,17 +118,17 @@ pub fn days_text(est: Option<f64>) -> String {
     }
 }
 
+/// 冷卻到期時間(本機 `YYYY-MM-DD HH:MM:SS`):今天為 `HH:MM`,不是今天為 `MM-DD HH:MM`。
+/// 狀態欄與提示列共用(CHG-20261218-01 決策 13)。
+pub fn until_text(t: &str, today: &str) -> String {
+    let hm = t.get(11..16).unwrap_or(t);
+    if t.get(..10) == Some(today) { hm.to_owned() } else { format!("{} {hm}", t.get(5..10).unwrap_or("")) }
+}
+
 /// 狀態欄的種類:0 可用、1 冷卻(紅)、2 停用(灰)。
 pub fn status(cooling_local: Option<&str>, today: &str, enabled: bool) -> (String, i32) {
     if let Some(t) = cooling_local {
-        // t = "YYYY-MM-DD HH:MM:SS"(本機)
-        let hm = t.get(11..16).unwrap_or(t);
-        let text = if t.get(..10) == Some(today) {
-            format!("冷卻至 {hm}")
-        } else {
-            format!("冷卻至 {} {hm}", t.get(5..10).unwrap_or(""))
-        };
-        return (text, 1);
+        return (format!("冷卻至 {}", until_text(t, today)), 1);
     }
     if !enabled {
         return ("已停用".into(), 2);
@@ -252,12 +252,12 @@ pub fn cards(s: &Summary, cooling: &[String]) -> [(String, String, String); 4] {
 }
 
 /// 冷卻提示列(決策 10):標題、說明、按鈕文字。沒有冷卻中成員時為 `None`。
-pub fn infobar(cooling: &[(String, Option<String>, String)]) -> Option<(String, String, String)> {
+pub fn infobar(cooling: &[(String, Option<String>, String)], today: &str) -> Option<(String, String, String)> {
     match cooling {
         [] => None,
         [(id, reason, until)] => Some((
             format!("{id} 冷卻中"),
-            format!("{},{} 自動恢復。", reason_text(reason.as_deref()), until.get(11..16).unwrap_or(until)),
+            format!("{},{} 自動恢復。", reason_text(reason.as_deref()), until_text(until, today)),
             "清除冷卻".into(),
         )),
         many => {
@@ -544,7 +544,7 @@ impl Inner {
             .into_iter()
             .map(|(title, value, sub)| OverviewCard { title: title.into(), value: value.into(), sub: sub.into() })
             .collect();
-        let bar = infobar(&cooling);
+        let bar = infobar(&cooling, &l.today);
         let dismissed = self.st.borrow().dismissed.as_ref() == Some(&cooling_ids);
         {
             let mut st = self.st.borrow_mut();

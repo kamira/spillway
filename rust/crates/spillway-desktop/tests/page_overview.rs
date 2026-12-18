@@ -169,14 +169,20 @@ fn cards_and_infobar_text() {
     let many: Vec<String> = ["a", "b", "c", "d"].map(String::from).to_vec();
     assert_eq!(page::cards(&s, &many)[3].2, "a、b、c 等 4 個");
 
-    assert_eq!(page::infobar(&[]), None);
+    assert_eq!(page::infobar(&[], "2026-12-07"), None);
     let one = [("claude-cli".to_owned(), Some("quota_exhausted".to_owned()), "2026-12-07 14:00:00".to_owned())];
     assert_eq!(
-        page::infobar(&one),
+        page::infobar(&one, "2026-12-07"),
         Some(("claude-cli 冷卻中".into(), "上游回報額度用完,14:00 自動恢復。".into(), "清除冷卻".into()))
     );
+    // CHG-20261218-01 T5:不是今天時加上月日,與狀態欄相同
+    assert_eq!(page::infobar(&one, "2026-12-06").unwrap().1, "上游回報額度用完,12-07 14:00 自動恢復。");
+    assert_eq!(page::status(Some("2026-12-07 14:00:00"), "2026-12-06", true).0, "冷卻至 12-07 14:00");
+    // 跨午夜:00:30 到期,今天還是前一天
+    assert_eq!(page::until_text("2026-12-08 00:30:00", "2026-12-07"), "12-08 00:30");
+    assert_eq!(page::until_text("2026-12-08 00:30:00", "2026-12-08"), "00:30");
     let two = [one[0].clone(), ("b".to_owned(), Some("rate_limited".to_owned()), "2026-12-07 15:00:00".to_owned())];
-    assert_eq!(page::infobar(&two), Some(("2 個成員冷卻中".into(), "claude-cli、b".into(), "清除所有冷卻".into())));
+    assert_eq!(page::infobar(&two, "2026-12-07"), Some(("2 個成員冷卻中".into(), "claude-cli、b".into(), "清除所有冷卻".into())));
 }
 
 /// 契約:送到 D-5、D-2 的字串(CHG-20261207-04 跨頁篩選格式;D-2 的 `member` 鍵)。

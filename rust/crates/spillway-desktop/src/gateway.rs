@@ -223,6 +223,22 @@ pub fn end_session(data: Option<DataService>, gateway: &GatewayHost, limit: Dura
     gw && data
 }
 
+/// 登出時等日誌的最短時間(CHG-20261218-01 決策 11)。
+pub const LOG_FLUSH_MIN: Duration = Duration::from_millis(200);
+
+/// `end_session` 用掉 `elapsed` 之後,留給日誌寫完的時間:`limit` 的剩餘,至少 [`LOG_FLUSH_MIN`]。
+pub fn log_flush_budget(elapsed: Duration, limit: Duration) -> Duration {
+    limit.saturating_sub(elapsed).max(LOG_FLUSH_MIN)
+}
+
+/// 登出與關機:[`end_session`] 之後在剩餘時間內等日誌寫完(最後的 `GatewayStopped` 不遺失)。
+pub fn end_session_and_flush(data: Option<DataService>, gateway: &GatewayHost, log: &LogSink, limit: Duration) -> bool {
+    let begun = Instant::now();
+    let closed = end_session(data, gateway, limit);
+    let flushed = log.flush(log_flush_budget(begun.elapsed(), limit));
+    closed && flushed
+}
+
 fn run(cfg: GatewayConfig, notify: Notify, pause: Arc<PauseState>, stop: tokio::sync::oneshot::Receiver<Limits>) {
     notify(GatewayStatus::Starting);
     let rt = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
@@ -643,6 +659,37 @@ mod tests {
         let t0 = Instant::now();
         gw.shutdown();
         assert!(t0.elapsed() < Duration::from_secs(5), "沒有進行中的請求時不必等到上限");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// CHG-20261218-01 T4 L1:留給日誌的時間是剩餘時間,至少 0.2 秒。
+    #[test]
+    fn log_flush_budget_uses_what_is_left() {
+        let limit = Duration::from_secs(4);
+        assert_eq!(log_flush_budget(Duration::from_secs(1), limit), Duration::from_secs(3));
+        assert_eq!(log_flush_budget(Duration::from_millis(3_900), limit), LOG_FLUSH_MIN);
+        assert_eq!(log_flush_budget(Duration::from_secs(9), limit), LOG_FLUSH_MIN);
+    }
+
+    /// CHG-20261218-01 T4 L2:登出路徑關閉閘道後,最後的 `gateway_stopped` 已寫進檔案才回傳。
+    #[test]
+    fn session_end_writes_the_last_log_event() {
+        let d = home("sessionlog");
+        let log = LogSink::start(spillway_core::store::logs::LogWriter::open(&d, Default::default()).unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let s = seen.clone();
+        let host = GatewayHost::start(
+            GatewayConfig { db_path: d.join(spillway_core::db::DB_FILENAME), data_dir: d.clone(), port: 0, grace: GRACE, log: log.clone() },
+            Arc::new(move |st| s.lock().unwrap().push(st)),
+        );
+        wait_running(&seen);
+        assert!(end_session_and_flush(None, &host, &log, SESSION_END_LIMIT));
+        // 不再 flush:直接讀檔
+        let mut text = String::new();
+        for f in std::fs::read_dir(spillway_core::store::logs::logs_dir(&d)).unwrap() {
+            text += &std::fs::read_to_string(f.unwrap().path()).unwrap();
+        }
+        assert!(text.lines().last().is_some_and(|l| l.contains("\"event\":\"gateway_stopped\"")), "{text}");
         std::fs::remove_dir_all(&d).ok();
     }
 }

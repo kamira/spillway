@@ -46,6 +46,10 @@ export component MainWindow inherits Window {
     in property <bool> gateway-paused: false;
     in property <bool> gateway-pause-enabled: false;
     in property <bool> gateway-restart-enabled: false;
+    // 功能表「工具」的勾選狀態(CHG-20261218-01 決策 5);由 Rust 依系統與 desktop.json 設定
+    in property <bool> menu-autostart: false;
+    in property <bool> menu-autostart-enabled: false;
+    in property <bool> menu-low-quota: true;
     in property <string> data-dir-text;
     in property <string> version-text;
     in-out property <bool> about-open: false;
@@ -58,10 +62,62 @@ export component MainWindow inherits Window {
     callback gateway-restart();
     // 跨頁導覽(已知限制 1):切到第 page 頁並把篩選條件(JSON 字串)交給該頁控制器;由各分頁 CHG 呼叫
     callback navigate(int, string);
+    // 功能表項目(CHG-20261218-01 決策 2–4):動作名稱見 Rust `menu::run`
+    callback menu-action(string);
 
     MenuBar {
         Menu {
             title: "檔案(F)";
+            MenuItem {
+                title: "匯入設定…";
+                shortcut: @keys(Control + O);
+                activated => {
+                    root.menu-action("import");
+                }
+            }
+
+            MenuItem {
+                title: "匯出設定…";
+                // 不設 Ctrl+S(mockup 有):D-3 Route 頁的 Ctrl+S 是儲存,功能表的快捷鍵會先攔下
+                activated => {
+                    root.menu-action("export");
+                }
+            }
+
+            MenuItem {
+                title: "匯出帳本 CSV…";
+                shortcut: @keys(Control + E);
+                activated => {
+                    root.menu-action("export-csv");
+                }
+            }
+
+            MenuSeparator { }
+
+            MenuItem {
+                title: "開啟資料目錄";
+                activated => {
+                    root.menu-action("open-data-dir");
+                }
+            }
+
+            MenuItem {
+                title: "開啟日誌資料夾";
+                activated => {
+                    root.menu-action("open-logs");
+                }
+            }
+
+            MenuSeparator { }
+
+            MenuItem {
+                title: "關閉視窗(縮到系統匣)";
+                shortcut: @keys(Control + W);
+                activated => {
+                    root.menu-action("close-window");
+                }
+            }
+
             MenuItem {
                 title: "結束(X)";
                 shortcut: @keys(Control + Q);
@@ -118,6 +174,49 @@ export component MainWindow inherits Window {
                 enabled: root.gateway-restart-enabled;
                 activated => {
                     root.gateway-restart();
+                }
+            }
+
+            MenuSeparator { }
+
+            MenuItem {
+                title: "清除所有冷卻";
+                activated => {
+                    root.menu-action("clear-cooldowns");
+                }
+            }
+
+            MenuSeparator { }
+
+            Menu {
+                title: "存取 token";
+                MenuItem {
+                    title: "重新產生…";
+                    activated => {
+                        root.menu-action("rotate-token");
+                    }
+                }
+            }
+        }
+
+        Menu {
+            title: "工具(T)";
+            MenuItem {
+                title: "登入時自動啟動";
+                checkable: true;
+                checked: root.menu-autostart;
+                enabled: root.menu-autostart-enabled;
+                activated => {
+                    root.menu-action("autostart");
+                }
+            }
+
+            MenuItem {
+                title: "低額度通知";
+                checkable: true;
+                checked: root.menu-low-quota;
+                activated => {
+                    root.menu-action("low-quota");
                 }
             }
         }

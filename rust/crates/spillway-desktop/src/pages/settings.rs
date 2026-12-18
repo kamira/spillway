@@ -15,6 +15,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use spillway_core::store::log_sink::LogSink;
+use spillway_core::store::logs::{ImportMode as LogImportMode, LogEvent};
 use spillway_core::store::settings::{self as store, ContextSettings, Counts, ImportError, ImportMode, ImportSummary, Overview};
 use spillway_core::time::OffsetDateTime;
 use spillway_core::token;
@@ -49,6 +51,8 @@ pub struct Deps {
     pub open_dir: Option<OpenDir>,
     pub save_file: Option<SaveFile>,
     pub open_file: Option<OpenFile>,
+    /// 日誌(CHG-20261218-01 決策 6、7);預設 `LogSink::disabled()`。
+    pub log: LogSink,
 }
 
 #[derive(Default)]
@@ -82,6 +86,8 @@ impl PageController for SettingsController {
             save_file: deps.save_file.unwrap_or_else(|| Box::new(|name, done| dialogs::save_file("匯出設定", name, YAML, done))),
             open_file: deps.open_file.unwrap_or_else(|| Box::new(|done| dialogs::open_file("匯入設定", YAML, done))),
             import: RefCell::default(),
+            log: deps.log,
+            pending: RefCell::default(),
             ctx: ctx.clone(),
             max_bytes: RefCell::new(MENU_BYTES.to_vec()),
             running: Cell::new(None),
@@ -168,6 +174,8 @@ impl PageController for SettingsController {
                 s.close_token();
             }
         });
+        // 功能表的勾選狀態(決策 5)
+        state.refresh_local();
         *self.state.borrow_mut() = Some(state);
     }
 
@@ -178,6 +186,21 @@ impl PageController for SettingsController {
             }
             s.refresh_local();
             s.reload();
+            // 功能表要求的動作在重讀之後執行:上面會關掉留著的確認對話框
+            let pending = s.pending.take();
+            match pending.as_deref() {
+                Some(super::action::IMPORT) => s.import_open(),
+                Some(super::action::EXPORT) => s.export(),
+                Some(super::action::ROTATE_TOKEN) => s.token_request(),
+                _ => {}
+            }
+        }
+    }
+
+    /// 功能表的動作(CHG-20261218-01 決策 4):先記下,外殼接著呼叫 `on_shown` 時執行。
+    fn on_navigate(&self, _ui: &MainWindow, filter: &str) {
+        if let Some(s) = self.state() {
+            *s.pending.borrow_mut() = super::action::parse(filter);
         }
     }
 
@@ -221,6 +244,9 @@ struct State {
     save_file: SaveFile,
     open_file: OpenFile,
     import: RefCell<Import>,
+    log: LogSink,
+    /// 功能表經 `navigate` 要求、等 `on_shown` 執行的動作。
+    pending: RefCell<Option<String>>,
     /// 「單筆上限」選單各項的位元組數,與 `max-bytes-options` 對齊。
     max_bytes: RefCell<Vec<i64>>,
     /// 閘道目前監聽的埠;不在執行中或正要重新啟動時為 `None`。
@@ -305,6 +331,12 @@ impl State {
             (Some(a), Some(exe)) => Some(a.state(exe)),
             _ => None,
         };
+        let menu_on = match &state {
+            Some(Ok(AutostartState::Enabled | AutostartState::Mismatch(_))) => Some(true),
+            Some(Ok(AutostartState::Disabled)) => Some(false),
+            _ => None,
+        };
+        self.sync_menu(&ui, menu_on);
         let (ok, on, note) = match state {
             None => (false, false, String::new()),
             Some(Ok(AutostartState::Disabled)) => (true, false, String::new()),
@@ -528,20 +560,26 @@ impl State {
         let mode = mode_of(api.get_import_mode());
         api.set_import_busy(true);
         import_note(&api, "", false);
-        data.write(
-            [] as [Domain; 0],
-            move |tx| {
-                let bytes = std::fs::read(&file).map_err(|e| DataError::Invalid(format!("無法讀取 {}:{e}", file.display())))?;
-                let plan = store::plan(&bytes).map_err(|e| DataError::Invalid(e.to_string()))?;
-                let summary = store::preview(tx, &plan, mode).map_err(import_error)?;
-                Ok((bytes, summary))
-            },
-            move |r| {
-                if let Some(s) = current() {
-                    s.import_previewed(generation, mode, r);
-                }
-            },
-        );
+        // F1(CHG-20261218-01 決策 8):先在另一條執行緒讀檔(超過上限不讀內容),讀完才進寫入交易,
+        // 讀大檔期間不擋其他寫入,也不阻塞畫面
+        let data = data.clone();
+        std::thread::spawn(move || {
+            let read = store::read_config_file(&file);
+            data.write(
+                [] as [Domain; 0],
+                move |tx| {
+                    let bytes = read.map_err(DataError::Invalid)?;
+                    let plan = store::plan(&bytes).map_err(|e| DataError::Invalid(e.to_string()))?;
+                    let summary = store::preview(tx, &plan, mode).map_err(import_error)?;
+                    Ok((bytes, summary))
+                },
+                move |r| {
+                    if let Some(s) = current() {
+                        s.import_previewed(generation, mode, r);
+                    }
+                },
+            );
+        });
     }
 
     fn import_previewed(&self, generation: u64, mode: ImportMode, r: DataResult<(Vec<u8>, ImportSummary)>) {
@@ -592,6 +630,7 @@ impl State {
         api.set_import_busy(false);
         match r {
             Ok(summary) => {
+                self.log.send(import_event(&summary));
                 self.import_invalidate(&api);
                 api.set_import_open(false);
                 say(&api, &import_message(&summary), false);
@@ -631,18 +670,22 @@ impl State {
                 let r = if replace { token::rotate_access_token(tx).map(Some) } else { token::ensure_access_token(tx) };
                 r.map_err(|e| DataError::Invalid(e.to_string()))
             },
-            |r| {
+            move |r| {
                 if let Some(s) = current() {
-                    s.token_issued(r);
+                    s.token_issued(r, replace);
                 }
             },
         );
     }
 
-    fn token_issued(&self, r: DataResult<Option<Secret>>) {
+    fn token_issued(&self, r: DataResult<Option<Secret>>, replaced: bool) {
         let Some(ui) = self.ui.upgrade() else { return };
         let api = ui.global::<SettingsApi>();
         api.set_token_busy(false);
+        // 重新產生(使舊 token 失效)成功才記一筆;首次產生不算輪替。事件不含 token(決策 7)
+        if replaced && matches!(r, Ok(Some(_))) {
+            self.log.send(LogEvent::TokenRotated);
+        }
         match r {
             Ok(Some(_)) if !on_screen(&ui) => {
                 api.set_token_dialog(SettingsTokenDialog::None);
@@ -784,7 +827,8 @@ impl State {
             }
             done.push(Step::Prefs);
             api.set_restart_pending(plan.restart.is_some());
-            rebase(&api, self.with_prefs(api.get_base()));
+            // 連同功能表的勾選狀態一起更新
+            self.refresh_local();
         }
         if let Some(on) = plan.autostart {
             let r = match (&self.autostart, &self.exe) {
@@ -821,7 +865,11 @@ impl State {
         prefs.values.log_max_file_mb = p.log_mb;
         prefs.values.low_quota_notify = p.low_quota;
         let r = match prefs.save() {
-            Ok(true) => return Ok(()),
+            Ok(true) => {
+                // 日誌保存設定立即生效(決策 6:縮短天數不立刻刪檔)
+                self.log.set_policy(prefs.values.log_policy());
+                return Ok(());
+            }
             Ok(false) => "desktop.json 無法讀取,不覆寫原檔".to_owned(),
             Err(e) => format!("無法寫入 desktop.json:{e}"),
         };
@@ -878,6 +926,16 @@ pub fn privileged_text(ids: &[String]) -> String {
 }
 
 /// 匯入完成的訊息;replace 另列備份檔名。
+/// 匯入成功後寫入日誌的事件(CHG-20261218-01 決策 7):模式與三個數量,不含檔案路徑與內容。
+pub fn import_event(s: &ImportSummary) -> LogEvent {
+    let total = |c: Counts| u32::try_from(c.members + c.groups + c.routes).unwrap_or(u32::MAX);
+    let mode = match s.mode {
+        ImportMode::Merge => LogImportMode::Merge,
+        ImportMode::Replace => LogImportMode::Replace,
+    };
+    LogEvent::ConfigImported { mode, added: total(s.created), updated: total(s.updated), removed: total(s.deleted) }
+}
+
 pub fn import_message(s: &ImportSummary) -> String {
     let total = |c: Counts| c.members + c.groups + c.routes;
     let mut text = format!("已匯入:新增 {}、更新 {}、刪除 {} 項。", total(s.created), total(s.updated), total(s.deleted));
@@ -961,6 +1019,89 @@ fn show_status(api: &SettingsApi, status: &GatewayStatus) {
     let (dot, text) = view::gateway_text(status);
     api.set_gateway_dot(dot.index());
     api.set_gateway_text(text.strip_prefix("閘道").unwrap_or(&text).into());
+}
+
+// ---------------------------------------------------------------- 功能表(CHG-20261218-01 決策 4、5)
+//
+// 不切頁的項目直接呼叫本頁的函式。失敗時切到設定頁,原因顯示在頁尾(其他頁看不到設定頁的訊息)。
+
+/// 「開啟資料目錄」。
+pub fn menu_open_data_dir() {
+    if let Some(s) = current() {
+        s.open_data_dir();
+    }
+}
+
+/// 「開啟日誌資料夾」:沒有時先建立(與日誌寫入端相同的位置)。
+pub fn menu_open_logs_dir() {
+    let Some(s) = current() else { return };
+    let dir = spillway_core::store::logs::logs_dir(&s.ctx.data_dir);
+    if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| (s.open_dir)(&dir)) {
+        s.menu_failed(&format!("無法開啟日誌資料夾:{e}"));
+    }
+}
+
+/// 「清除所有冷卻」:與系統匣相同的 `clear_all_cooldowns`;成功時由 `Members` 事件更新各頁。
+pub fn menu_clear_cooldowns() {
+    let Some(s) = current() else { return };
+    let Some(data) = &s.ctx.data else { return s.menu_failed("沒有資料庫連線,無法清除冷卻") };
+    data.write(Domain::Members, |tx| Ok(store::clear_all_cooldowns(tx)?), |r| {
+        if let Err(e) = r
+            && !matches!(e, DataError::Closed)
+            && let Some(s) = current()
+        {
+            s.menu_failed(&format!("無法清除冷卻:{e}"));
+        }
+    });
+}
+
+/// 「登入時自動啟動」:依系統的實際狀態切換(`Mismatch` 視為開啟,決策 5)。
+pub fn menu_toggle_autostart() {
+    let Some(s) = current() else { return };
+    let (Some(a), Some(exe)) = (&s.autostart, &s.exe) else { return s.menu_failed("此環境不能設定登入啟動") };
+    let on = matches!(a.state(exe), Ok(AutostartState::Enabled | AutostartState::Mismatch(_)));
+    let r = if on { a.disable() } else { a.enable(exe) };
+    s.refresh_local();
+    if let Err(e) = r {
+        s.menu_failed(&format!("無法{}登入啟動:{e}", if on { "關閉" } else { "開啟" }));
+    }
+}
+
+/// 「低額度通知」:切換 `desktop.json` 的值並存檔;存不了時還原。
+pub fn menu_toggle_low_quota() {
+    let Some(s) = current() else { return };
+    let r = {
+        let mut prefs = s.ctx.prefs.borrow_mut();
+        prefs.values.low_quota_notify = !prefs.values.low_quota_notify;
+        let r = match prefs.save() {
+            Ok(true) => Ok(()),
+            Ok(false) => Err("desktop.json 無法讀取,不覆寫原檔".to_owned()),
+            Err(e) => Err(format!("無法寫入 desktop.json:{e}")),
+        };
+        if r.is_err() {
+            prefs.values.low_quota_notify = !prefs.values.low_quota_notify;
+        }
+        r
+    };
+    s.refresh_local();
+    if let Err(e) = r {
+        s.menu_failed(&e);
+    }
+}
+
+impl State {
+    /// 功能表的勾選狀態跟著系統與 `desktop.json`。
+    fn sync_menu(&self, ui: &MainWindow, autostart: Option<bool>) {
+        ui.set_menu_autostart_enabled(autostart.is_some());
+        ui.set_menu_autostart(autostart.unwrap_or(false));
+        ui.set_menu_low_quota(self.ctx.prefs.borrow().values.low_quota_notify);
+    }
+
+    fn menu_failed(&self, text: &str) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        say(&ui.global::<SettingsApi>(), text, true);
+        ui.invoke_page_selected(Page::Settings.index() as i32);
+    }
 }
 
 // ---------------------------------------------------------------- 正式實作

@@ -13,7 +13,7 @@ use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::logs::{DatabaseFailure, GatewayFailure, LogEvent, LogWriter};
+use super::logs::{DatabaseFailure, GatewayFailure, LogEvent, LogPolicy, LogWriter};
 use crate::db::OpenError;
 
 /// 佇列上限(決策 4)。
@@ -29,6 +29,8 @@ enum Msg {
 struct Inner {
     tx: SyncSender<Msg>,
     dropped: AtomicU64,
+    /// 與寫入執行緒共用;`set_policy` 直接改,不經佇列(佇列滿時也不會遺失設定)。
+    writer: Option<Arc<LogWriter>>,
 }
 
 /// 日誌寫入的入口。`disabled()` 的實例什麼都不做(日誌目錄建不起來時用,閘道照常)。
@@ -50,6 +52,8 @@ impl LogSink {
     /// 同 [`start`](Self::start),可指定換日檢查的間隔(測試用)。
     pub fn start_with_tick(writer: LogWriter, tick: Duration) -> LogSink {
         let (tx, rx) = mpsc::sync_channel::<Msg>(QUEUE);
+        let writer = Arc::new(writer);
+        let shared = writer.clone();
         let spawned = std::thread::Builder::new().name("spillway-log".into()).spawn(move || {
             let _ = writer.prune();
             let mut day = writer.today();
@@ -72,7 +76,7 @@ impl LogSink {
             }
         });
         match spawned {
-            Ok(_) => LogSink { inner: Some(Arc::new(Inner { tx, dropped: AtomicU64::new(0) })) },
+            Ok(_) => LogSink { inner: Some(Arc::new(Inner { tx, dropped: AtomicU64::new(0), writer: Some(shared) })) },
             Err(_) => LogSink::disabled(),
         }
     }
@@ -83,6 +87,14 @@ impl LogSink {
             && i.tx.try_send(Msg::Event(event)).is_err()
         {
             i.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// 改用新的保存設定(CHG-20261218-01 決策 6):單檔大小從下一次寫入生效;保存天數縮短時不立刻刪檔,
+    /// 下次啟動或換日的 `prune` 才依新天數刪除。`disabled()` 時不做事。
+    pub fn set_policy(&self, policy: LogPolicy) {
+        if let Some(w) = self.inner.as_ref().and_then(|i| i.writer.as_ref()) {
+            w.set_policy(policy);
         }
     }
 
@@ -145,7 +157,7 @@ mod tests {
     fn full_queue_drops_and_counts_without_blocking() {
         // 沒有消費者的佇列:裝滿後再送就丟棄
         let (tx, _rx) = mpsc::sync_channel::<Msg>(2);
-        let sink = LogSink { inner: Some(Arc::new(Inner { tx, dropped: AtomicU64::new(0) })) };
+        let sink = LogSink { inner: Some(Arc::new(Inner { tx, dropped: AtomicU64::new(0), writer: None })) };
         for _ in 0..5 {
             sink.send(LogEvent::GatewayStopped);
         }

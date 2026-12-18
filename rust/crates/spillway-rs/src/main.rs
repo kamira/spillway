@@ -15,7 +15,7 @@ use std::time::Duration;
 use clap::{CommandFactory, Parser, Subcommand};
 use spillway_core::dirs::{DirInputs, data_dir, test_home_problem};
 use spillway_core::store::log_sink::{LogSink, database_failure, gateway_failure};
-use spillway_core::store::logs::{LogEvent, LogPolicy, LogWriter};
+use spillway_core::store::logs::{GatewayFailure, LogEvent, LogPolicy, LogWriter};
 use spillway_core::{LockError, db, lock_data_dir, token};
 use spillway_http::testctl::{self, Knobs};
 
@@ -68,6 +68,7 @@ enum Command {
     },
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum Exit {
     Code(i32),
     /// 正常關閉後以終止語意結束(POSIX:SIGTERM 重送給自己;Windows:143)。
@@ -164,6 +165,12 @@ fn init(rotate: bool) -> i32 {
             let mut out = std::io::stdout().lock();
             let _ = writeln!(out, "{}", t.expose());
             let _ = out.flush();
+            if rotate {
+                // CHG-20261218-01 決策 7:重新產生 token 寫入日誌(仍持有鎖;事件不含 token)。首次產生不算輪替
+                if let Ok(w) = LogWriter::open(&home, LogPolicy::default()) {
+                    let _ = w.write(&LogEvent::TokenRotated, &[]);
+                }
+            }
             0
         }
     }
@@ -269,13 +276,18 @@ fn serve(port: u16) -> Exit {
     exit
 }
 
+/// 安裝訊號處理失敗(CHG-20261218-01 決策 11):寫 `GatewayFailed`(分類「其他」;日誌格式不變),結束碼不變。
+/// 日誌由呼叫端的 `FlushOnDrop` 在離開 `serve` 時寫完。
+fn signal_setup_failed(log: &LogSink, addr: SocketAddrV4, e: &std::io::Error) -> Exit {
+    log.send(LogEvent::GatewayFailed { addr: addr.into(), kind: GatewayFailure::Other });
+    err(format!("啟動失敗:無法安裝訊號處理({e})"));
+    Exit::Code(EXIT_STARTUP)
+}
+
 async fn run_server(addr: SocketAddrV4, cfg: spillway_http::ServerConfig, grace: Duration, log: &LogSink) -> Exit {
     let mut signals = match Signals::new() {
         Ok(s) => s,
-        Err(e) => {
-            err(format!("啟動失敗:無法安裝訊號處理({e})"));
-            return Exit::Code(EXIT_STARTUP);
-        }
+        Err(e) => return signal_setup_failed(log, addr, &e),
     };
     let listener = match tokio::net::TcpListener::bind(addr).await {
         Ok(l) => l,
@@ -367,3 +379,27 @@ impl Signals {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// CHG-20261218-01 T4 L3:訊號處理裝不起來時,日誌有 `gateway_failed`,結束碼仍是 3(啟動失敗)。
+    #[test]
+    fn signal_setup_failure_is_logged() {
+        let d = std::env::temp_dir().join(format!("spillway-rs-sigfail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let log = LogSink::start(LogWriter::open(&d, LogPolicy::default()).unwrap());
+        let addr = SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 8787);
+        let exit = signal_setup_failed(&log, addr, &std::io::Error::other("x"));
+        assert_eq!(exit, Exit::Code(EXIT_STARTUP));
+        assert!(log.flush(Duration::from_secs(5)));
+        let text: String = std::fs::read_dir(spillway_core::store::logs::logs_dir(&d))
+            .unwrap()
+            .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+            .collect();
+        assert!(text.contains("\"event\":\"gateway_failed\"") && text.contains("127.0.0.1:8787"), "{text}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

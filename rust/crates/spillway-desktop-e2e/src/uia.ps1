@@ -2,7 +2,7 @@
 # 由 spillway-desktop-e2e 寫到暫存檔後以 powershell -File 執行;輸出一律 UTF-8 JSON(一行),失敗時結束碼非 0。
 #   walk <視窗標題>                → {"role","name","children":[...]}(控制檢視樹,深度 ≤ 14)
 #   invoke <視窗標題> <名稱>       → {"ok":true,"via":"invoke|click"}(依 Name 找按鈕,同名取最左邊的;有 InvokePattern 用它,否則點中心)
-#   shot <視窗標題> <png 路徑>     → {"ok":true,"w":..,"h":..}(視窗範圍截圖)
+#   shot <視窗標題> <png 路徑>     → {"ok":true,"w":..,"h":..}(視窗截圖,PrintWindow:不含蓋在上面的其他視窗)
 #   close <視窗標題>               → {"ok":true}(WindowPattern.Close)
 #   press <視窗標題> <按鈕名稱>    → {"ok":true}(訊息框的按鈕)
 #   menu <視窗標題> <項目文字>     → {"ok":true}(視窗功能表的項目:不在 UIA 控制檢視內,改讀 HMENU;停用或找不到時失敗)
@@ -17,6 +17,7 @@ public static class M {
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr e);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
   [DllImport("user32.dll")] static extern IntPtr GetMenu(IntPtr h);
   [DllImport("user32.dll")] static extern IntPtr GetSubMenu(IntPtr m, int i);
   [DllImport("user32.dll")] static extern int GetMenuItemCount(IntPtr m);
@@ -113,7 +114,11 @@ switch ($Action) {
     $r = $win.Current.BoundingRectangle
     $bmp = New-Object System.Drawing.Bitmap ([int]$r.Width), ([int]$r.Height)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
-    $g.CopyFromScreen([int]$r.X, [int]$r.Y, 0, 0, $bmp.Size)
+    # 只畫這個視窗自己的內容(PW_RENDERFULLCONTENT):蓋在上面的其他程式視窗不會被截進來(CHG-20261218-01)
+    $hdc = $g.GetHdc()
+    $ok = [M]::PrintWindow([IntPtr]$win.Current.NativeWindowHandle, $hdc, 2)
+    $g.ReleaseHdc($hdc)
+    if (-not $ok) { $g.Dispose(); $bmp.Dispose(); throw "PrintWindow failed" }
     $bmp.Save($Arg, [System.Drawing.Imaging.ImageFormat]::Png)
     $g.Dispose(); $bmp.Dispose()
     Out-Json @{ ok = $true; w = [int]$r.Width; h = [int]$r.Height }

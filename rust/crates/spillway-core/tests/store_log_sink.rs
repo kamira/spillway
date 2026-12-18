@@ -113,3 +113,31 @@ fn write_failures_do_not_reach_the_caller() {
     assert_eq!(s.dropped(), 0);
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn set_policy_applies_to_the_next_write_without_pruning() {
+    // CHG-20261218-01 決策 6:單檔大小從下一筆生效;保存天數縮短時不立刻刪檔,換日才刪
+    let d = temp("policy");
+    touch(&d, "spillway-20261125-001.jsonl"); // 預設 14 天內;改成 1 天後過期
+    let (s, now) = sink(&d, Duration::from_millis(10));
+    s.send(LogEvent::GatewayStopped);
+    assert!(s.flush(Duration::from_secs(5)));
+    s.set_policy(LogPolicy { retention_days: 1, max_file_bytes: 1 });
+    s.send(LogEvent::GatewayStopped);
+    assert!(s.flush(Duration::from_secs(5)));
+    let n = names(&d);
+    assert!(n.contains(&"spillway-20261202-002.jsonl".to_string()), "單檔大小已生效:{n:?}");
+    assert!(n.contains(&"spillway-20261125-001.jsonl".to_string()), "縮短保存天數不立刻刪除:{n:?}");
+    now.store(TS + DAY, Ordering::SeqCst);
+    assert!(
+        wait_until(Duration::from_secs(5), || !names(&d).contains(&"spillway-20261125-001.jsonl".to_string())),
+        "換日時依新天數刪除"
+    );
+    drop(s);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn set_policy_on_a_disabled_sink_is_a_no_op() {
+    LogSink::disabled().set_policy(LogPolicy { retention_days: 1, max_file_bytes: 1 });
+}

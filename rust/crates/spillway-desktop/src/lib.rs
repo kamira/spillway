@@ -86,6 +86,8 @@ pub fn wire_full(ui: &MainWindow, ctx: PageContext, controllers: Vec<Rc<dyn page
     let sw = Rc::new(Switcher { ui: ui.as_weak(), pages: pages.clone(), prefs: prefs.clone() });
     let s = sw.clone();
     ui.on_page_selected(move |i| s.request(Page::from_index(i), None));
+    let s = sw.clone();
+    ui.on_menu_action(move |a| menu_action(&s, a.as_str()));
     ui.on_navigate(move |i, filter| sw.request(Page::from_index(i), Some(filter)));
     let pr = prefs;
     ui.on_collapse_toggled(move |c| {
@@ -94,6 +96,30 @@ pub fn wire_full(ui: &MainWindow, ctx: PageContext, controllers: Vec<Rc<dyn page
         let _ = p.save();
     });
     pages
+}
+
+/// 功能表項目(CHG-20261218-01 決策 2–4)。有對話框的項目切到所屬頁並交給該頁(經離開前攔截);
+/// 其他項目直接呼叫設定頁的函式,不切頁。
+fn menu_action(sw: &Rc<Switcher>, action: &str) {
+    use pages::{action as act, settings};
+    let go = |page: Page, a: &str| sw.request(page, Some(act::filter(a).into()));
+    match action {
+        "import" => go(Page::Settings, act::IMPORT),
+        "export" => go(Page::Settings, act::EXPORT),
+        "rotate-token" => go(Page::Settings, act::ROTATE_TOKEN),
+        "export-csv" => go(Page::Ledger, act::EXPORT_CSV),
+        "open-data-dir" => settings::menu_open_data_dir(),
+        "open-logs" => settings::menu_open_logs_dir(),
+        "clear-cooldowns" => settings::menu_clear_cooldowns(),
+        "autostart" => settings::menu_toggle_autostart(),
+        "low-quota" => settings::menu_toggle_low_quota(),
+        "close-window" => {
+            if let Some(ui) = sw.ui.upgrade() {
+                ui.window().dispatch_event(slint::platform::WindowEvent::CloseRequested);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// 切頁(側欄、功能表、`navigate` 共用):先問目前頁能不能離開,可以才換頁、寫回 `desktop.json`、通知目標頁。

@@ -110,3 +110,34 @@ fn unwritable_logs_dir_does_not_stop_serve() {
     assert_eq!(wait_exit(&mut c), 130);
     let _ = std::fs::remove_dir_all(&h);
 }
+
+fn init(home: &Path, rotate: bool) -> (i32, String) {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_spillway-rs"));
+    cmd.arg("init");
+    if rotate {
+        cmd.arg("--rotate");
+    }
+    let out = cmd.env("SPILLWAY_HOME", home).env_remove("SPILLWAY_TEST_CONTROL").stdin(Stdio::null()).output().unwrap();
+    (out.status.code().unwrap_or(-1), String::from_utf8(out.stdout).unwrap().trim().to_owned())
+}
+
+/// CHG-20261218-01 T2 L3:`init --rotate` 寫 `token_rotated`(不含 token);首次 `init` 不算輪替。
+#[test]
+fn init_rotate_is_logged_without_the_token() {
+    let h = home("rotate");
+    let (code, first) = init(&h, false);
+    assert_eq!(code, 0);
+    assert!(!first.is_empty());
+    assert!(events(&h).is_empty(), "首次產生不寫 token_rotated");
+    assert_eq!(init(&h, false).0, 0, "已存在時不變更");
+    assert!(events(&h).is_empty());
+    let (code, second) = init(&h, true);
+    assert_eq!(code, 0);
+    assert_eq!(events(&h), ["token_rotated"]);
+    let dir = h.join("logs");
+    for e in std::fs::read_dir(&dir).unwrap() {
+        let text = std::fs::read_to_string(e.unwrap().path()).unwrap();
+        assert!(!text.contains(&first) && !text.contains(&second), "日誌不含 token");
+    }
+    let _ = std::fs::remove_dir_all(&h);
+}

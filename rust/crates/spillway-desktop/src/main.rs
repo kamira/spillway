@@ -18,10 +18,10 @@ use std::sync::{Arc, mpsc};
 use slint::ComponentHandle;
 use spillway_core::dirs::{DirInputs, data_dir};
 use spillway_core::store::log_sink::{LogSink, database_failure};
-use spillway_core::store::logs::{LogEvent, LogPolicy, LogWriter};
+use spillway_core::store::logs::{LogEvent, LogWriter};
 use spillway_core::{LockError, db, lock_data_dir};
 use spillway_desktop::data::{DataService, event_loop_dispatch};
-use spillway_desktop::gateway::{GRACE, Gateway, GatewayConfig, GatewayHost, Notify, SESSION_END_LIMIT, end_session};
+use spillway_desktop::gateway::{GRACE, Gateway, GatewayConfig, GatewayHost, Notify, SESSION_END_LIMIT, end_session_and_flush};
 use spillway_desktop::pages::{PageContext, Pages};
 use spillway_desktop::settings::SettingsFile;
 use spillway_desktop::view::GatewayStatus;
@@ -103,7 +103,9 @@ fn real_main() -> i32 {
         }
     };
     // 日誌(CHG-20261216-01):取得鎖之後才開(同一資料目錄只有一個寫入端);開不起來時不寫日誌,其餘照常
-    let log = LogWriter::open(&dir, LogPolicy::default()).map_or_else(|_| LogSink::disabled(), LogSink::start);
+    // 保存設定取自 desktop.json(CHG-20261218-01 決策 6);設定頁儲存後再以 set_policy 更新
+    let prefs = SettingsFile::load(&dir);
+    let log = LogWriter::open(&dir, prefs.values.log_policy()).map_or_else(|_| LogSink::disabled(), LogSink::start);
     let db_path = dir.join(db::DB_FILENAME);
     if let Err(e) = db::open(&db_path) {
         log.send(LogEvent::DatabaseFailed { kind: database_failure(&e) });
@@ -112,7 +114,6 @@ fn real_main() -> i32 {
         return EXIT_STARTUP;
     }
     log.send(LogEvent::DatabaseChecked { schema_version: db::SCHEMA_VERSION as u32 });
-    let prefs = SettingsFile::load(&dir);
     let cfg = GatewayConfig {
         db_path,
         data_dir: dir.clone(),
@@ -203,6 +204,7 @@ fn gui(
             }
         });
     });
+    let log = cfg.log.clone();
     let gateway = GatewayHost::start(cfg, notify);
     let ctx = PageContext {
         data: data.clone(),
@@ -211,7 +213,7 @@ fn gui(
         gateway: Some(gateway.clone()),
         tray: Some(tray.as_weak()),
     };
-    let pages = wire_full(&ui, ctx, pages::registry());
+    let pages = wire_full(&ui, ctx, pages::registry_with_log(log.clone()));
 
     // 結束:先問目前頁(CHG-20261207-07),再正常關閉閘道(背景執行緒等待,至多 30 秒),完成後才離開事件迴圈;
     // 等待中再按一次「結束」立即離開
@@ -237,10 +239,10 @@ fn gui(
     // 監看不起來時只是回到由 Windows 直接終止,不阻擋啟動
     let session_ended = Rc::new(Cell::new(false));
     let _session_end = {
-        let (gateway, data, ended) = (gateway.clone(), data.clone(), session_ended.clone());
+        let (gateway, data, ended, log) = (gateway.clone(), data.clone(), session_ended.clone(), log.clone());
         SessionEndWatcher::new(move || {
             ended.set(true);
-            end_session(data, &gateway, SESSION_END_LIMIT);
+            end_session_and_flush(data, &gateway, &log, SESSION_END_LIMIT);
             let _ = slint::quit_event_loop();
         })
     };
