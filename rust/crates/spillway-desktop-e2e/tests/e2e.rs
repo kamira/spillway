@@ -269,3 +269,57 @@ fn gateway_menu_pause_and_simulated_logoff() {
     assert_eq!(code, Some(0));
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// CHG-20261218-01 T1 L4:真實執行檔的功能表——「匯入設定…」切到設定頁並打開匯入對話框(截圖);
+/// 「工具 › 低額度通知」寫入 desktop.json;「閘道 › 清除所有冷卻」可執行。只用暫存資料目錄。
+#[test]
+#[ignore = "需要互動式桌面工作階段;以 --ignored 執行"]
+fn menu_items_open_dialogs_and_toggle_settings() {
+    let _screen = SCREEN.lock().unwrap_or_else(|e| e.into_inner());
+    let out = Path::new("../../../artifacts/chg-20261218-01");
+    std::fs::create_dir_all(out).unwrap();
+    let out = PathBuf::from(std::fs::canonicalize(out).unwrap().to_string_lossy().trim_start_matches(r"\\?\").to_string());
+    let uia = Uia::new();
+    let home = std::env::temp_dir().join(format!("spillway-e2e-menu-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let port = free_port();
+    let _app = Proc(
+        Command::new(desktop_exe())
+            .args(["--port", &port.to_string(), "--test-exit-on-stdin-eof"])
+            .env("SPILLWAY_HOME", &home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    wait("閘道就緒", 30, || (http_status(port, "/api/settings/context") == Some(200)).then_some(()));
+    let walk = || format_walk(&parse(&uia.run(&["walk", MAIN_TITLE])).unwrap());
+
+    uia.run(&["menu", MAIN_TITLE, "匯入設定…"]);
+    wait("匯入對話框", 20, || walk().contains("預覽匯入").then_some(()));
+    assert_eq!(last_page(&home).as_deref(), Some("settings"), "切到設定頁");
+    uia.run(&["shot", MAIN_TITLE, out.join("menus.png").to_str().unwrap()]);
+    assert!(std::fs::metadata(out.join("menus.png")).unwrap().len() > 0);
+
+    // 本 crate 不依賴 serde_json:去掉空白後比對
+    let low_quota = || -> Option<bool> {
+        let text: String = std::fs::read_to_string(home.join("desktop.json")).ok()?.split_whitespace().collect();
+        if text.contains("\"low_quota_notify\":false") {
+            Some(false)
+        } else if text.contains("\"low_quota_notify\":true") {
+            Some(true)
+        } else {
+            None
+        }
+    };
+    uia.run(&["menu", MAIN_TITLE, "低額度通知"]);
+    wait("低額度通知關閉", 20, || (low_quota() == Some(false)).then_some(()));
+    uia.run(&["menu", MAIN_TITLE, "低額度通知"]);
+    wait("低額度通知開啟", 20, || (low_quota() == Some(true)).then_some(()));
+
+    uia.run(&["menu", MAIN_TITLE, "清除所有冷卻"]);
+    std::fs::write(out.join("menu-walk.txt"), walk()).unwrap();
+    drop(_app);
+    let _ = std::fs::remove_dir_all(&home);
+}

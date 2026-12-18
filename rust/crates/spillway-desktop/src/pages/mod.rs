@@ -25,6 +25,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use crate::data::{DataService, Domain};
+use spillway_core::store::log_sink::LogSink;
 use crate::gateway::GatewayHost;
 use crate::settings::SettingsFile;
 use crate::view::{GatewayStatus, Page};
@@ -123,8 +124,40 @@ pub trait PageController {
     fn on_gateway_status(&self, _ui: &MainWindow, _status: &GatewayStatus) {}
 }
 
+/// 功能表要求分頁執行的動作(CHG-20261218-01 決策 4):`navigate(頁, {"action": …})`。
+pub mod action {
+    /// 設定頁:打開匯入對話框。
+    pub const IMPORT: &str = "import";
+    /// 設定頁:匯出設定(存檔對話框)。
+    pub const EXPORT: &str = "export";
+    /// 設定頁:重新產生 token(打開既有的確認對話框)。
+    pub const ROTATE_TOKEN: &str = "rotate_token";
+    /// 帳本頁:以目前的篩選匯出 CSV。
+    pub const EXPORT_CSV: &str = "export_csv";
+
+    /// `navigate` 的篩選字串;只有 `action` 一個鍵。
+    pub fn filter(action: &str) -> String {
+        serde_json::json!({ "action": action }).to_string()
+    }
+
+    /// 篩選字串是動作時回傳動作名稱;其他(含一般的篩選條件)回傳 `None`。
+    pub fn parse(filter: &str) -> Option<String> {
+        let serde_json::Value::Object(map) = serde_json::from_str(filter).ok()? else { return None };
+        if map.len() != 1 {
+            return None;
+        }
+        map.get("action")?.as_str().map(str::to_owned)
+    }
+}
+
 /// 固定的九項註冊表,順序同 [`PageId::ALL`]。
 pub fn registry() -> Vec<Rc<dyn PageController>> {
+    registry_with_log(LogSink::disabled())
+}
+
+/// 同 [`registry`],設定頁寫入 `log`(正式程式用;CHG-20261218-01 決策 6、7)。
+pub fn registry_with_log(log: LogSink) -> Vec<Rc<dyn PageController>> {
+    let settings = settings::SettingsController::new(settings::Deps { log, ..Default::default() });
     vec![
         Rc::new(overview::OverviewController::default()),
         Rc::new(members::MembersController::default()),
@@ -132,7 +165,7 @@ pub fn registry() -> Vec<Rc<dyn PageController>> {
         Rc::new(mcp::McpController::default()),
         Rc::new(ledger::LedgerController::default()),
         Rc::new(logs::LogsController::default()),
-        Rc::new(settings::SettingsController::default()),
+        Rc::new(settings),
         Rc::new(tray::TrayController::default()),
         Rc::new(context_window::ContextWindowController::default()),
     ]

@@ -838,3 +838,20 @@ fn rereading_keeps_the_count_and_missing_rows_have_none() {
     a.settle();
     assert_eq!(a.api().get_related_text(), "相關日誌", "找不到的列沒有筆數");
 }
+
+/// CHG-20261218-01 T1 L2:功能表「匯出帳本 CSV…」切到帳本並以目前的篩選打開存檔對話框,篩選不變。
+#[test]
+fn the_menu_export_opens_the_save_dialog_with_the_current_filter() {
+    let waiting: Rc<RefCell<Vec<page::SaveDone>>> = Rc::default();
+    let w = waiting.clone();
+    let a = App::start_with("menu-export", Rc::new(move |_, done| w.borrow_mut().push(done)), |c| many(c, 2));
+    a.pick("結果", "error");
+    let before = a.picked();
+    a.ui.invoke_page_selected(0);
+    a.ui.invoke_menu_action("export-csv".into());
+    a.settle();
+    assert_eq!(a.ui.get_page(), LEDGER);
+    assert_eq!(waiting.borrow().len(), 1, "打開存檔對話框");
+    assert_eq!(a.picked(), before, "篩選不變");
+    waiting.take().pop().unwrap()(Ok(None));
+}

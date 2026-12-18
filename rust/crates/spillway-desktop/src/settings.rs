@@ -77,6 +77,16 @@ impl Default for DesktopSettings {
     }
 }
 
+impl DesktopSettings {
+    /// 日誌寫入端用的保存設定(CHG-20261218-01 決策 6:啟動時與設定儲存後套用)。
+    pub fn log_policy(&self) -> spillway_core::store::logs::LogPolicy {
+        spillway_core::store::logs::LogPolicy {
+            retention_days: self.log_retention_days,
+            max_file_bytes: u64::from(self.log_max_file_mb) * 1024 * 1024,
+        }
+    }
+}
+
 /// 讀檔結果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Origin {

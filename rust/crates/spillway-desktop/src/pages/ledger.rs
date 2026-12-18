@@ -641,6 +641,13 @@ impl PageController for LedgerController {
             return;
         }
         let i = &self.inner;
+        // 功能表「匯出帳本 CSV…」(CHG-20261218-01 決策 4):以目前的篩選匯出,篩選不變
+        if let Some(a) = super::action::parse(filter) {
+            if a == super::action::EXPORT_CSV {
+                i.export();
+            }
+            return;
+        }
         let Some(mut nav) = LedgerNav::parse(filter) else {
             i.notice("無法套用篩選條件", true);
             return;

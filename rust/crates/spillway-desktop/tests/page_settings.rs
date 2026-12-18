@@ -15,13 +15,15 @@ use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalSize, Model};
 use spillway_core::db;
 use spillway_core::rusqlite::Connection;
+use spillway_core::store::log_sink::LogSink;
+use spillway_core::store::logs::{LogPolicy, LogWriter};
 use spillway_core::store::settings::{self, ContextSettings};
 use spillway_core::token;
 use spillway_desktop::data::DataService;
 use spillway_desktop::dialogs::{DialogError, DialogResult};
 use spillway_desktop::gateway::{GatewayConfig, GatewayHost};
 use spillway_desktop::pages::settings::{Deps, SettingsController};
-use spillway_desktop::pages::{PageContext, PageController, Pages};
+use spillway_desktop::pages::{PageContext, PageController, PageId, Pages};
 use spillway_desktop::settings::SettingsFile;
 use spillway_desktop::view::GatewayStatus;
 use spillway_desktop::{MainWindow, SettingsApi, SettingsForm, SettingsTokenDialog, wire, wire_full};
@@ -47,6 +49,8 @@ struct Page {
     save_names: Rc<RefCell<Vec<String>>>,
     /// 「開啟舊檔」替身:下一次要回的結果。
     open_as: Rc<RefCell<DialogResult>>,
+    /// `with_log()` 時為寫入資料目錄 `logs/` 的真實日誌;否則 `disabled()`。
+    log: LogSink,
     dir: PathBuf,
 }
 
@@ -55,16 +59,25 @@ struct Setup {
     data: bool,
     gateway_port: Option<u16>,
     autostart: Arc<dyn Autostart>,
+    log: bool,
+    /// 另外註冊的控制器(功能表的攔截測試用)。
+    extra: Vec<Rc<dyn PageController>>,
 }
 
 fn setup(tag: &str) -> Setup {
     let dir = std::env::temp_dir().join(format!("spillway-desktop-settings-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    Setup { dir, data: true, gateway_port: None, autostart: Arc::new(MemoryAutostart::default()) }
+    Setup { dir, data: true, gateway_port: None, autostart: Arc::new(MemoryAutostart::default()), log: false, extra: Vec::new() }
 }
 
 impl Setup {
+    /// 設定頁寫入真實日誌(CHG-20261218-01 T2)。
+    fn with_log(mut self) -> Setup {
+        self.log = true;
+        self
+    }
+
     fn desktop_json(self, text: &str) -> Setup {
         std::fs::write(self.dir.join("desktop.json"), text).unwrap();
         self
@@ -103,7 +116,13 @@ impl Setup {
         let (answer, names) = (save_as.clone(), save_names.clone());
         let open_as = Rc::new(RefCell::new(Ok(None)));
         let open_answer = open_as.clone();
+        let sink = if self.log {
+            LogSink::start(LogWriter::open(&self.dir, LogPolicy::default()).unwrap())
+        } else {
+            LogSink::disabled()
+        };
         let controller = SettingsController::new(Deps {
+            log: sink.clone(),
             open_file: Some(Box::new(move |done| {
                 let r = open_answer.borrow().clone();
                 done(r);
@@ -129,10 +148,12 @@ impl Setup {
             gateway: gateway.clone(),
             tray: None,
         };
-        let pages = wire_full(&ui, ctx, vec![Rc::new(controller) as Rc<dyn PageController>]);
+        let mut list = vec![Rc::new(controller) as Rc<dyn PageController>];
+        list.extend(self.extra);
+        let pages = wire_full(&ui, ctx, list);
         ui.invoke_navigate(6, "".into());
         ui.show().unwrap();
-        let page = Page { ui, pages, prefs, data, gateway, status, jobs, opened, save_as, save_names, open_as, dir: self.dir };
+        let page = Page { ui, pages, prefs, data, gateway, status, jobs, opened, save_as, save_names, open_as, log: sink, dir: self.dir };
         if page.gateway.is_some() {
             page.wait_running();
         }
@@ -634,20 +655,45 @@ fn leaving_the_page_or_hiding_the_window_clears_the_token() {
 
 #[test]
 fn the_token_is_never_written_to_the_data_directory() {
-    let p = setup("token-files").open();
-    let t = p.issue();
+    // ACC-20261207-05 F6(CHG-20261218-01 T3):含子目錄(backups/、logs/)遞迴掃描
+    let p = setup("token-files").with_log().open();
+    drop(p.issue());
+    p.click("關閉");
+    p.pump_until("狀態", |p| p.api().get_token_text().starts_with("已設定"));
+    p.click("重新產生…");
+    p.click("確定重新產生");
+    let t = p.shown_token();
     p.edit(|f| f.log_days = "5".into());
     p.click("關閉");
     p.apply();
+    // 取代模式匯入:寫 backups/ 與 config_imported
+    p.click("匯入設定…");
+    let file = p.import_file(IMPORT_FILE);
+    p.api().set_import_mode(1);
+    p.api().invoke_import_mode_changed();
+    p.choose(&file);
+    p.preview();
+    p.click("確定匯入");
+    p.pump_until("匯入", |p| !p.api().get_import_open());
+    assert!(p.log.flush(WAIT));
     p.data.as_ref().unwrap().shutdown();
-    let mut files = 0;
-    for e in std::fs::read_dir(&p.dir).unwrap() {
-        let path = e.unwrap().path();
-        let bytes = std::fs::read(&path).unwrap();
-        assert!(!bytes.windows(t.expose().len()).any(|w| w == t.expose().as_bytes()), "{} 含有 token", path.display());
-        files += 1;
+    let mut files = Vec::new();
+    let mut stack = vec![p.dir.clone()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let path = e.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let bytes = std::fs::read(&path).unwrap();
+            assert!(!bytes.windows(t.expose().len()).any(|w| w == t.expose().as_bytes()), "{} 含有 token", path.display());
+            files.push(path);
+        }
     }
-    assert!(files >= 2);
+    for sub in ["backups", "logs"] {
+        assert!(files.iter().any(|f| f.parent().is_some_and(|d| d.ends_with(sub))), "沒有掃到 {sub}/:{files:?}");
+    }
     assert!(!p.api().get_message().contains(t.expose()));
 }
 
@@ -1159,4 +1205,237 @@ throw "no enabled element: $Name"
         });
         assert_eq!(code.unwrap().code(), Some(0));
     }
+}
+
+// ---------------------------------------------------------------- 日誌事件與保存設定(CHG-20261218-01 T2)
+
+impl Page {
+    /// 等日誌寫完,回傳 `logs/` 內全部事件名稱(依寫入順序)與全文。
+    fn log_events(&self) -> (Vec<String>, String) {
+        assert!(self.log.flush(WAIT));
+        let dir = spillway_core::store::logs::logs_dir(&self.dir);
+        let mut text = String::new();
+        if dir.exists() {
+            for n in names(&dir) {
+                text += &std::fs::read_to_string(dir.join(n)).unwrap();
+            }
+        }
+        let events = text
+            .lines()
+            .filter_map(|l| l.split("\"event\":\"").nth(1))
+            .map(|r| r.split('"').next().unwrap().to_owned())
+            .collect();
+        (events, text)
+    }
+}
+
+#[test]
+fn a_successful_import_is_logged_with_its_mode_and_counts() {
+    let p = setup("log-import").with_log().open();
+    // 取消:沒有事件
+    p.click("匯入設定…");
+    let file = p.import_file(IMPORT_FILE);
+    p.choose(&file);
+    p.preview();
+    p.click("取消匯入");
+    assert!(!p.log_events().0.contains(&"config_imported".to_owned()), "取消不記錄");
+
+    p.click("匯入設定…");
+    p.choose(&file);
+    p.preview();
+    p.click("確定匯入");
+    p.pump_until("匯入", |p| !p.api().get_import_open());
+    let (events, text) = p.log_events();
+    assert_eq!(events.iter().filter(|e| *e == "config_imported").count(), 1, "{text}");
+    let line = text.lines().find(|l| l.contains("config_imported")).unwrap();
+    assert!(line.contains("匯入設定(merge):新增 3、更新 0、刪除 0"), "{line}");
+    assert!(!text.contains(&file.display().to_string()), "日誌不含檔案路徑");
+}
+
+#[test]
+fn rotating_the_token_is_logged_without_the_token_but_the_first_issue_is_not() {
+    let p = setup("log-token").with_log().open();
+    let first = p.issue();
+    p.click("關閉");
+    p.pump_until("狀態", |p| p.api().get_token_text().starts_with("已設定"));
+    assert!(!p.log_events().0.contains(&"token_rotated".to_owned()), "首次產生不是輪替");
+
+    p.click("重新產生…");
+    p.click("確定重新產生");
+    let second = p.shown_token();
+    let (events, text) = p.log_events();
+    assert_eq!(events.iter().filter(|e| *e == "token_rotated").count(), 1, "{text}");
+    assert!(!text.contains(first.expose()) && !text.contains(second.expose()), "日誌不含 token");
+}
+
+#[test]
+fn saving_the_log_settings_applies_them_to_the_running_writer() {
+    // 單檔上限改成 1 MB 後,同一個寫入端用新值:寫滿 1 MB 就換下一個檔案
+    let p = setup("log-policy").with_log().open();
+    p.edit(|f| f.log_mb = "1".into());
+    p.apply();
+    assert_eq!(p.prefs.borrow().values.log_max_file_mb, 1);
+    // 佇列上限 1024 筆:分批送、每批等寫完,避免被丟棄
+    for _ in 0..30 {
+        for _ in 0..500 {
+            p.log.send(spillway_core::store::logs::LogEvent::GatewayStopped);
+        }
+        assert!(p.log.flush(WAIT));
+    }
+    assert_eq!(p.log.dropped(), 0);
+    let files = names(&spillway_core::store::logs::logs_dir(&p.dir));
+    assert!(files.len() >= 2, "1 MB 上限沒有生效:{files:?}");
+}
+
+// ---------------------------------------------------------------- ACC-20261207-05 F2(CHG-20261218-01 T3)
+
+/// 計算 `enable`/`disable` 次數的記憶體實作。
+#[derive(Default)]
+struct CountingAutostart {
+    inner: MemoryAutostart,
+    writes: std::sync::atomic::AtomicUsize,
+}
+
+impl Autostart for CountingAutostart {
+    fn command(&self) -> Result<Option<String>, AutostartError> {
+        self.inner.command()
+    }
+    fn enable(&self, exe: &Path) -> Result<(), AutostartError> {
+        self.writes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.enable(exe)
+    }
+    fn disable(&self) -> Result<(), AutostartError> {
+        self.writes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.disable()
+    }
+}
+
+#[test]
+fn applying_without_changing_the_autostart_switch_does_not_write_the_registry() {
+    let auto = Arc::new(CountingAutostart::default());
+    let mut s = setup("autostart-count");
+    s.autostart = auto.clone();
+    let p = s.open();
+    let writes = || auto.writes.load(std::sync::atomic::Ordering::SeqCst);
+    p.edit(|f| f.log_days = "7".into());
+    p.apply();
+    assert_eq!(writes(), 0, "開關沒改(關)時不寫");
+    p.edit(|f| f.autostart = true);
+    p.apply();
+    assert_eq!(writes(), 1);
+    p.edit(|f| f.log_days = "8".into());
+    p.apply();
+    assert_eq!(writes(), 1, "開關沒改(開)時不寫");
+    auto.disable().unwrap();
+}
+
+// ---------------------------------------------------------------- 功能表(CHG-20261218-01 T1)
+
+/// 總覽頁的替身:`armed` 之後有未儲存的變更,不讓離開(之前照常離開,讓測試先載入設定頁)。
+struct Blocker(Rc<std::cell::Cell<usize>>, Rc<std::cell::Cell<bool>>);
+
+impl PageController for Blocker {
+    fn id(&self) -> PageId {
+        PageId::Overview
+    }
+    fn can_leave(&self, _ui: &MainWindow, _resume: Rc<dyn Fn()>) -> bool {
+        if !self.1.get() {
+            return true;
+        }
+        self.0.set(self.0.get() + 1);
+        false
+    }
+}
+
+#[test]
+fn menu_items_with_dialogs_open_them_on_the_settings_page() {
+    let p = setup("menu-dialogs").open();
+    p.ui.invoke_page_selected(0);
+    assert_eq!(p.ui.get_page(), 0);
+    p.ui.invoke_menu_action("import".into());
+    assert_eq!(p.ui.get_page(), 6, "切到設定頁");
+    assert!(p.api().get_import_open(), "打開匯入對話框");
+    p.click("取消匯入");
+
+    *p.save_as.borrow_mut() = Ok(None);
+    p.ui.invoke_menu_action("export".into());
+    p.pump_until("匯出", |p| !p.api().get_export_busy());
+    assert_eq!(p.save_names.borrow().len(), 1, "打開存檔對話框");
+
+    drop(p.issue());
+    p.click("關閉");
+    p.pump_until("狀態", |p| p.api().get_token_text().starts_with("已設定"));
+    let before = p.stored_hash();
+    p.ui.invoke_page_selected(0);
+    p.ui.invoke_menu_action("rotate-token".into());
+    assert_eq!(p.ui.get_page(), 6);
+    assert_eq!(p.api().get_token_dialog(), SettingsTokenDialog::Confirm, "重新產生要先確認");
+    assert!(p.stored_hash() == before, "確認前 token 不變");
+    p.click("取消重新產生");
+}
+
+#[test]
+fn menu_navigation_goes_through_the_leave_check() {
+    let asked = Rc::new(std::cell::Cell::new(0));
+    let mut s = setup("menu-guard");
+    let armed = Rc::new(std::cell::Cell::new(false));
+    s.extra.push(Rc::new(Blocker(asked.clone(), armed.clone())));
+    let p = s.open();
+    // 停在總覽(替身)上:不讓離開,功能表的動作不執行
+    p.ui.invoke_page_selected(0);
+    assert_eq!(p.ui.get_page(), 0);
+    armed.set(true);
+    p.ui.invoke_menu_action("import".into());
+    assert_eq!(asked.get(), 1, "先問目前頁");
+    assert_eq!(p.ui.get_page(), 0);
+    assert!(!p.api().get_import_open());
+}
+
+#[test]
+fn menu_toggles_follow_the_system_and_desktop_json() {
+    let auto = Arc::new(MemoryAutostart::default());
+    let mut s = setup("menu-toggles");
+    s.autostart = auto.clone();
+    let p = s.open();
+    assert!(p.ui.get_menu_autostart_enabled() && !p.ui.get_menu_autostart());
+    assert!(p.ui.get_menu_low_quota());
+    // 設定頁有未套用的修改:功能表切換後不覆寫
+    p.edit(|f| f.port = "9999".into());
+    p.ui.invoke_page_selected(0);
+    p.ui.invoke_menu_action("autostart".into());
+    assert_eq!(p.ui.get_page(), 0, "不切頁");
+    assert_eq!(auto.command().unwrap(), Some(run_command(Path::new(EXE))));
+    assert!(p.ui.get_menu_autostart());
+    assert!(p.api().get_base().autostart, "設定頁未修改的欄位跟著更新");
+    assert_eq!(p.api().get_form().port, "9999", "已修改的欄位不覆寫");
+
+    p.ui.invoke_menu_action("low-quota".into());
+    assert!(!p.ui.get_menu_low_quota());
+    assert!(!p.prefs.borrow().values.low_quota_notify);
+    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(p.dir.join("desktop.json")).unwrap()).unwrap();
+    assert_eq!(saved["low_quota_notify"], serde_json::json!(false), "已寫入 desktop.json");
+
+    // 指向別處(Mismatch)也算開啟:再按一次是關閉
+    auto.enable(Path::new(r"D:\old\spillway-desktop.exe")).unwrap();
+    p.ui.invoke_page_selected(6);
+    assert!(p.ui.get_menu_autostart());
+    p.ui.invoke_menu_action("autostart".into());
+    assert_eq!(auto.command().unwrap(), None);
+    assert!(!p.ui.get_menu_autostart());
+}
+
+#[test]
+fn menu_items_without_dialogs_act_directly() {
+    let p = setup("menu-direct").open();
+    p.add_member("x", "{}");
+    p.conn().execute_batch("INSERT INTO cooldowns VALUES ('x', '2999-01-01T00:00:00Z', 'quota_exhausted');").unwrap();
+    p.ui.invoke_page_selected(0);
+    p.ui.invoke_menu_action("clear-cooldowns".into());
+    p.pump_until("清除冷卻", |p| p.conn().query_row("SELECT count(*) FROM cooldowns", [], |r| r.get::<_, i64>(0)).unwrap() == 0);
+    assert_eq!(p.ui.get_page(), 0, "不切頁");
+
+    p.ui.invoke_menu_action("open-data-dir".into());
+    p.ui.invoke_menu_action("open-logs".into());
+    assert_eq!(*p.opened.borrow(), [p.dir.clone(), spillway_core::store::logs::logs_dir(&p.dir)]);
+    assert!(spillway_core::store::logs::logs_dir(&p.dir).is_dir(), "沒有時先建立");
 }

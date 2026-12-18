@@ -16,7 +16,7 @@ pub use import::{
     Counts, ImportError, ImportMode, ImportSummary, MAX_ERRORS, Plan, PlanError, PlanSettings, apply, plan, preview,
 };
 pub use node::Node;
-pub use yaml::{ConfigError, parse};
+pub use yaml::{ConfigError, MAX_CONFIG_BYTES, parse, read_config_file};
 
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, params};

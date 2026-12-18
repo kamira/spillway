@@ -8,7 +8,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Duration;
@@ -158,7 +158,8 @@ impl State {
             |c| {
                 let now = OffsetDateTime::now_utc();
                 let all = quota::member_quota_rows(c, now)?;
-                Ok((store::api_spend_today(c, now)?, rows_of(c, &all, now)?, low_members(&all)))
+                let ids: BTreeSet<String> = all.iter().map(|m| m.id.clone()).collect();
+                Ok((store::api_spend_today(c, now)?, rows_of(c, &all, now)?, low_members(&all), ids))
             },
             |r| {
                 if let Some(s) = current() {
@@ -168,12 +169,19 @@ impl State {
         );
     }
 
-    fn loaded(&self, r: DataResult<(f64, MemberRows, Vec<Low>)>) {
+    fn loaded(&self, r: DataResult<(f64, MemberRows, Vec<Low>, BTreeSet<String>)>) {
         self.loading.set(false);
         let Some(tray) = self.tray.upgrade() else { return };
         let api = tray.global::<TrayApi>();
         match r {
-            Ok((spend, m, low)) => {
+            Ok((spend, m, low, ids)) => {
+                // F4(CHG-20261218-01 決策 10):已刪除成員的通知紀錄移除;有移除才寫回
+                {
+                    let mut prefs = self.prefs.borrow_mut();
+                    if retain_notified(&mut prefs, &ids) {
+                        let _ = prefs.save();
+                    }
+                }
                 api.set_spend_text(format!("今日 API 花費 ${spend:.2}").into());
                 api.set_note(SharedString::new());
                 api.set_can_clear(m.cooling);
@@ -347,6 +355,14 @@ pub fn due(low: &[Low], notified: &BTreeMap<String, String>) -> Vec<Low> {
 pub fn low_message(due: &[Low]) -> (String, String) {
     let parts: Vec<String> = due.iter().map(|l| format!("{} 剩 {}%", l.id, (l.ratio.clamp(0.0, 1.0) * 100.0 + 1e-9).floor())).collect();
     ("Spillway:成員額度偏低".to_owned(), parts.join("、"))
+}
+
+/// 只留下 `ids` 內成員的已通知紀錄;有移除時回傳 true(呼叫端寫回 `desktop.json`)。
+pub fn retain_notified(prefs: &mut SettingsFile, ids: &BTreeSet<String>) -> bool {
+    let Some(serde_json::Value::Object(map)) = prefs.values.extra.get_mut(NOTIFIED_KEY) else { return false };
+    let before = map.len();
+    map.retain(|k, _| ids.contains(k));
+    map.len() != before
 }
 
 /// `desktop.json` 的已通知紀錄;缺少或型別不符的項目略過。

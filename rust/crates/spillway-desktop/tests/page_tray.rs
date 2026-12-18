@@ -17,7 +17,9 @@ use spillway_core::quota;
 use spillway_core::time::{self, OffsetDateTime};
 use spillway_desktop::data::{DataService, Domain};
 use spillway_desktop::gateway::{GatewayConfig, GatewayHost};
-use spillway_desktop::pages::tray::{Low, NOTIFIED_KEY, Notifier, TrayController, TrayDeps, bar, due, low_members, low_message, member_rows};
+use spillway_desktop::pages::tray::{
+    Low, NOTIFIED_KEY, Notifier, TrayController, TrayDeps, bar, due, low_members, low_message, member_rows, retain_notified,
+};
 use spillway_desktop::pages::{PageContext, PageController, Pages};
 use spillway_desktop::settings::SettingsFile;
 use spillway_desktop::view::GatewayStatus;
@@ -544,4 +546,21 @@ fn a_failed_notification_is_not_recorded_and_is_retried() {
     t.touch();
     t.pump_until("重送", |t| t.calls() == 2);
     t.pump_until("紀錄", |t| t.recorded().is_some());
+}
+
+/// ACC-20261207-05 F4(CHG-20261218-01 T3):已刪除成員的通知紀錄移除,其他不動;沒有移除時回報不需寫回。
+#[test]
+fn notified_records_of_deleted_members_are_removed() {
+    let dir = std::env::temp_dir().join(format!("spillway-tray-retain-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("desktop.json"), format!(r#"{{"{NOTIFIED_KEY}": {{"a": "1", "gone": "2", "b": "none"}}, "keep": 1}}"#)).unwrap();
+    let mut prefs = SettingsFile::load(&dir);
+    let ids: std::collections::BTreeSet<String> = ["a", "b", "c"].map(String::from).into();
+    assert!(retain_notified(&mut prefs, &ids));
+    assert!(!retain_notified(&mut prefs, &ids), "第二次沒有可移除的");
+    let map = prefs.values.extra.get(NOTIFIED_KEY).unwrap().as_object().unwrap();
+    assert_eq!(map.keys().collect::<Vec<_>>(), ["a", "b"]);
+    assert_eq!(prefs.values.extra.get("keep"), Some(&serde_json::json!(1)), "其他欄位不動");
+    let _ = std::fs::remove_dir_all(&dir);
 }

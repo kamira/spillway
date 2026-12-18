@@ -1074,3 +1074,27 @@ fn cross_import() {
     };
     std::fs::write(env("SPILLWAY_CROSS_OUT"), out.to_string()).unwrap();
 }
+
+/// CHG-20261218-01 T3 L1(ACC-20261207-05 F1):超過上限的檔案不讀內容就回錯誤;上限內照常讀入。
+#[test]
+fn read_config_file_refuses_large_files_without_reading_them() {
+    let d = std::env::temp_dir().join(format!("spillway-settings-readcfg-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let ok = d.join("ok.yaml");
+    std::fs::write(&ok, "version: 1\n").unwrap();
+    assert_eq!(settings::read_config_file(&ok).unwrap(), b"version: 1\n");
+    let exact = d.join("exact.yaml");
+    std::fs::write(&exact, vec![b'#'; settings::MAX_CONFIG_BYTES]).unwrap();
+    assert_eq!(settings::read_config_file(&exact).unwrap().len(), settings::MAX_CONFIG_BYTES);
+    // 稀疏檔:大小超過上限但不占空間;若真的讀內容會讀到 1 GiB
+    let big = d.join("big.yaml");
+    std::fs::File::create(&big).unwrap().set_len(1 << 30).unwrap();
+    let t0 = std::time::Instant::now();
+    let e = settings::read_config_file(&big).unwrap_err();
+    assert!(e.contains("超過上限"), "{e}");
+    assert!(t0.elapsed() < std::time::Duration::from_secs(1), "不應讀內容");
+    let e = settings::read_config_file(&d.join("missing.yaml")).unwrap_err();
+    assert!(e.starts_with("無法讀取"), "{e}");
+    let _ = std::fs::remove_dir_all(&d);
+}
