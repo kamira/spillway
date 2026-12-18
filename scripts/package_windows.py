@@ -28,7 +28,7 @@ import gen_licenses  # noqa: E402
 
 TARGET = "x86_64-pc-windows-gnu"
 EXES = ("spillway-desktop.exe", "spillway-rs.exe")
-README = """Spillway 溢流閘(Rust 版,可攜式)
+README = """Spillway 分洪道(Rust 版,可攜式)
 ================================
 
 spillway-desktop.exe  桌面程式:主視窗、系統匣與閘道(127.0.0.1:8787)。關閉主視窗會縮到系統匣,

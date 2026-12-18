@@ -88,19 +88,19 @@ mod tests {
     #[test]
     fn picks_only_own_visible_window_with_exact_title() {
         let list = [
-            c(7, true, "Spillway 溢流閘"),      // 別的行程(例如第二個實例)
-            c(42, false, "Spillway 溢流閘"),    // 本行程但隱藏
-            c(42, true, "Spillway 溢流閘 - x"), // 標題不同(例如 Context 視窗)
-            c(42, true, "Spillway 溢流閘"),
+            c(7, true, "Spillway 分洪道"),      // 別的行程(例如第二個實例)
+            c(42, false, "Spillway 分洪道"),    // 本行程但隱藏
+            c(42, true, "Spillway 分洪道 - x"), // 標題不同(例如 Context 視窗)
+            c(42, true, "Spillway 分洪道"),
         ];
-        assert_eq!(pick(&list, 42, "Spillway 溢流閘"), Some(3));
+        assert_eq!(pick(&list, 42, "Spillway 分洪道"), Some(3));
     }
 
     #[test]
     fn nothing_found_means_none() {
-        assert_eq!(pick(&[], 42, "Spillway 溢流閘"), None);
-        assert_eq!(pick(&[c(7, true, "Spillway 溢流閘")], 42, "Spillway 溢流閘"), None);
-        assert_eq!(pick(&[c(42, true, "")], 42, "Spillway 溢流閘"), None);
+        assert_eq!(pick(&[], 42, "Spillway 分洪道"), None);
+        assert_eq!(pick(&[c(7, true, "Spillway 分洪道")], 42, "Spillway 分洪道"), None);
+        assert_eq!(pick(&[c(42, true, "")], 42, "Spillway 分洪道"), None);
     }
 
     #[test]

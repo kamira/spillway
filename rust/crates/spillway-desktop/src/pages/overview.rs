@@ -246,7 +246,7 @@ pub fn cards(s: &Summary, cooling: &[String]) -> [(String, String, String); 4] {
     [
         ("近 24 小時請求".into(), int(s.requests_24h), diff_text),
         ("今日 API 花費".into(), usd(s.api_spend_today), format!("本月 {}", usd(s.api_spend_month))),
-        ("溢流到 API/local".into(), format!("{} / {}", int(s.overflow_api), int(s.overflow_local)), "近 24 小時".into()),
+        ("分流到 API/local".into(), format!("{} / {}", int(s.overflow_api), int(s.overflow_local)), "近 24 小時".into()),
         ("冷卻中成員".into(), int(cooling.len() as i64), names),
     ]
 }
