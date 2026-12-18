@@ -4,7 +4,8 @@
 #   invoke <視窗標題> <名稱>       → {"ok":true,"via":"invoke|click"}(依 Name 找按鈕,同名取最左邊的;有 InvokePattern 用它,否則點中心)
 #   shot <視窗標題> <png 路徑>     → {"ok":true,"w":..,"h":..}(視窗截圖,PrintWindow:不含蓋在上面的其他視窗)
 #   close <視窗標題>               → {"ok":true}(WindowPattern.Close)
-#   press <視窗標題> <按鈕名稱>    → {"ok":true}(訊息框的按鈕)
+#   press <視窗標題> <按鈕名稱>    → {"ok":true}(訊息框的按鈕:InvokePattern,或對按鈕 HWND 送 WM_COMMAND;不移動滑鼠)
+# invoke 與 press 需要退回滑鼠點擊時,只在目標視窗在最前面且該點沒被蓋住時點,否則失敗,不會點到別的程式
 #   menu <視窗標題> <項目文字>     → {"ok":true}(視窗功能表的項目:不在 UIA 控制檢視內,改讀 HMENU;停用或找不到時失敗)
 #   endsession <視窗標題>          → {"ok":true,"agreed":true}(對該行程的登出監看視窗送與登出相同的訊息;不會登出使用者)
 param([string]$Action, [string]$Title, [string]$Arg)
@@ -28,6 +29,28 @@ public static class M {
   [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowExW(IntPtr p, IntPtr after, string cls, string name);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr h);
+  [StructLayout(LayoutKind.Sequential)] struct PT { public int X; public int Y; }
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(PT p);
+  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint f);
+  // 對話框的按鈕(有自己的 HWND):送 WM_COMMAND 給對話框,不移動滑鼠、不需要在最前面(CHG-20261218-02)
+  public static string Command(IntPtr dialog, IntPtr button) {
+    int id = GetDlgCtrlID(button);
+    if (id == 0) return "no control id";
+    return PostMessageW(dialog, 0x111, (IntPtr)id, button) ? "ok" : "post failed";
+  }
+  // 只有目標視窗在最前面、而且該點確實落在目標視窗上才點擊;否則不點(CHG-20261218-02:不能點到別的程式)
+  public static string Click(IntPtr h, int x, int y) {
+    SetForegroundWindow(h);
+    System.Threading.Thread.Sleep(200);
+    if (GetForegroundWindow() != h) return "target window is not in front";
+    PT p; p.X = x; p.Y = y;
+    if (GetAncestor(WindowFromPoint(p), 2) != h) return "point is covered by another window";
+    SetCursorPos(x, y);
+    mouse_event(2, 0, 0, 0, UIntPtr.Zero); mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+    return "ok";
+  }
   const uint BYPOS = 0x400;
   static string Pick(IntPtr h, IntPtr m, string name) {
     for (int i = 0; i < GetMenuItemCount(m); i++) {
@@ -101,10 +124,9 @@ switch ($Action) {
     if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$p)) {
       $p.Invoke(); Out-Json @{ ok = $true; via = "invoke" }
     } else {
-      [M]::SetForegroundWindow([IntPtr]$win.Current.NativeWindowHandle) | Out-Null
       $r = $el.Current.BoundingRectangle
-      [M]::SetCursorPos([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)) | Out-Null
-      [M]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [M]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+      $c = [M]::Click([IntPtr]$win.Current.NativeWindowHandle, [int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2))
+      if ($c -ne "ok") { throw "not clicked ${Arg}: $c" }
       Out-Json @{ ok = $true; via = "click" }
     }
   }
@@ -135,13 +157,20 @@ switch ($Action) {
     if ($b.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$p)) {
       $p.Invoke(); Out-Json @{ ok = $true; via = "invoke" }
     } else {
-      # 訊息框的按鈕在 UIA 可能只是 Pane(沒有 InvokePattern):點中心
-      [M]::SetForegroundWindow([IntPtr]$win.Current.NativeWindowHandle) | Out-Null
-      Start-Sleep -Milliseconds 200
-      $r = $b.Current.BoundingRectangle
-      [M]::SetCursorPos([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)) | Out-Null
-      [M]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [M]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
-      Out-Json @{ ok = $true; via = "click" }
+      # 訊息框的按鈕在 UIA 可能只是 Pane(沒有 InvokePattern):有自己的 HWND 就送 WM_COMMAND,
+      # 否則只在不會點到別的視窗時點中心
+      $bh = [IntPtr]$b.Current.NativeWindowHandle
+      $dh = [IntPtr]$win.Current.NativeWindowHandle
+      if ($bh -ne [IntPtr]::Zero) {
+        $c = [M]::Command($dh, $bh)
+        if ($c -ne "ok") { throw "not pressed ${Arg}: $c" }
+        Out-Json @{ ok = $true; via = "command" }
+      } else {
+        $r = $b.Current.BoundingRectangle
+        $c = [M]::Click($dh, [int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2))
+        if ($c -ne "ok") { throw "not clicked ${Arg}: $c" }
+        Out-Json @{ ok = $true; via = "click" }
+      }
     }
   }
   "menu" {
