@@ -4,7 +4,7 @@
 
 ## 一、專案摘要
 
-Spillway（溢流閘）是一套單人使用、本機執行的 LLM 路由閘道：把訂閱 CLI、雲端 API key 與 local 模型納入同一套群組與 tag，對外只暴露 route 名稱，由閘道依「訂閱 → API → local」順序選模型，並以 dashboard 顯示各成員的剩餘額度。
+Spillway（分洪道）是一套單人使用、本機執行的 LLM 路由閘道：把訂閱 CLI、雲端 API key 與 local 模型納入同一套群組與 tag，對外只暴露 route 名稱，由閘道依「訂閱 → API → local」順序選模型，並以 dashboard 顯示各成員的剩餘額度。
 
 **專案目的**：用足訂閱方案附贈的程式化額度（如 Claude Agent SDK credit），並與其他公司的模型及工具混用。所有呼叫皆經由官方 CLI 或官方 API，符合各家現行政策。
 

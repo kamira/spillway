@@ -1,8 +1,8 @@
 # Spillway
 
-**溢流閘**：依額度溢流的個人 LLM 路由閘道（credit-aware LLM router）。
+**分洪道**：依額度分流的個人 LLM 路由閘道（credit-aware LLM router）。
 
-訂閱方案附贈的 credit 優先用完，用完才溢流到 API，最後才是 local 模型。對外只暴露 route 名稱，由閘道決定實際使用哪個模型與 effort，並提供 dashboard 顯示各成員的剩餘額度。
+訂閱方案附贈的 credit 優先用完，用完才分流到 API，最後才是 local 模型。對外只暴露 route 名稱，由閘道決定實際使用哪個模型與 effort，並提供 dashboard 顯示各成員的剩餘額度。
 
 ![系統架構](docs/images/architecture.png)
 

@@ -2,7 +2,7 @@
 <!-- CHG-20261201-02 T14(決策 15):Per-Monitor V2 DPI、Common Controls v6、宣告支援 Windows 10/11、以呼叫者權限執行(不要求系統管理員)。 -->
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <assemblyIdentity type="win32" name="Spillway.Desktop" version="0.0.0.0" processorArchitecture="amd64"/>
-  <description>Spillway 溢流閘</description>
+  <description>Spillway 分洪道</description>
   <dependency>
     <dependentAssembly>
       <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0"

@@ -160,7 +160,7 @@ fn cards_and_infobar_text() {
     let c = page::cards(&s, &["claude-cli".into()]);
     assert_eq!(c[0], ("近 24 小時請求".into(), "214".into(), "比前 24 小時多 18".into()));
     assert_eq!(c[1], ("今日 API 花費".into(), "$1.42".into(), "本月 $23.80".into()));
-    assert_eq!(c[2], ("溢流到 API/local".into(), "31 / 4".into(), "近 24 小時".into()));
+    assert_eq!(c[2], ("分流到 API/local".into(), "31 / 4".into(), "近 24 小時".into()));
     assert_eq!(c[3], ("冷卻中成員".into(), "1".into(), "claude-cli".into()));
     let fewer = Summary { requests_prev_24h: 300, ..s.clone() };
     assert_eq!(page::cards(&fewer, &[])[0].2, "比前 24 小時少 86");
@@ -425,7 +425,7 @@ fn failed_clear_shows_error_and_keeps_cooling() {
 
 // ================================================================ L3(page_overview.feature)
 
-/// Scenario: 摘要卡顯示近 24 小時請求、今日 API 花費、溢流與冷卻中成員
+/// Scenario: 摘要卡顯示近 24 小時請求、今日 API 花費、分流與冷卻中成員
 #[test]
 fn summary_cards() {
     let a = App::start("cards", |c| {
@@ -450,7 +450,7 @@ fn summary_cards() {
         .sum();
     assert_eq!(quota_sum, 4, "與表格的 24h 請求欄同口徑");
     assert_eq!(c[1], ("今日 API 花費".into(), page::usd(s.api_spend_today), format!("本月 {}", page::usd(s.api_spend_month))));
-    assert_eq!(c[2], ("溢流到 API/local".into(), "2 / 1".into(), "近 24 小時".into()));
+    assert_eq!(c[2], ("分流到 API/local".into(), "2 / 1".into(), "近 24 小時".into()));
     assert_eq!(c[3], ("冷卻中成員".into(), "1".into(), "sub".into()));
 }
 

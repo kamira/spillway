@@ -1,6 +1,6 @@
 """產生 `rust/crates/spillway-desktop/res/spillway.ico`(CHG-20261201-02 T14;決策 15)。只用標準庫。
 
-圖樣:藍色圓角方塊,中間一道白色「溢流」橫線(與系統匣圖示相同)。尺寸 16、24、32、48、256,每個尺寸以 PNG 存入 ICO
+圖樣:藍色圓角方塊,中間一道白色「分流」橫線(與系統匣圖示相同)。尺寸 16、24、32、48、256,每個尺寸以 PNG 存入 ICO
 (Windows Vista 起支援)。重新產生:`python scripts/gen_icon.py`,輸出固定(同一程式碼產生同樣位元組)。
 """
 from __future__ import annotations

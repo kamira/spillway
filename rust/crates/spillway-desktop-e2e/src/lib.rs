@@ -223,8 +223,8 @@ mod tests {
 
     #[test]
     fn format_fixed_tree() {
-        let t = n("Window", "Spillway 溢流閘", vec![n("Button", "總覽", vec![]), n("Group", "", vec![n("Text", "資料目錄 C:\\x", vec![])])]);
-        assert_eq!(format_walk(&t), "Window \"Spillway 溢流閘\"\n  Button \"總覽\"\n  Group \"\"\n    Text \"資料目錄 C:\\x\"\n");
+        let t = n("Window", "Spillway 分洪道", vec![n("Button", "總覽", vec![]), n("Group", "", vec![n("Text", "資料目錄 C:\\x", vec![])])]);
+        assert_eq!(format_walk(&t), "Window \"Spillway 分洪道\"\n  Button \"總覽\"\n  Group \"\"\n    Text \"資料目錄 C:\\x\"\n");
         assert!(contains(&t, "Text", "資料目錄 C:\\x"));
         assert!(!contains(&t, "Button", "成員"));
     }
@@ -232,9 +232,9 @@ mod tests {
     #[test]
     fn parse_powershell_json_shapes() {
         // ConvertTo-Json:中文可能被跳脫成 \uXXXX;單一子節點被展開成物件;空陣列為 []
-        let s = r#"{"role":"Window","name":"Spillway \u6ea2\u6d41\u9598","children":[{"role":"Button","name":"總覽","children":[]},{"role":"Pane","name":"a\"b\\c","children":{"role":"Text","name":"x","children":[]}}]}"#;
+        let s = r#"{"role":"Window","name":"Spillway \u5206\u6d2a\u9053","children":[{"role":"Button","name":"總覽","children":[]},{"role":"Pane","name":"a\"b\\c","children":{"role":"Text","name":"x","children":[]}}]}"#;
         let t = parse(s).unwrap();
-        assert_eq!(t.name, "Spillway 溢流閘");
+        assert_eq!(t.name, "Spillway 分洪道");
         assert_eq!(t.children[0].name, "總覽");
         assert_eq!(t.children[1].name, "a\"b\\c");
         assert_eq!(t.children[1].children, vec![n("Text", "x", vec![])]);

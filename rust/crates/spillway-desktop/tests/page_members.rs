@@ -1303,7 +1303,7 @@ mod real_exe {
 
     use spillway_platform::credentials::WindowsCredentials;
 
-    const TITLE: &str = "Spillway 溢流閘";
+    const TITLE: &str = "Spillway 分洪道";
     /// 走訪與截圖沿用 spillway-desktop-e2e 的腳本(唯讀引用)。
     const UIA: &str = include_str!("../../spillway-desktop-e2e/src/uia.ps1");
     /// 該腳本沒有「選取清單項目」與「填值」。這裡只用 UIA 的 pattern,不移動滑鼠、不送按鍵;要填的值由 stdin 傳入。

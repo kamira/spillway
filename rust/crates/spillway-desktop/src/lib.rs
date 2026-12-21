@@ -155,7 +155,7 @@ impl Switcher {
 }
 
 /// 主視窗標題(`ui/main.slint`);找自己的視窗時用(CHG-20261208-03 決策 2)。
-pub const MAIN_WINDOW_TITLE: &str = "Spillway 溢流閘";
+pub const MAIN_WINDOW_TITLE: &str = "Spillway 分洪道";
 
 /// 把主視窗帶到前面(CHG-20261208-03 決策 1):隱藏時顯示、最小化時還原、再移到最前面;最大化狀態保留。
 /// 系統拒絕移到前面時不強制,也不回報錯誤(決策 3)。
@@ -236,7 +236,7 @@ pub fn tray_image() -> slint::Image {
     let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(16, 16);
     for (i, px) in buf.make_mut_slice().iter_mut().enumerate() {
         let (x, y) = (i % 16, i / 16);
-        // 藍底,中間一道白色「溢流」橫線
+        // 藍底,中間一道白色「分流」橫線
         *px = if (7..=8).contains(&y) && (3..13).contains(&x) {
             slint::Rgba8Pixel { r: 0xff, g: 0xff, b: 0xff, a: 0xff }
         } else {
