@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use spillway_desktop_e2e::serde_json_free::parse;
 use spillway_desktop_e2e::{UIA_SCRIPT, contains, format_walk};
 
-const MAIN_TITLE: &str = "Spillway 溢流閘";
+const MAIN_TITLE: &str = "Spillway 分洪道";
 const BOX_TITLE: &str = "Spillway";
 const PAGES: [(&str, &str); 7] = [
     ("總覽", "overview"),

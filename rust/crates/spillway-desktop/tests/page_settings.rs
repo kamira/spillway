@@ -1014,7 +1014,7 @@ mod real_exe {
 
     use serde_json::Value;
 
-    const TITLE: &str = "Spillway 溢流閘";
+    const TITLE: &str = "Spillway 分洪道";
     /// 走訪與截圖沿用 spillway-desktop-e2e 的腳本(唯讀引用)。
     const UIA: &str = include_str!("../../spillway-desktop-e2e/src/uia.ps1");
     /// 只用 UIA 的 pattern,不移動滑鼠、不送按鍵。`dialog`:在標題為 `$Name` 的檔案對話框,把 stdin 填進

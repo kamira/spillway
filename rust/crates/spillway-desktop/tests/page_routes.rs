@@ -1200,7 +1200,7 @@ mod real_exe {
 
     use serde_json::Value;
 
-    const TITLE: &str = "Spillway 溢流閘";
+    const TITLE: &str = "Spillway 分洪道";
     /// 走訪與截圖沿用 spillway-desktop-e2e 的腳本(唯讀引用)。
     const UIA: &str = include_str!("../../spillway-desktop-e2e/src/uia.ps1");
     /// 該腳本沒有的動作:選取、填值、展開選單、視窗狀態與滑鼠拖曳。

@@ -633,7 +633,7 @@ fn real_exe_logs_page() {
     use std::os::windows::process::CommandExt;
     use std::process::{Child, Command, Stdio};
 
-    const TITLE: &str = "Spillway 溢流閘";
+    const TITLE: &str = "Spillway 分洪道";
     struct Guard(Child, [PathBuf; 2]);
     impl Drop for Guard {
         fn drop(&mut self) {
