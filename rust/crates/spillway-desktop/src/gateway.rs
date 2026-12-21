@@ -9,6 +9,9 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use spillway_core::store::log_sink::{LogSink, gateway_failure};
+use spillway_core::store::logs::{GatewayFailure, LogEvent};
+
 use crate::data::DataService;
 use crate::view::GatewayStatus;
 
@@ -26,6 +29,8 @@ pub struct GatewayConfig {
     /// 0 表示由系統挑選(測試用)。
     pub port: u16,
     pub grace: Duration,
+    /// 閘道事件寫入日誌(CHG-20261216-01);測試可用 `LogSink::disabled()`。
+    pub log: LogSink,
 }
 
 pub type Notify = Arc<dyn Fn(GatewayStatus) + Send + Sync>;
@@ -218,21 +223,42 @@ pub fn end_session(data: Option<DataService>, gateway: &GatewayHost, limit: Dura
     gw && data
 }
 
+/// 登出時等日誌的最短時間(CHG-20261218-01 決策 11)。
+pub const LOG_FLUSH_MIN: Duration = Duration::from_millis(200);
+
+/// `end_session` 用掉 `elapsed` 之後,留給日誌寫完的時間:`limit` 的剩餘,至少 [`LOG_FLUSH_MIN`]。
+pub fn log_flush_budget(elapsed: Duration, limit: Duration) -> Duration {
+    limit.saturating_sub(elapsed).max(LOG_FLUSH_MIN)
+}
+
+/// 登出與關機:[`end_session`] 之後在剩餘時間內等日誌寫完(最後的 `GatewayStopped` 不遺失)。
+pub fn end_session_and_flush(data: Option<DataService>, gateway: &GatewayHost, log: &LogSink, limit: Duration) -> bool {
+    let begun = Instant::now();
+    let closed = end_session(data, gateway, limit);
+    let flushed = log.flush(log_flush_budget(begun.elapsed(), limit));
+    closed && flushed
+}
+
 fn run(cfg: GatewayConfig, notify: Notify, pause: Arc<PauseState>, stop: tokio::sync::oneshot::Receiver<Limits>) {
     notify(GatewayStatus::Starting);
     let rt = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(e) => {
+            let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, cfg.port);
+            cfg.log.send(LogEvent::GatewayFailed { addr: addr.into(), kind: GatewayFailure::Other });
             notify(GatewayStatus::Failed(format!("無法建立執行期({e})")));
             return;
         }
     };
     let inner_notify = notify.clone();
+    let log = cfg.log.clone();
+    let inner_log = log.clone();
     // 沒有經過關閉(伺服器自行結束)時用預設
     let mut tail = TAIL;
     let tail_ref = &mut tail;
     let served = rt.block_on(async move {
         let notify = inner_notify;
+        let log = inner_log;
         let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, cfg.port);
         let listener = match tokio::net::TcpListener::bind(addr).await {
             Ok(l) => l,
@@ -242,6 +268,7 @@ fn run(cfg: GatewayConfig, notify: Notify, pause: Arc<PauseState>, stop: tokio::
                 } else {
                     format!("無法監聽 {addr}({e})")
                 };
+                log.send(LogEvent::GatewayFailed { addr: addr.into(), kind: gateway_failure(&e) });
                 notify(GatewayStatus::Failed(reason));
                 return false;
             }
@@ -264,6 +291,7 @@ fn run(cfg: GatewayConfig, notify: Notify, pause: Arc<PauseState>, stop: tokio::
         {
             let mut live = pause.live.lock().unwrap();
             *live = Some(bound);
+            log.send(LogEvent::GatewayStarted { addr: bound.into() });
             notify(pause.status(bound));
         }
         tokio::select! {
@@ -287,6 +315,7 @@ fn run(cfg: GatewayConfig, notify: Notify, pause: Arc<PauseState>, stop: tokio::
     rt.shutdown_timeout(tail);
     // 沒有開始監聽時,最後的狀態停在 Failed(原因要留在狀態列,系統匣的「結束」也要能按)
     if served {
+        log.send(LogEvent::GatewayStopped);
         notify(GatewayStatus::Stopped);
     }
 }
@@ -309,7 +338,7 @@ mod tests {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let s = seen.clone();
         let gw = Gateway::start(
-            GatewayConfig { db_path: d.join(spillway_core::db::DB_FILENAME), data_dir: d.clone(), port, grace },
+            GatewayConfig { db_path: d.join(spillway_core::db::DB_FILENAME), data_dir: d.clone(), port, grace, log: LogSink::disabled() },
             Arc::new(move |st| s.lock().unwrap().push(st)),
         );
         (gw, seen, d)
@@ -358,6 +387,46 @@ mod tests {
         std::fs::remove_dir_all(&d).ok();
     }
 
+    /// CHG-20261216-01 T1 L2:閘道事件寫入資料目錄的 `logs/`。
+    fn logged(tag: &str, port: u16) -> (Vec<String>, Vec<GatewayStatus>) {
+        let d = home(tag);
+        let log = LogSink::start(spillway_core::store::logs::LogWriter::open(&d, Default::default()).unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let s = seen.clone();
+        let gw = Gateway::start(
+            GatewayConfig { db_path: d.join(spillway_core::db::DB_FILENAME), data_dir: d.clone(), port, grace: GRACE, log: log.clone() },
+            Arc::new(move |st| s.lock().unwrap().push(st)),
+        );
+        if port == 0 {
+            wait_running(&seen);
+        }
+        gw.shutdown();
+        assert!(log.flush(Duration::from_secs(5)));
+        let mut events = Vec::new();
+        for f in std::fs::read_dir(spillway_core::store::logs::logs_dir(&d)).unwrap() {
+            for l in std::fs::read_to_string(f.unwrap().path()).unwrap().lines() {
+                events.push(l.split("\"event\":\"").nth(1).unwrap().split('"').next().unwrap().to_owned());
+            }
+        }
+        std::fs::remove_dir_all(&d).ok();
+        let s = seen.lock().unwrap().clone();
+        (events, s)
+    }
+
+    #[test]
+    fn start_and_stop_are_logged() {
+        let (events, _) = logged("logstart", 0);
+        assert_eq!(events, ["gateway_started", "gateway_stopped"]);
+    }
+
+    #[test]
+    fn port_in_use_is_logged() {
+        let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (events, s) = logged("logbusy", busy.local_addr().unwrap().port());
+        assert_eq!(events, ["gateway_failed"]);
+        assert!(matches!(s.last(), Some(GatewayStatus::Failed(_))), "狀態照舊:{s:?}");
+    }
+
     /// D-6 改埠號:舊閘道正常關閉、新閘道在新埠回應;關閉後的 restart 不再啟動。
     #[test]
     fn host_restarts_on_new_port_and_stays_closed_after_shutdown() {
@@ -365,7 +434,7 @@ mod tests {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let s = seen.clone();
         let host = GatewayHost::start(
-            GatewayConfig { db_path: d.join(spillway_core::db::DB_FILENAME), data_dir: d.clone(), port: 0, grace: GRACE },
+            GatewayConfig { db_path: d.join(spillway_core::db::DB_FILENAME), data_dir: d.clone(), port: 0, grace: GRACE, log: LogSink::disabled() },
             Arc::new(move |st| s.lock().unwrap().push(st)),
         );
         let first = wait_running(&seen);
@@ -392,7 +461,7 @@ mod tests {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let s = seen.clone();
         let host = GatewayHost::start(
-            GatewayConfig { db_path: d.join(spillway_core::db::DB_FILENAME), data_dir: d.clone(), port: 0, grace: GRACE },
+            GatewayConfig { db_path: d.join(spillway_core::db::DB_FILENAME), data_dir: d.clone(), port: 0, grace: GRACE, log: LogSink::disabled() },
             Arc::new(move |st| s.lock().unwrap().push(st)),
         );
         (host, seen, d)
@@ -590,6 +659,37 @@ mod tests {
         let t0 = Instant::now();
         gw.shutdown();
         assert!(t0.elapsed() < Duration::from_secs(5), "沒有進行中的請求時不必等到上限");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// CHG-20261218-01 T4 L1:留給日誌的時間是剩餘時間,至少 0.2 秒。
+    #[test]
+    fn log_flush_budget_uses_what_is_left() {
+        let limit = Duration::from_secs(4);
+        assert_eq!(log_flush_budget(Duration::from_secs(1), limit), Duration::from_secs(3));
+        assert_eq!(log_flush_budget(Duration::from_millis(3_900), limit), LOG_FLUSH_MIN);
+        assert_eq!(log_flush_budget(Duration::from_secs(9), limit), LOG_FLUSH_MIN);
+    }
+
+    /// CHG-20261218-01 T4 L2:登出路徑關閉閘道後,最後的 `gateway_stopped` 已寫進檔案才回傳。
+    #[test]
+    fn session_end_writes_the_last_log_event() {
+        let d = home("sessionlog");
+        let log = LogSink::start(spillway_core::store::logs::LogWriter::open(&d, Default::default()).unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let s = seen.clone();
+        let host = GatewayHost::start(
+            GatewayConfig { db_path: d.join(spillway_core::db::DB_FILENAME), data_dir: d.clone(), port: 0, grace: GRACE, log: log.clone() },
+            Arc::new(move |st| s.lock().unwrap().push(st)),
+        );
+        wait_running(&seen);
+        assert!(end_session_and_flush(None, &host, &log, SESSION_END_LIMIT));
+        // 不再 flush:直接讀檔
+        let mut text = String::new();
+        for f in std::fs::read_dir(spillway_core::store::logs::logs_dir(&d)).unwrap() {
+            text += &std::fs::read_to_string(f.unwrap().path()).unwrap();
+        }
+        assert!(text.lines().last().is_some_and(|l| l.contains("\"event\":\"gateway_stopped\"")), "{text}");
         std::fs::remove_dir_all(&d).ok();
     }
 }

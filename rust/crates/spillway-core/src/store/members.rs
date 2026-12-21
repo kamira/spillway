@@ -265,6 +265,14 @@ pub fn update(conn: &Connection, original: &Stored, m: &Member, modules: &[Modul
     })
 }
 
+/// 設定檔匯入用(CHG-20261207-05):新增或整筆取代,tag 與額度一併取代,冷卻與 route 排序不動
+/// (Python `repo.save_deployment`)。不比對快照,JSON 一律寫新內容;不做 `single` 檢查——
+/// 匯入在全部寫完後以 [`cardinality_of`] 檢查最終狀態。
+pub fn upsert(conn: &Connection, m: &Member) -> Result<(), MemberError> {
+    validate(m)?;
+    atomic(conn, || save(conn, m, &dumps(&m.params), &dumps(&m.capabilities)))
+}
+
 fn save(conn: &Connection, m: &Member, params_json: &str, caps_json: &str) -> Result<(), MemberError> {
     // UPSERT,不用 INSERT OR REPLACE:後者先刪列,會把 route_targets 一起串聯刪除
     conn.execute(
@@ -309,6 +317,17 @@ pub fn set_enabled(conn: &Connection, id: &str, enabled: bool) -> rusqlite::Resu
 /// 刪除成員;tag、額度、冷卻、route 排序由外鍵串聯刪除,帳本保留。回傳是否有刪到。
 pub fn delete(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
     Ok(conn.execute("DELETE FROM deployments WHERE id = ?1", [id])? > 0)
+}
+
+/// 清除指定成員的冷卻(刪除 `cooldowns` 列,同 Python `QuotaService.clear`);額度設定與帳本不動。
+/// 不存在或沒有冷卻的 id 略過。回傳刪除的列數。CHG-20261216-02 決策 11(D-1 總覽;擁有者確認 A1 准許本筆只新增此函式)。
+pub fn clear_cooldowns(conn: &Connection, ids: &[&str]) -> rusqlite::Result<usize> {
+    let mut st = conn.prepare("DELETE FROM cooldowns WHERE deployment_id = ?1")?;
+    let mut n = 0;
+    for id in ids {
+        n += st.execute([id])?;
+    }
+    Ok(n)
 }
 
 fn check_cardinality(conn: &Connection, m: &Member, modules: &[Module]) -> Result<(), MemberError> {

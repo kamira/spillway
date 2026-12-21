@@ -25,7 +25,7 @@ fn child(dir: PathBuf) -> ! {
     let data = DataService::start(&db_path, Arc::new(|job| job())).unwrap();
     let (tx, rx) = mpsc::channel();
     let gw = GatewayHost::start(
-        GatewayConfig { db_path, data_dir: dir, port: 0, grace: GRACE },
+        GatewayConfig { db_path, data_dir: dir, port: 0, grace: GRACE , log: spillway_core::store::log_sink::LogSink::disabled() },
         Arc::new(move |s| {
             let _ = tx.send(s);
         }),

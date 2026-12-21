@@ -1,16 +1,318 @@
-// D-1 總覽(CHG-20261204-01 T1 建立的佔位)。歸屬:D-1 總覽(第二波) 的分頁 CHG——只有該 CHG 修改本檔與 ui/pages/overview/**。
-// 契約(design D48):本檔匯出 `OverviewPage`(由外殼掛載,外殼只傳 title、note)與 `OverviewApi`(本頁的狀態與 callback,
-// Rust 控制器以 `ui.global::<OverviewApi>()` 存取)。外殼與 widgets 凍結;需要改共用檔時停下交協調 session。
-import { PagePlaceholder } from "../widgets/placeholder.slint";
+// D-1 總覽(CHG-20261216-02)。歸屬:D-1 總覽 的分頁 CHG——只有該 CHG 修改本檔與 ui/pages/overview/**。
+// 契約(design D48):本檔匯出 `OverviewPage`(由外殼掛載,外殼只傳 title、note)與 `OverviewApi`(狀態與 callback;
+// 控制器 src/pages/overview.rs)。mockup:docs/ui/desktop/Main.dc.html。
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { Card } from "../widgets/card.slint";
+import { EmptyState, ViewState } from "../widgets/empty_state.slint";
+import { Toolbar, ToolbarButton, ToolbarSeparator } from "../widgets/toolbar.slint";
+import { OverviewTable, OverviewRow, OverviewPoint } from "overview/overview_table.slint";
+
+export { OverviewRow, OverviewPoint }
+
+export struct OverviewCard {
+    title: string,
+    value: string,
+    sub: string,
+}
 
 export global OverviewApi {
+    // 摘要卡(四張)
+    in property <[OverviewCard]> cards: [
+        { title: "近 24 小時請求", value: "—" },
+        { title: "今日 API 花費", value: "—" },
+        { title: "溢流到 API/local", value: "—" },
+        { title: "冷卻中成員", value: "—" },
+    ];
+    // 成員額度表
+    in property <[OverviewRow]> rows;
+    in property <bool> sort-desc;
+    in property <ViewState> state: ViewState.loading;
+    in property <string> message;
+    callback sort-clicked();
+    callback open-member(int);
+    callback open-trend(int);
+    callback clear-row(int);
+    callback go-members();
+    callback refresh();
+
+    // 冷卻提示列
+    in property <bool> info-visible;
+    in property <string> info-title;
+    in property <string> info-text;
+    in property <string> info-button: "清除冷卻";
+    callback dismiss-infobar();
+
+    // 工具列
+    in property <bool> can-clear-all;
+    callback clear-all();
+    in property <bool> can-pause;
+    in property <bool> paused;
+    callback toggle-pause();
+
+    // 訊息(清除冷卻的結果等)
+    in property <string> notice;
+    in property <bool> notice-error;
 }
 
 export component OverviewPage inherits Rectangle {
     in property <string> title;
     in property <string> note;
-    PagePlaceholder {
-        title: root.title;
-        note: root.note;
+    background: Theme.surface;
+    keys := FocusScope {
+        init => {
+            self.focus();
+        }
+        key-pressed(e) => {
+            if e.text == Key.F5 {
+                OverviewApi.refresh();
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            Toolbar {
+                z: 1;
+                name: "總覽工具列";
+                ToolbarButton {
+                    glyph: "\u{E72C}";
+                    name: "重新整理";
+                    tip: "重新整理(F5)";
+                    clicked => {
+                        OverviewApi.refresh();
+                    }
+                }
+
+                ToolbarSeparator { }
+
+                ToolbarButton {
+                    glyph: "\u{E7BA}";
+                    text: "清除所有冷卻";
+                    enabled: OverviewApi.can-clear-all;
+                    clicked => {
+                        OverviewApi.clear-all();
+                    }
+                }
+
+                ToolbarButton {
+                    glyph: OverviewApi.paused ? "\u{E768}" : "\u{E769}";
+                    text: OverviewApi.paused ? "恢復閘道" : "暫停閘道";
+                    enabled: OverviewApi.can-pause;
+                    clicked => {
+                        OverviewApi.toggle-pause();
+                    }
+                }
+            }
+
+            ScrollView {
+                content-width: max(self.visible-width, body.min-width);
+                content-height: max(self.visible-height, body.preferred-height);
+                body := VerticalLayout {
+                    alignment: start;
+                    padding: 16px;
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    spacing: 16px;
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Text {
+                            text: root.title;
+                            font-size: 20px;
+                            font-weight: 600;
+                            color: Theme.ink;
+                        }
+
+                        Text {
+                            text: "各成員剩餘額度與冷卻狀態,每 30 秒自動更新";
+                            color: Theme.muted;
+                            vertical-alignment: center;
+                        }
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: OverviewApi.notice;
+                            color: OverviewApi.notice-error ? Theme.danger : Theme.success-ink;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+
+                    if OverviewApi.info-visible: Rectangle {
+                        accessible-role: groupbox;
+                        accessible-label: OverviewApi.info-title;
+                        border-width: 1px;
+                        border-color: Theme.line;
+                        border-radius: 4px;
+                        background: Theme.warning-bg;
+                        HorizontalLayout {
+                            padding: 6px;
+                            padding-left: 12px;
+                            spacing: 10px;
+                            Text {
+                                text: "\u{E7BA}";
+                                font-family: Theme.icons;
+                                color: #9d5d00;
+                                vertical-alignment: center;
+                            }
+
+                            Text {
+                                text: OverviewApi.info-title;
+                                font-weight: 600;
+                                color: Theme.warning-ink;
+                                vertical-alignment: center;
+                            }
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: OverviewApi.info-text;
+                                color: Theme.warning-ink;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+
+                            Rectangle {
+                                width: ib.preferred-width + 24px;
+                                height: Theme.control-height;
+                                border-width: 1px;
+                                border-color: Theme.control-line;
+                                border-radius: 4px;
+                                background: iba.has-hover ? Theme.hover : Theme.surface;
+                                accessible-role: button;
+                                accessible-label: OverviewApi.info-button;
+                                accessible-action-default => {
+                                    OverviewApi.clear-all();
+                                }
+                                ib := Text {
+                                    text: OverviewApi.info-button;
+                                    color: Theme.ink;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+
+                                iba := TouchArea {
+                                    clicked => {
+                                        OverviewApi.clear-all();
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                width: Theme.control-height;
+                                height: Theme.control-height;
+                                border-radius: 4px;
+                                background: xa.has-hover ? Theme.hover : transparent;
+                                accessible-role: button;
+                                accessible-label: "關閉訊息";
+                                accessible-action-default => {
+                                    OverviewApi.dismiss-infobar();
+                                }
+                                Text {
+                                    text: "\u{E711}";
+                                    font-family: Theme.icons;
+                                    font-size: 10px;
+                                    color: Theme.ink;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+
+                                xa := TouchArea {
+                                    clicked => {
+                                        OverviewApi.dismiss-infobar();
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 12px;
+                        for c in OverviewApi.cards: Card {
+                            horizontal-stretch: 1;
+                            title: c.title;
+                            Text {
+                                text: c.value;
+                                font-size: 26px;
+                                font-weight: 600;
+                                color: Theme.ink;
+                                accessible-role: AccessibleRole.text;
+                                accessible-label: c.title + " " + c.value;
+                            }
+
+                            Text {
+                                text: c.sub;
+                                color: Theme.muted;
+                                overflow: elide;
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: "成員額度";
+                            font-size: 15px;
+                            font-weight: 600;
+                            color: Theme.ink;
+                        }
+
+                        if OverviewApi.state == ViewState.ready: OverviewTable {
+                            rows: OverviewApi.rows;
+                            sort-desc: OverviewApi.sort-desc;
+                            sort-clicked => {
+                                OverviewApi.sort-clicked();
+                            }
+                            open-member(i) => {
+                                OverviewApi.open-member(i);
+                            }
+                            open-trend(i) => {
+                                OverviewApi.open-trend(i);
+                            }
+                            clear-row(i) => {
+                                OverviewApi.clear-row(i);
+                            }
+                        }
+                        if OverviewApi.state != ViewState.ready: VerticalLayout {
+                            EmptyState {
+                                state: OverviewApi.state;
+                                message: OverviewApi.message;
+                                retry => {
+                                    OverviewApi.refresh();
+                                }
+                            }
+
+                            if OverviewApi.state == ViewState.empty: HorizontalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: gm.preferred-width + 24px;
+                                    height: Theme.control-height;
+                                    border-width: 1px;
+                                    border-color: Theme.control-line;
+                                    border-radius: 4px;
+                                    background: gma.has-hover ? Theme.hover : Theme.surface;
+                                    accessible-role: button;
+                                    accessible-label: "前往成員";
+                                    accessible-action-default => {
+                                        OverviewApi.go-members();
+                                    }
+                                    gm := Text {
+                                        text: "前往成員";
+                                        color: Theme.ink;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+
+                                    gma := TouchArea {
+                                        clicked => {
+                                            OverviewApi.go-members();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

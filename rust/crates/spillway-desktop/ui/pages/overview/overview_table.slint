@@ -1,0 +1,318 @@
+// D-1 總覽的成員額度表(CHG-20261216-02 決策 5、7–9、11–13)。歸屬:D-1 總覽 的分頁 CHG。
+// 樣式同共用的 DataTable,另有額度條、趨勢線與冷卻列的「清除」;只有成員欄可排序。mockup:docs/ui/desktop/Main.dc.html。
+// 表格不自己捲動,由頁面的 ScrollView 捲動(列數等於成員數)。
+import { Theme } from "../../theme.slint";
+
+export struct OverviewPoint {
+    x: float,
+    y: float,
+}
+
+export struct OverviewRow {
+    id: string,
+    kind: string,
+    remaining: string,
+    // 額度條比例 0–1;-1 不畫
+    bar: float,
+    // 0 綠、1 橘、2 紅
+    level: int,
+    negative: bool,
+    days: string,
+    // Slint Path 的 commands(84×22 畫布)
+    trend: string,
+    // 冷卻日的菱形(Path commands;沒有冷卻日時為空字串)
+    cooled: string,
+    today: OverviewPoint,
+    trend-label: string,
+    trend-values: string,
+    avg: string,
+    requests: string,
+    status: string,
+    // 0 可用、1 冷卻(紅)、2 停用(灰)
+    status-kind: int,
+    cooling: bool,
+}
+
+component OverviewCell inherits Rectangle {
+    in property <string> text;
+    in property <bool> numeric;
+    in property <int> weight: 400;
+    in property <color> ink: Theme.ink;
+    Text {
+        x: 10px;
+        width: parent.width - 20px;
+        text: root.text;
+        color: root.ink;
+        font-weight: root.weight;
+        horizontal-alignment: root.numeric ? right : left;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+// 可點選、可用鍵盤(Enter、空白鍵)啟動的區域;焦點在上面時畫框線。
+component OverviewLink inherits Rectangle {
+    in property <string> label;
+    in property <string> description;
+    callback activated;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-description: root.description;
+    accessible-action-default => {
+        root.activated();
+    }
+    border-radius: 3px;
+    border-width: fs.has-focus ? 1px : 0;
+    border-color: Theme.accent;
+    background: ta.has-hover ? Theme.hover : transparent;
+    fs := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " {
+                root.activated();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            fs.focus();
+            root.activated();
+        }
+    }
+
+    @children
+}
+
+export component OverviewTable inherits Rectangle {
+    in property <[OverviewRow]> rows;
+    in property <bool> sort-desc;
+    callback sort-clicked();
+    callback open-member(int);
+    callback open-trend(int);
+    callback clear-row(int);
+
+    property <length> row-height: 36px;
+    property <length> w-name: 150px;
+    property <length> w-kind: 90px;
+    property <length> w-rem: 170px;
+    property <length> w-days: 100px;
+    property <length> w-trend: 190px;
+    property <length> w-req: 80px;
+    property <length> w-status: 140px;
+    min-width: 920px;
+    preferred-height: 33px + max(1, root.rows.length) * root.row-height;
+    accessible-role: table;
+    accessible-label: "成員額度";
+    background: Theme.surface;
+    VerticalLayout {
+        Rectangle {
+            height: 33px;
+            background: Theme.chrome;
+            border-width: 0;
+            HorizontalLayout {
+                alignment: start;
+                Rectangle {
+                    width: root.w-name;
+                    accessible-role: button;
+                    accessible-label: root.sort-desc ? "成員,降冪" : "成員,升冪";
+                    accessible-action-default => {
+                        root.sort-clicked();
+                    }
+                    background: hta.has-hover ? Theme.hover : transparent;
+                    OverviewCell {
+                        width: 100%;
+                        height: 100%;
+                        text: root.sort-desc ? "成員 ▼" : "成員 ▲";
+                    }
+
+                    hta := TouchArea {
+                        clicked => {
+                            root.sort-clicked();
+                        }
+                    }
+                }
+
+                OverviewCell { width: root.w-kind; text: "類型"; }
+                OverviewCell { width: root.w-rem; text: "剩餘額度"; }
+                OverviewCell { width: root.w-days; text: "預估可用"; }
+                OverviewCell { width: root.w-trend; text: "近 7 天"; }
+                OverviewCell { width: root.w-req; text: "24h 請求"; numeric: true; }
+                OverviewCell { width: root.w-status; text: "狀態"; }
+            }
+
+            Rectangle {
+                y: 0;
+                height: 1px;
+                background: Theme.line;
+            }
+
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: Theme.line;
+            }
+        }
+
+        for r[i] in root.rows: Rectangle {
+            height: root.row-height;
+            background: rta.has-hover ? Theme.hover : transparent;
+            accessible-role: list-item;
+            accessible-label: r.id + " " + r.kind + " " + r.remaining + " " + r.status;
+            accessible-item-index: i;
+            rta := TouchArea { }
+
+            HorizontalLayout {
+                alignment: start;
+                OverviewLink {
+                    width: root.w-name;
+                    label: r.id;
+                    description: "前往成員 " + r.id;
+                    activated => {
+                        root.open-member(i);
+                    }
+                    OverviewCell {
+                        width: 100%;
+                        height: 100%;
+                        text: r.id;
+                        ink: Theme.accent;
+                    }
+                }
+
+                OverviewCell { width: root.w-kind; text: r.kind; ink: Theme.muted; }
+
+                Rectangle {
+                    width: root.w-rem;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 8px;
+                        alignment: start;
+                        if r.bar >= 0: Rectangle {
+                            width: 90px;
+                            height: 6px;
+                            y: (parent.height - 6px) / 2;
+                            border-radius: 3px;
+                            background: Theme.line;
+                            clip: true;
+                            Rectangle {
+                                x: 0;
+                                width: parent.width * max(0, min(1, r.bar));
+                                height: 6px;
+                                background: r.level == 2 ? #c42b1c : r.level == 1 ? #c27c0e : Theme.success;
+                            }
+                        }
+                        Text {
+                            text: r.remaining;
+                            color: r.negative ? Theme.danger : Theme.ink;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+
+                OverviewCell { width: root.w-days; text: r.days; }
+
+                Rectangle {
+                    width: root.w-trend;
+                    HorizontalLayout {
+                        padding-left: 6px;
+                        spacing: 6px;
+                        alignment: start;
+                        OverviewLink {
+                            width: 88px;
+                            height: 26px;
+                            y: (parent.height - 26px) / 2;
+                            label: r.trend-label;
+                            description: r.trend-values;
+                            activated => {
+                                root.open-trend(i);
+                            }
+                            Path {
+                                x: 2px;
+                                y: 2px;
+                                width: 84px;
+                                height: 22px;
+                                viewbox-width: 84;
+                                viewbox-height: 22;
+                                commands: r.trend;
+                                stroke: Theme.accent;
+                                stroke-width: 1.5px;
+                            }
+
+                            Rectangle {
+                                x: 2px + r.today.x * 1px - 2.5px;
+                                y: 2px + r.today.y * 1px - 2.5px;
+                                width: 5px;
+                                height: 5px;
+                                border-radius: 2.5px;
+                                background: Theme.accent-dark;
+                            }
+
+                            // 冷卻菱形畫在當日點之上(當日也冷卻時仍看得到)
+                            if r.cooled != "": Path {
+                                x: 2px;
+                                y: 2px;
+                                width: 84px;
+                                height: 22px;
+                                viewbox-width: 84;
+                                viewbox-height: 22;
+                                commands: r.cooled;
+                                fill: Theme.danger;
+                            }
+                        }
+
+                        Text {
+                            text: r.avg;
+                            color: Theme.muted;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+
+                OverviewCell { width: root.w-req; text: r.requests; numeric: true; }
+
+                Rectangle {
+                    width: root.w-status;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 6px;
+                        spacing: 6px;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: r.status;
+                            color: r.status-kind == 1 ? Theme.danger : r.status-kind == 2 ? Theme.muted : Theme.ink;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        if r.cooling: OverviewLink {
+                            width: clr.preferred-width + 10px;
+                            height: 24px;
+                            y: (parent.height - 24px) / 2;
+                            label: "清除 " + r.id + " 的冷卻";
+                            activated => {
+                                root.clear-row(i);
+                            }
+                            clr := Text {
+                                text: "清除";
+                                color: Theme.accent;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: Theme.row-line;
+            }
+        }
+    }
+}

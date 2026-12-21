@@ -1,6 +1,6 @@
 # 資料結構 — Spillway
 
-- 專案:spillway · 分支:main · 版本:v1.9(2026-12-08,CHG-20261207-06 T6:新增「日誌檔」節(Rust 版 `logs/`);「不定義日誌檔」改為只限 Python 版;待 CHG 驗收確認) · 前版 v1.8(2026-12-03,CHG-20261201-02 T15:無 schema 變更、無資料遷移;資料目錄鎖加 Windows `LockFileEx` 與跨 OS 限制;Rust 版 `user_version` 處理表(CHG-20261108-01 AM-14);連線設定、檔案權限與 SQLite 最低 3.35;桌面程式偏好檔 `desktop.json`;「共用資料目錄」限定為兩實作支援同一 schema 版本時;待 CHG 驗收確認) · 前版 v1.7(2026-11-08,CHG-20261108-01:無 schema 變更、無資料遷移;資料庫列入跨實作比對面,比對規則見 spec 15.8;使用者於 CHG 確認閘確認,2026-11-08) · 前版 v1.6 已確認(2026-11-08,CHG-20261107-03:無 schema 變更、無資料遷移;資料庫與資料目錄配置宣告為跨語言契約(對象為 serve 在空資料目錄建出的資料庫的正規化快照,AM-2);v2 DDL 由 `store/db.py` 搬到 `store/migrations/0002.sql`(內容逐字不變);資料目錄鎖為 `flock(2)` `LOCK_EX|LOCK_NB`;`access_token_sha256` 鍵名列為契約;不定義日誌檔;使用者於 CHG 確認閘確認,2026-11-07) · 前版 v1.5 已確認(2026-11-03,CHG-20261103-01:無 schema 變更、無資料遷移;畫面只經 `/api` 讀寫;帳本查詢與 CSV 加篩選 `min_depth`(`usage_ledger.fallback_depth >= min_depth`);讀交易 `repo.read_tx`(已在交易內時沿用外層,否則 BEGIN … ROLLBACK);使用者於 CHG 確認閘確認,2026-11-03) · 前版 v1.4 已確認(2026-11-02,CHG-20261102-02:無 schema 變更;資料目錄 `backups/`;設定匯入匯出涵蓋與不含的表、replace 的刪除範圍與保留項;使用者於 CHG 確認閘確認,2026-11-02) · 前版 v1.3 已確認(2026-11-02,CHG-20261102-01:無 schema 變更;`access_token_sha256` 的讀取方補 `/mcp/*` 的 Bearer 驗證;使用者於 CHG 確認閘確認,2026-11-02) · 前版 v1.2 已確認(2026-11-01,CHG-20261101-03:schema v2——冷卻獨立成 `cooldowns` 表、`budgets` 移除 `exhausted_until`;v1→v2 migration 的前置條件、備份與回滾;`access_token_sha256` 由 `spillway init`、serve 首次啟動、rotate 寫入;使用者於 CHG 確認閘確認,2026-11-01) · 前前版 v1.1 已確認(2026-10-30,CHG-20261030-02:`access_token_sha256` 產生時機改 M3 起、`bind_host`/`port` 鍵 M2 不讀取;使用者於 CHG 確認閘確認,2026-10-30) · v1.0 已確認(2026-10-29,使用者) · 日期:2026-12-03(UTC+0)
+- 專案:spillway · 分支:main · 版本:v1.10(2026-12-14,CHG-20261207-05 T9:無 schema 變更;`desktop.json` 新鍵 `log_retention_days`、`log_max_file_mb`、`low_quota_notify`、`low_quota_notified`;桌面程式寫入 `access_token_sha256` 的時機;Rust 版匯入的備份;待 CHG 驗收確認) · 前版 v1.9(2026-12-08,CHG-20261207-06 T6:新增「日誌檔」節(Rust 版 `logs/`);「不定義日誌檔」改為只限 Python 版;待 CHG 驗收確認) · 前版 v1.8(2026-12-03,CHG-20261201-02 T15:無 schema 變更、無資料遷移;資料目錄鎖加 Windows `LockFileEx` 與跨 OS 限制;Rust 版 `user_version` 處理表(CHG-20261108-01 AM-14);連線設定、檔案權限與 SQLite 最低 3.35;桌面程式偏好檔 `desktop.json`;「共用資料目錄」限定為兩實作支援同一 schema 版本時;待 CHG 驗收確認) · 前版 v1.7(2026-11-08,CHG-20261108-01:無 schema 變更、無資料遷移;資料庫列入跨實作比對面,比對規則見 spec 15.8;使用者於 CHG 確認閘確認,2026-11-08) · 前版 v1.6 已確認(2026-11-08,CHG-20261107-03:無 schema 變更、無資料遷移;資料庫與資料目錄配置宣告為跨語言契約(對象為 serve 在空資料目錄建出的資料庫的正規化快照,AM-2);v2 DDL 由 `store/db.py` 搬到 `store/migrations/0002.sql`(內容逐字不變);資料目錄鎖為 `flock(2)` `LOCK_EX|LOCK_NB`;`access_token_sha256` 鍵名列為契約;不定義日誌檔;使用者於 CHG 確認閘確認,2026-11-07) · 前版 v1.5 已確認(2026-11-03,CHG-20261103-01:無 schema 變更、無資料遷移;畫面只經 `/api` 讀寫;帳本查詢與 CSV 加篩選 `min_depth`(`usage_ledger.fallback_depth >= min_depth`);讀交易 `repo.read_tx`(已在交易內時沿用外層,否則 BEGIN … ROLLBACK);使用者於 CHG 確認閘確認,2026-11-03) · 前版 v1.4 已確認(2026-11-02,CHG-20261102-02:無 schema 變更;資料目錄 `backups/`;設定匯入匯出涵蓋與不含的表、replace 的刪除範圍與保留項;使用者於 CHG 確認閘確認,2026-11-02) · 前版 v1.3 已確認(2026-11-02,CHG-20261102-01:無 schema 變更;`access_token_sha256` 的讀取方補 `/mcp/*` 的 Bearer 驗證;使用者於 CHG 確認閘確認,2026-11-02) · 前版 v1.2 已確認(2026-11-01,CHG-20261101-03:schema v2——冷卻獨立成 `cooldowns` 表、`budgets` 移除 `exhausted_until`;v1→v2 migration 的前置條件、備份與回滾;`access_token_sha256` 由 `spillway init`、serve 首次啟動、rotate 寫入;使用者於 CHG 確認閘確認,2026-11-01) · 前前版 v1.1 已確認(2026-10-30,CHG-20261030-02:`access_token_sha256` 產生時機改 M3 起、`bind_host`/`port` 鍵 M2 不讀取;使用者於 CHG 確認閘確認,2026-10-30) · v1.0 已確認(2026-10-29,使用者) · 日期:2026-12-03(UTC+0)
 - 依據:docs/spec.md 第 2 節(DDL 正本)、第 3 節(YAML);sdlc_docs/structure/design.md D2、D3
 
 **DDL 正本是 `docs/spec.md` 2.3**,本文件不重抄欄位;只記關聯、約束、列舉、設定鍵與本設計新增的部分。實作的 `store/schema.sql` 是 schema v1 基線;v2(`cooldowns` 表、`budgets` 移除 `exhausted_until`)的 DDL 在 `store/migrations/0002.sql`(CHG-20261107-03 AM-4 自 `store/db.py` 搬出,內容逐字不變),由 `store/db.py` 讀入為 `_SCHEMA_V2`、經 `MIGRATIONS` 套用,migration 後的結果必須與 spec 2.3 一致,差異走 CHG。
@@ -87,7 +87,7 @@ erDiagram
 
 | 鍵 | 型別 | 初始值 | 來源 |
 |----|------|--------|------|
-| `access_token_sha256` | hex 字串(SHA-256,64 個小寫字元) | 不預設;鍵名為跨語言契約(CHG-20261107-03)。寫入時機:`spillway init`(已存在時不變更,`--rotate` 才覆寫)、`spillway serve` 首次啟動且鍵不存在時(`create_app(issue_token=True)`;測試旋鈕 `SPILLWAY_TEST_NO_TOKEN=1` 時不寫入,spec 13.2)、`POST /api/settings/token/rotate`(覆寫)。token 為 `secrets.token_urlsafe(32)`,明文不入庫。讀取方:`/mcp/*` 的 Bearer 驗證(M3b,`api.mcp.auth`)**每次請求**以 `settings.get_access_token_hash(conn)` 讀取並以 `hmac.compare_digest` 比對(rotate 立即生效;鍵不存在時一律 401);`/v1`、`/api` 不比對 | spec 8.1.3;design D9、D30(CHG-20261101-03 決策 14);CHG-20261102-01 決策 10 |
+| `access_token_sha256` | hex 字串(SHA-256,64 個小寫字元) | 不預設;鍵名為跨語言契約(CHG-20261107-03)。寫入時機:`spillway init`(已存在時不變更,`--rotate` 才覆寫)、`spillway serve` 首次啟動且鍵不存在時(`create_app(issue_token=True)`;測試旋鈕 `SPILLWAY_TEST_NO_TOKEN=1` 時不寫入,spec 13.2)、`POST /api/settings/token/rotate`(覆寫)、Rust 桌面程式 D-6 的「產生…」「重新產生…」(覆寫;`spillway_core::token::rotate_access_token` 在 `BEGIN IMMEDIATE` 交易內只寫雜湊,舊 token 立即失效,明文只顯示在對話框,不寫日誌或 `desktop.json`,CHG-20261207-05 決策 8、9)。token 為 `secrets.token_urlsafe(32)`,明文不入庫。讀取方:`/mcp/*` 的 Bearer 驗證(M3b,`api.mcp.auth`)**每次請求**以 `settings.get_access_token_hash(conn)` 讀取並以 `hmac.compare_digest` 比對(rotate 立即生效;鍵不存在時一律 401);`/v1`、`/api` 不比對 | spec 8.1.3;design D9、D30(CHG-20261101-03 決策 14);CHG-20261102-01 決策 10 |
 | `bind_host` | 字串 | `127.0.0.1`;**M2 不讀取**,綁定位址唯一來源為 `serve --host` 旗標與 settings.py 常數(design D16) | spec 9.1.1、NFR-3 |
 | `port` | 整數 | `8787`;**M2 不讀取**,唯一來源為 `serve --port` 旗標與 settings.py 常數(design D16) | design D9 |
 | `record_context_default` | `0`/`1` | `1` | spec 2.4.1 |
@@ -153,6 +153,7 @@ Rust 版(`spillway-rs`、`spillway-desktop`)以 `include_str!` 讀入 Python 版
 - 權限:目錄新建時 0700(既有目錄不收緊),檔案 0600;`backups` 是 symlink 或不是目錄時拒絕匯入(500)。
 - 內容與匯出檔相同:不含 token 雜湊、冷卻、帳本、payload;以 `replace` 匯入備份即可還原設定(帳本與 payload 不在備份內,也不受還原影響)。
 - 不自動清理;備份不進版控(在 repo 外的資料目錄)。
+- Rust 版(`spillway-core::store::settings::apply`,桌面程式 D-6 的匯入;CHG-20261207-05 決策 13):檔名、不覆寫與內容同上,目錄由呼叫端給(桌面程式為 `<資料目錄>/backups`)。檔案以 `create_new` 建立並 `fsync`;0700/0600 只在 Unix 設定,Windows 沿用資料目錄的 ACL。匯入在備份之後失敗時,交易回滾並刪除這次寫的備份檔。先以匯出再解析確認匯入前的設定可還原,不可還原時不匯入。
 
 ## 桌面程式偏好檔 `desktop.json`(CHG-20261201-02 決策 12、T12;design D47)
 
@@ -164,6 +165,10 @@ Rust 桌面程式 `spillway-desktop` 自己的偏好,放在資料目錄 `<資料
 | `last_page` | 字串 | `"overview"` | 上次所在頁面(`overview`、`members`、`routes`、`mcp`、`ledger`、`logs`、`settings`) |
 | `close_to_tray` | bool | `true` | 關閉主視窗時縮到系統匣(spec 10.7.1) |
 | `port` | 整數 | `8787` | 閘道埠號(命令列 `--port` 可覆寫,不寫回) |
+| `log_retention_days` | 整數 | `14` | 日誌保存天數(1–365;CHG-20261207-05 決策 7、CHG-20261207-06) |
+| `log_max_file_mb` | 整數 | `10` | 日誌單檔大小(MB,1–100;同上) |
+| `low_quota_notify` | bool | `true` | 低額度通知開關(spec 10.7.5;CHG-20261207-05) |
+| `low_quota_notified` | 物件,可省略 | 無 | 已送出低額度通知的紀錄:成員 id → 期間起點的 Unix 秒數(字串;「不重置」的額度為 `"none"`)。只在送出成功後寫入;成員刪除後項目留著無害。型別不符時當成沒有紀錄。不在 `DesktopSettings` 的具名欄位,沿用「未知鍵原樣保留」寫回(CHG-20261207-05 T10) |
 
 - 缺檔:用預設值;第一次寫回時建立。
 - 未知鍵:讀入後原樣保留,寫回時一併寫出(新版加的鍵不會被舊版刪掉)。

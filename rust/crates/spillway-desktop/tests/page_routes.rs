@@ -1216,6 +1216,16 @@ public static class M {
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr e);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int t, bool r);
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [StructLayout(LayoutKind.Sequential)] struct PT { public int X; public int Y; }
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(PT p);
+  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint f);
+  // 目標視窗在最前面、且該點的最上層視窗就是目標視窗(CHG-20261218-02:滑鼠不能落在別的程式)
+  public static bool Mine(IntPtr h, int x, int y) {
+    if (GetForegroundWindow() != h) return false;
+    PT p; p.X = x; p.Y = y;
+    return GetAncestor(WindowFromPoint(p), 2) == h;
+  }
 }
 "@
 [M]::SetProcessDPIAware() | Out-Null
@@ -1266,6 +1276,8 @@ switch ($Action) {
     $a = (Find $Name $g).Current.BoundingRectangle; $b = (Find $To $g).Current.BoundingRectangle
     $x0 = $a.X + 15 * $k; $y0 = $a.Y + 18 * $k
     $x1 = $b.X + $b.Width - 30 * $k; $y1 = $b.Y + $b.Height * $At
+    # 起點與終點都要落在目標視窗上,否則不按下滑鼠(CHG-20261218-02)
+    if (-not [M]::Mine($h, [int]$x0, [int]$y0) -or -not [M]::Mine($h, [int]$x1, [int]$y1)) { throw "not dragged: target window is not in front or is covered" }
     [M]::SetCursorPos([int]$x0, [int]$y0) | Out-Null; Start-Sleep -Milliseconds 100
     [M]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 100
     $n = [int]([Math]::Max(10, [Math]::Sqrt(($x1 - $x0) * ($x1 - $x0) + ($y1 - $y0) * ($y1 - $y0)) / 8))
@@ -1274,7 +1286,10 @@ switch ($Action) {
       Start-Sleep -Milliseconds 8
     }
     Start-Sleep -Milliseconds 200
+    # 拖曳途中前景被換走:仍要放開按鍵(不能讓按鍵卡住),但讓測試失敗
+    $ok = [M]::Mine($h, [int]$x1, [int]$y1)
     [M]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 400
+    if (-not $ok) { throw "drag interrupted: target window lost the foreground" }
   }
   default { throw "unknown action: $Action" }
 }
