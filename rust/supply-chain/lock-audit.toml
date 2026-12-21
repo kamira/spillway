@@ -2,15 +2,15 @@
 # 來源:crates.io sparse index 中繼資料;未下載 crate、未執行建置。
 # build_script_hint / proc_macro_hint 為推定;擁有者 cargo fetch 後以 --meta 重產,改為確切的 build_script / proc_macro。
 # exact_targets = true 時,確切欄只涵蓋 cargo tree 列出、該目標平台實際會編譯的套件;其他套件仍是推定欄。
-audited_at = "2026-12-21T01:18:02Z"
+audited_at = "2026-12-21T06:05:48Z"
 lock = "Cargo.lock"
 exact_targets = true
 exact_target = "x86_64-pc-windows-gnu, x86_64-unknown-linux-gnu(-p spillway-rs)"
 [[package]]
 name = "ab_glyph"
-version = "0.2.32"
-checksum = "01c0457472c38ea5bd1c3b5ada5e368271cb550be7a4ca4a0b4634e9913f6cc2"
-published_at = "2025-09-28T08:32:19Z"
+version = "0.2.33"
+checksum = "b197ad61b81eb8cd7e6feaab2e6c3bbca6c3a6f0ab37555c193658a7ff2bffe9"
+published_at = "2026-12-11T10:51:31Z"
 yanked = false
 build_script_hint = ""
 proc_macro_hint = false
