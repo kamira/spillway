@@ -112,6 +112,25 @@ pub(crate) async fn clock_post(State(st): State<Arc<AppState>>, body: Bytes) -> 
 mod tests {
     use super::*;
 
+    /// RUSTSEC-2026-0650 的特製輸入:以 `$serde_json::private::RawValue` 包住多層巢狀,
+    /// 1.0.154 會繞過 128 層限制而堆疊溢位(測試行程當掉);1.0.157 起應回驗證錯誤。
+    fn rawvalue_nesting_payload(layers: usize) -> String {
+        let mut nested = "1".to_string();
+        for _ in 0..layers {
+            let text = format!("{}{nested}{}", "[".repeat(120), "]".repeat(120))
+                .replace('\\', "\\u005c")
+                .replace('"', "\\u0022");
+            nested = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+        }
+        nested
+    }
+
+    #[test]
+    fn crafted_rawvalue_nesting_is_rejected_not_a_crash() {
+        let body = rawvalue_nesting_payload(400);
+        assert!(parse_clock_body(body.as_bytes()).is_err());
+    }
+
     #[test]
     fn clock_body_rules() {
         let ok = |s: &str| parse_clock_body(s.as_bytes()).is_ok();
