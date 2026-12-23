@@ -12,5 +12,3 @@ spillway-http.workspace = true
 spillway-platform.workspace = true
 clap.workspace = true
 tokio.workspace = true
-tracing.workspace = true
-tracing-subscriber.workspace = true
