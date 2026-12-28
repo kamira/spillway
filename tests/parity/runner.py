@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from tests.blackbox.harness import Serve, spillway_cmd
+from tests.blackbox.harness import Serve, ServeStartError, spillway_cmd
 from tests.blackbox.mask import mask_secrets
 from tests.fakes.api_upstream.server import FakeApiServer
 from tests.parity.corpus import CORPUS_KEY_ENVS, CORPUS_KEYS, FAKE_BASE, SCENARIOS, START_TIME, FakeMode, Scenario, Step
@@ -165,6 +165,15 @@ def _scrub(message: str, capture: Capture) -> str:
     return mask_secrets(message, sentinels_of(capture))
 
 
+def _start_failure(exc: BaseException) -> str:
+    """啟動失敗的種類與結束碼;只用固定字樣與數字,不帶例外訊息(含 serve 的 stderr;15.10.4)。"""
+    if not isinstance(exc, ServeStartError):
+        return type(exc).__name__
+    if exc.kind == "timeout":
+        return f"逾時({exc.timeout:g} 秒內未就緒)"
+    return f"提前結束(結束碼 {exc.returncode}{';埠被占用' if exc.port_in_use else ''})"
+
+
 def run_scenario(scenario: Scenario, cmd: Sequence[str] | None = None, *, keep_root: Path | None = None) -> Capture:
     """跑一側;回傳原始擷取(只在記憶體)。暫存 HOME 用完即刪,serve 的記錄檔也在其中。
 
@@ -181,7 +190,8 @@ def run_scenario(scenario: Scenario, cmd: Sequence[str] | None = None, *, keep_r
         try:
             serve.start()
         except BaseException as exc:
-            raise RunnerError(_scrub(f"{scenario.name}: serve 無法啟動:{type(exc).__name__}", capture)) from None
+            raise RunnerError(_scrub(f"{scenario.name}: serve 無法啟動:{_start_failure(exc)}", capture)) from None
+        capture.port = serve.port   # 埠被占用時 start() 會換埠
         try:
             if serve.token:
                 capture.tokens += (serve.token,)

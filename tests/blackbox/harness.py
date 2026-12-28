@@ -24,8 +24,14 @@
 - 選項:`cmd`(這個實例專用的程式前綴,省略時為 `spillway_cmd()`;相對路徑解析同 `SPILLWAY_CMD`)、`control=True`(`SPILLWAY_TEST_CONTROL=1`)、`start_time`、`rng_seed`、`adapter_paths`、
   `retention_poll_seconds`、`retention_stepped`、`no_token`、`log_level`(spec 13.2 旋鈕;`control=False`
   時不設定任何旋鈕)、`graceful_timeout=3.0`(`SPILLWAY_TEST_GRACEFUL_TIMEOUT`;None 為不設定)、
-  `mcp_max_sessions`、`extra_env`、`fake_bin`、`port`(預設隨機空埠)、`log_path`、
+  `mcp_max_sessions`、`extra_env`、`fake_bin`、`port`(省略時自動取埠,見「埠」)、`log_path`、
   `allowed_unavailable_adapters`(允許載入失敗的模組名)、`allow_stderr`(stop() 時允許的問題行 regex)。
+- 埠(CHG-20261228-01):沒有指定 `port` 時以 `ports.reserve_port()` 取埠,從建立持有到 `stop()`/`kill()`(`restart` 期間
+  不放開),避免 serve 綁定前被別的程式拿走。仍被占用時換埠重試,至多 `PORT_RETRIES` 次,`port` 與預設的 `log_path`
+  跟著換;只在第一次啟動、結束碼 1(資料庫未開啟)且 stderr 說明埠被占用時重試,其他失敗一律照常報錯。指定 `port` 時
+  不持有也不重試。
+- 啟動失敗:`ServeStartError`(`RuntimeError`),`kind` 為 `early_exit` 或 `timeout`,另有 `returncode`、`port_in_use`、`timeout`;
+  訊息含 serve 的 stderr(只遮 token 與 `log_secrets`)。
 - 啟動:行程群組獨立(`start_new_session=True`),stderr 與 stdout 各由一個背景執行緒讀取(pipe 不會塞滿):
   原始位元組留在記憶體(`stderr_bytes()`、`stdout_bytes()`),兩者寫入 `log_path` 的副本都把 token 換成
   `***`。stdout 含 uvicorn access log(方法、路徑與查詢字串),token 外洩掃描必須涵蓋它(施工審議 T3 F1);
@@ -88,6 +94,7 @@ import os
 import re
 import shlex
 import signal as _signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -106,14 +113,14 @@ from tests.blackbox.control import Control, iso
 from tests.blackbox.db import db_path as _db_path
 from tests.blackbox.db import read_db
 from tests.blackbox.mask import redact_tokens
-from tests.blackbox.ports import free_port
+from tests.blackbox.ports import reserve_port
 from tests.fakes.cli_upstream import assert_only_fakes, safe_subprocess_env
 
 __all__ = [
     "CMD_ENV", "CONTROL_ENV", "IMPL_ENV", "IMPLS", "EndpointNotImplemented", "ImplConfigError", "EXIT_PREFLIGHT",
     "EXIT_SIGINT", "EXIT_SIGTERM", "EXIT_STARTUP", "EXIT_USAGE",
-    "GRACEFUL_ENV", "KNOBS_IGNORED_PREFIX", "KNOB_ENVS", "MCP_MAX_SESSIONS_ENV", "REAL_KEY_VARS",
-    "TEST_CONTROL_WARNING", "TOKEN_NOTICE", "Serve", "assert_only_fakes", "child_env", "drain_expire_delay",
+    "GRACEFUL_ENV", "KNOBS_IGNORED_PREFIX", "KNOB_ENVS", "MCP_MAX_SESSIONS_ENV", "PORT_RETRIES", "REAL_KEY_VARS",
+    "TEST_CONTROL_WARNING", "TOKEN_NOTICE", "Serve", "ServeStartError", "assert_only_fakes", "child_env", "drain_expire_delay",
     "parse_tokens", "require_implemented", "run_cli", "spillway_cmd", "spillway_impl", "stderr_problems",
 ]
 
@@ -376,6 +383,22 @@ def _kill_live() -> None:
 atexit.register(_kill_live)
 
 
+# 自動取的埠被占用時,至多換埠再試幾次
+PORT_RETRIES = 3
+
+
+class ServeStartError(RuntimeError):
+    """serve 沒有就緒:`kind` 為 `early_exit`(提前結束,`returncode` 有值)或 `timeout`(`timeout` 秒內未就緒)。"""
+
+    def __init__(self, message: str, *, kind: str, returncode: int | None = None, port_in_use: bool = False,
+                 timeout: float | None = None) -> None:
+        super().__init__(message)
+        self.kind = kind
+        self.returncode = returncode
+        self.port_in_use = port_in_use
+        self.timeout = timeout
+
+
 class Serve:
     _counter = 0
 
@@ -419,9 +442,16 @@ class Serve:
         self.mcp_max_sessions = mcp_max_sessions
         self.extra_env = dict(extra_env or {})
         self.fake_bin = fake_bin
-        self.port = port or free_port()
-        Serve._counter += 1
-        self.log_path = Path(log_path) if log_path else self.home.parent / f"serve-{self.port}-{Serve._counter}.log"
+        self._auto_port = not port
+        self._auto_log = not log_path
+        self._was_ready = False
+        self._hold: socket.socket | None = None
+        self.port = port or 0
+        self.log_path = Path(log_path) if log_path else self.home   # 省略時由 _name_log() 依埠命名
+        if self._auto_port:
+            self._take_port()
+        else:
+            self._name_log()
         self.allowed_unavailable_adapters = frozenset(allowed_unavailable_adapters)
         self.allow_stderr = tuple(allow_stderr)
         self.token: str | None = None
@@ -431,6 +461,30 @@ class Serve:
         self._control: Control | None = None
         self._stopped = True
         self._secrets: list[str] = list(log_secrets)
+
+    # ------------------------------------------------------------------ 埠
+    def _take_port(self) -> None:
+        """取一個新埠並持有;預設的記錄檔名含埠,一併更新。"""
+        self._release_port()
+        self.port, self._hold = reserve_port()
+        if self._hold is not None:
+            weakref.finalize(self, self._hold.close)   # 沒有啟動過就被丟棄的物件
+        self._name_log()
+
+    def _name_log(self) -> None:
+        if self._auto_log:
+            Serve._counter += 1
+            self.log_path = self.home.parent / f"serve-{self.port}-{Serve._counter}.log"
+
+    def _release_port(self) -> None:
+        if self._hold is not None:
+            self._hold.close()
+            self._hold = None
+
+    def _may_change_port(self, exc: ServeStartError) -> bool:
+        """只有前置檢查的試綁(spec 14.1 結束碼 1)可以換埠重來:監聽時才失敗(結束碼 3)的資料庫已建立、token 已印過。"""
+        return (self._auto_port and not self._was_ready and exc.returncode == EXIT_PREFLIGHT and exc.port_in_use
+                and "無法綁定" in self.stderr_text())
 
     # ------------------------------------------------------------------ 環境與啟動
     def env(self) -> dict[str, str]:
@@ -459,6 +513,16 @@ class Serve:
         return child_env(self.home, fake_bin=self.fake_bin, extra=extra)
 
     def start(self, *, wait_ready: bool = True, timeout: float = 60.0) -> Serve:
+        for _ in range(PORT_RETRIES):
+            try:
+                return self._start_once(wait_ready, timeout)
+            except ServeStartError as exc:
+                if not self._may_change_port(exc):
+                    raise
+                self._take_port()
+        return self._start_once(wait_ready, timeout)
+
+    def _start_once(self, wait_ready: bool, timeout: float) -> Serve:
         assert self.proc is None or self.proc.poll() is not None, "serve 已在執行"
         self.proc = subprocess.Popen(
             [*(self.cmd or spillway_cmd()), "serve", "--port", str(self.port)], env=self.env(), cwd=str(self.home.parent),
@@ -480,6 +544,7 @@ class Serve:
                     self._remember_token(tokens[-1])
                 if self.adapter_paths:
                     self._check_adapters()
+                self._was_ready = True
             except BaseException:
                 self.kill()
                 raise
@@ -500,8 +565,11 @@ class Serve:
         warning = TEST_CONTROL_WARNING.encode("utf-8") + b"\n"
         while time.monotonic() < deadline:
             if self.proc.poll() is not None:
-                time.sleep(0.1)   # 讓 stderr 讀完
-                raise RuntimeError(f"serve 提前結束 rc={self.proc.returncode}\n{self.stderr_text()[-4000:]}")
+                if self._pump is not None:
+                    self._pump.join(2.0)   # 讓 stderr 讀完
+                text = self.stderr_text()
+                raise ServeStartError(f"serve 提前結束 rc={self.proc.returncode}\n{text[-4000:]}", kind="early_exit",
+                                      returncode=self.proc.returncode, port_in_use="address already in use" in text.lower())
             if self.control_enabled and warning not in self.stderr_bytes():
                 time.sleep(0.02)   # 14.3.3:警告行在開始監聽前寫出;還沒看到就不是這個 serve 在聽
                 continue
@@ -512,7 +580,7 @@ class Serve:
             except httpx.TransportError:
                 pass
             time.sleep(0.05)
-        raise RuntimeError(f"serve 未在 {timeout} 秒內就緒\n{self.stderr_text()[-4000:]}")
+        raise ServeStartError(f"serve 未在 {timeout} 秒內就緒\n{self.stderr_text()[-4000:]}", kind="timeout", timeout=timeout)
 
     def _check_adapters(self) -> None:
         expected = sorted({d.name for p in self.adapter_paths if p.is_dir() for d in p.iterdir()
@@ -552,6 +620,7 @@ class Serve:
         if self._control is not None:
             self._control.close()
             self._control = None
+        self._release_port()
         self._stopped = True
         _LIVE.discard(self)
         return eof
@@ -618,7 +687,14 @@ class Serve:
             clock = self.control.clock()
             if clock["controllable"]:
                 self.start_time = clock["now"]
-        self.stop()
+        hold, self._hold = self._hold, None   # 停機期間不放開埠:重啟要用同一個
+        try:
+            self.stop()
+        except BaseException:
+            if hold is not None:
+                hold.close()
+            raise
+        self._hold = hold
         if extra_env:
             self.extra_env.update(extra_env)
         if adapter_paths is not None:
