@@ -344,8 +344,11 @@ def test_occupied_port_is_replaced_and_serve_starts(tmp_path, monkeypatch, occup
 
 def test_explicit_port_is_not_retried(tmp_path, occupied_port):
     s = Serve(tmp_path / "home", port=occupied_port)
-    with pytest.raises(harness.ServeStartError, match="無法綁定") as e:
-        s.start()
+    try:
+        with pytest.raises(harness.ServeStartError, match="無法綁定") as e:
+            s.start()
+    finally:
+        s.kill()   # 測試失敗時不留下 serve
     assert (e.value.kind, e.value.returncode, e.value.port_in_use) == ("early_exit", 1, True)
     assert s.port == occupied_port
 
@@ -354,9 +357,10 @@ def test_explicit_port_is_not_retried(tmp_path, occupied_port):
     ("spillway: 開始監聽時無法綁定 127.0.0.1:1(Address already in use (os error 98))", 3, True),
     ("ERROR:    [Errno 98] error while attempting to bind on address ('127.0.0.1', 1): address already in use", 3, True),
     ("spillway: 無法綁定 127.0.0.1:1(Permission denied);未開啟資料庫、未執行 migration", 1, False),
+    ("OSError: [Errno 98] Address already in use", 1, True),   # 不是前置檢查的訊息
     ("spillway: 資料目錄已被占用;未執行 migration", 1, False),
     ("usage error", 2, False),
-], ids=["rust-listen", "python-listen", "bind-other", "lock", "usage"])
+], ids=["rust-listen", "python-listen", "bind-other", "not-preflight", "lock", "usage"])
 def test_other_start_failures_are_not_retried(tmp_path, monkeypatch, message, code, in_use):
     cmd, log = _failing_cmd(tmp_path, message, code)
     monkeypatch.setenv("SPILLWAY_CMD", cmd)
@@ -380,9 +384,28 @@ def test_restart_failure_is_not_retried(tmp_path, monkeypatch):
     port = s.port
     cmd, log = _failing_cmd(tmp_path, IN_USE, 1)
     monkeypatch.setenv("SPILLWAY_CMD", cmd)
-    with pytest.raises(harness.ServeStartError):
-        s.restart()
+    try:
+        with pytest.raises(harness.ServeStartError):
+            s.restart()
+    finally:
+        s.kill()   # 測試失敗時不留下 serve
     assert log.read_text().splitlines() == [str(port)] and s.port == port
+
+
+def test_restart_releases_the_port_when_stop_fails(tmp_path, monkeypatch):
+    s = Serve(tmp_path / "home").start()
+    hold = s._hold
+
+    def fail(**kw):
+        raise AssertionError("停機失敗")
+
+    monkeypatch.setattr(s, "stop", fail)
+    try:
+        with pytest.raises(AssertionError, match="停機失敗"):
+            s.restart()
+    finally:
+        s.kill()
+    assert hold is None or hold.fileno() == -1
 
 
 def test_start_timeout_is_reported_and_not_retried(tmp_path, monkeypatch):
