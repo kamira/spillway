@@ -29,7 +29,8 @@
 - 埠(CHG-20261228-01):沒有指定 `port` 時以 `ports.reserve_port()` 取埠,從建立持有到 `stop()`/`kill()`(`restart` 期間
   不放開),避免 serve 綁定前被別的程式拿走。仍被占用時換埠重試,至多 `PORT_RETRIES` 次,`port` 與預設的 `log_path`
   跟著換;只在第一次啟動、結束碼 1(資料庫未開啟)且 stderr 說明埠被占用時重試,其他失敗一律照常報錯。指定 `port` 時
-  不持有也不重試。
+  不持有也不重試。Linux 上被啟動的程式必須以 `SO_REUSEADDR` 綁定,否則綁不到被持有的埠(兩個實作都符合;假 serve 用
+  `http.server.HTTPServer`,不用 `socketserver.TCPServer`)。
 - 啟動失敗:`ServeStartError`(`RuntimeError`),`kind` 為 `early_exit` 或 `timeout`,另有 `returncode`、`port_in_use`、`timeout`;
   訊息含 serve 的 stderr(只遮 token 與 `log_secrets`)。
 - 啟動:行程群組獨立(`start_new_session=True`),stderr 與 stdout 各由一個背景執行緒讀取(pipe 不會塞滿):

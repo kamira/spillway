@@ -684,8 +684,7 @@ def test_fixture(guarded):
 
 _FAKE_SERVE = r"""
 import sys
-from http.server import BaseHTTPRequestHandler
-from socketserver import TCPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer   # HTTPServer 設 SO_REUSEADDR(harness 持有該埠)
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
@@ -694,7 +693,7 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 print(STDERR_LINE, file=sys.stderr, flush=True)
-TCPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])), H).serve_forever()
+HTTPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])), H).serve_forever()
 """
 
 
