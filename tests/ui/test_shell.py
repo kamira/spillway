@@ -11,6 +11,7 @@ Trusted Types 生效時 locator、`evaluate` 讀取、`drag_to`、下載可用;C
 """
 from __future__ import annotations
 
+import base64
 import os
 import shutil
 import subprocess
@@ -28,6 +29,8 @@ from tests.blackbox.mask import TEST_KEY, TEST_KEY_ENV
 from tests.blackbox.ui import MakeGw, NewPage, NAV, PAGES, api, close_and_collect, goto, guard_of, import_module, open_context
 
 REPO = Path(__file__).resolve().parents[2]
+# 1×1 透明 PNG:讓測試建立的 <img> 有確定的回應
+PNG_1X1 = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")
 
 
 @pytest.fixture
@@ -181,6 +184,9 @@ def test_h_value_stringified_once(page: Page) -> None:
 
 def test_h_allows_safe_multi_url_attrs(page: Page) -> None:
     import_module(page, "dom.js")
+    # <img srcset> 一建立瀏覽器就會去抓圖;不攔截的話,404 若在分頁關閉前送達會被 PageGuard 記為違規(CHG-20261222-01)
+    for name in ("a.png", "b.png"):
+        page.route(f"**/ui/{name}", lambda r: r.fulfill(status=200, body=PNG_1X1, content_type="image/png"))
     got = page.evaluate("""() => {
         const { h } = window.__mods["dom.js"];
         return [h("img", {srcset: "/ui/a.png 1x, ./b.png 2x"}).getAttribute("srcset"),

@@ -24,8 +24,6 @@ serde_json = "=1.0.157"
 # 不開 load_extension、buildtime_bindgen(AM-16)
 rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled"] }
 clap = { version = "=4.6.9", features = ["derive"] }
-tracing = "=0.1.44"
-tracing-subscriber = "=0.3.23"
 sha2 = "=0.11.1"
 getrandom = "=0.4.3"
 base64 = "=0.23.1"
@@ -49,7 +47,6 @@ windows-sys = { version = "=0.61.2", features = [
 slint = { version = "=1.19.0", default-features = false, features = ["std", "backend-winit", "renderer-femtovg", "renderer-software", "accessibility", "compat-1-2", "system-tray"] }
 slint-build = "=1.19.0"
 i-slint-backend-testing = "=1.19.0"
-embed-resource = "=3.0.12"
 
 [profile.release]
 # 決策 15:可攜式執行檔;strip 由打包腳本處理

@@ -15,13 +15,9 @@ slint.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tracing.workspace = true
 
 [build-dependencies]
 slint-build.workspace = true
-
-[target.'cfg(windows)'.build-dependencies]
-embed-resource.workspace = true
 
 [dev-dependencies]
 i-slint-backend-testing.workspace = true
