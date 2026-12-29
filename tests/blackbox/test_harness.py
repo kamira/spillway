@@ -322,6 +322,7 @@ def test_free_port_stays_held_but_usable_by_serve():
     """CHG-20261229-02:指定埠的呼叫端在 serve 綁定前,別的程式拿不到這個埠;沒有人監聽,所以連線被拒。"""
     port = ports.free_port()
     assert not _can_bind(port), "取埠後沒有持有"
+    assert not ports._HELD[-1].get_inheritable(), "子行程會繼承持有的埠"
     with pytest.raises(ConnectionRefusedError):
         socket.create_connection(("127.0.0.1", port), timeout=2)
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as serve:   # 兩個實作都這樣綁定
@@ -387,12 +388,17 @@ def test_another_serve_on_auto_port_is_replaced(tmp_path, monkeypatch, serve_fac
 
 @pytest.fixture
 def settings_server():
-    """在一個埠上對 `/api/settings` 回指定的 body,其他路徑回空的 200;yield `(埠, bodies)`。"""
-    bodies: list[bytes] = [b""]
+    """在一個埠上對 `/api/settings` 依序回 `bodies`(最後一個重複使用;None 表示不回應就斷線),其他路徑回空的 200;
+    yield `(埠, bodies)`。"""
+    bodies: list[bytes | None] = [b""]
 
     class H(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
-            body = bodies[0] if self.path == "/api/settings" else b""
+            body = b""
+            if self.path == "/api/settings":
+                body = bodies.pop(0) if len(bodies) > 1 else bodies[0]
+            if body is None:
+                return
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -431,11 +437,38 @@ def test_response_without_data_dir_keeps_the_plain_rule(tmp_path, settings_serve
         s.kill()
 
 
-def test_data_dir_is_compared_after_resolving_symlinks(tmp_path, settings_server):
+def test_dropped_settings_request_is_retried(tmp_path, settings_server):
+    port, bodies = settings_server
+    s = Serve(tmp_path / "mine", port=port, control=False, cmd=_IDLE)
+    bodies[:] = [None, None, json.dumps({"data_dir": str(s.home)}).encode()]
+    try:
+        s.start(timeout=5)
+        assert len(bodies) == 1
+    finally:
+        s.kill()
+
+
+def test_process_that_exits_during_the_check_is_not_ready(tmp_path, monkeypatch, settings_server):
+    port, _ = settings_server
+    s = Serve(tmp_path / "mine", port=port, control=False, cmd=_IDLE)
+
+    def exits_meanwhile() -> bool:
+        s.proc.kill()
+        s.proc.wait()
+        return False
+
+    monkeypatch.setattr(s, "_is_another_serve", exits_meanwhile)
+    with pytest.raises(harness.ServeStartError) as e:
+        s.start(timeout=5)
+    assert e.value.kind == "early_exit"
+
+
+@pytest.mark.parametrize("reported", ["real", "link"])
+def test_data_dir_is_compared_after_resolving_symlinks(tmp_path, settings_server, reported):
     port, bodies = settings_server
     (tmp_path / "real").mkdir()
     (tmp_path / "link").symlink_to(tmp_path / "real")
-    bodies[0] = json.dumps({"data_dir": str(tmp_path / "real")}).encode()
+    bodies[0] = json.dumps({"data_dir": str(tmp_path / reported)}).encode()
     s = Serve(tmp_path / "link", port=port, control=False, cmd=_IDLE)
     try:
         s.start(timeout=5)
