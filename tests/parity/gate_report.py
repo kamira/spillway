@@ -1,11 +1,12 @@
 """本機閘的結果彙整(CHG-20261108-01 T4;AM-11)。不 import spillway,不讀環境變數。
 
-兩個用途,都由 `scripts/local_gate.sh` 呼叫:
+三個用途,都由 `scripts/local_gate.sh` 呼叫:
 
 - pytest plugin:`-p tests.parity.gate_report --gate-results=FILE`,以 node ID 記錄每個測試的結果。用命令列選項而不是環境變數:
   測試自己開的內層 pytest 不會繼承。
 - 命令列:`python -m tests.parity.gate_report --sha SHA --dirty 0|1 --parts PARTS.tsv --out FILE`,寫出 `artifacts/gate/<sha>.json`。
   結束碼 0 全部通過、1 有一段未通過、2 輸入不合法或報告含 sentinel(此時不寫檔)。
+- 命令列:`python -m tests.parity.gate_report --list-retests --parts PARTS.tsv`,列出需要重測的 P95 測試,不寫檔。
 
 報告與 stdout 只有測試 id、狀態與計數,沒有錯誤內容(15.10.4)。
 
@@ -23,6 +24,7 @@ CHG-20261202-01 決策 3 選項 A(環境限制):`env_limits.toml` 列出的 pyte
 CHG-20261229-01(P95 上限):環境限制只接受「量到 P95 且不超過 `max_p95_ms`」的失敗。量測值由測試以 `record_property("p95_ms", …)`
 附上,plugin 逐段記錄;沒有量測值的失敗(例如 HTTP 錯誤)照常判失敗。超過上限的 id 由 `--list-retests` 列出,`local_gate.sh`
 在全部段落之後重測(`RETEST_PARTS`,最多 2 次):任一次重測回到上限內就解除並列為警告,否則該段失敗。
+報告的 `environment.p95_by_part` 是各段的 P95,以它為準;`measurements` 只有最後一次量測(有重測時是重測的數字)。
 """
 from __future__ import annotations
 
@@ -317,7 +319,7 @@ def build_report(parts: Iterable[Part], sha: str, *, dirty: bool, gap_count: int
     by_part: dict[str, dict[str, str]] = {}
     parts = list(parts)
     over_limit = _over_limit(parts, limits)
-    uncleared = {x["id"] for x in over_limit if not x["cleared_by_retest"]}
+    uncleared = {(x["part"], x["id"]) for x in over_limit if not x["cleared_by_retest"]}
     for part in parts:
         if p95 := _load_p95(part):
             p95_by_part[part.name] = p95
@@ -327,7 +329,7 @@ def build_report(parts: Iterable[Part], sha: str, *, dirty: bool, gap_count: int
             # behave_gate 已把 Rust 下不適用或已替代的情境移除;報告同樣不列(CHG-20261201-02 T10)
             outcomes = {i: s for i, s in outcomes.items() if not _is_registered(i, deselected_behave)}
         entries.append(_part_entry(part, outcomes, expected_behave if is_rust and part.kind == "behave" else (),
-                                   [i for i in limits if i in p95 and i not in uncleared]
+                                   [i for i in limits if i in p95 and (part.name, i) not in uncleared]
                                    if not is_rust and part.kind == "pytest" else ()))
         by_part[part.name] = outcomes or {}
         if outcomes is not None and part.kind in first and not is_rust:
@@ -360,7 +362,7 @@ def build_report(parts: Iterable[Part], sha: str, *, dirty: bool, gap_count: int
         "missing_parts": missing,
         "environment": {**(environment if environment is not None else
                            {"platform": None, "env_limits_applied": sorted(limits), "measurements": {}}),
-                        "p95_by_part": p95_by_part, "p95_over_limit": over_limit},
+                        "max_p95_ms": limits, "p95_by_part": p95_by_part, "p95_over_limit": over_limit},
         "gap_count": gap_count,
         "parts": entries,
         "test_ids": {"first": {k: sorted(v) for k, v in first.items()},

@@ -220,9 +220,20 @@ case "$module" in
       p95_retest_2) p95=${FAKE_P95_RETEST_2:-} ;;
       *) p95= ;;
     esac
-    case "$out" in *p95_retest_*) printf '%s\n' "$(basename "$out" .json) $*" >>"$FAKE_LOG.retest" ;; esac
+    basename "$out" .json >>"$FAKE_LOG.order"
+    ids=${FAKE_P95_IDS:-}
+    case "$out" in *p95_retest_*)   # 重測只回報命令列上真的收到的 id;環境另外記下
+      ids=
+      for arg in "$@"; do case "$arg" in *" "*|*"
+"*) ;; tests/*::*) ids="$ids $arg" ;; esac; done
+      printf 'cmd=%s impl=%s ids=%s\n' "${SPILLWAY_CMD:-}" "${SPILLWAY_IMPL:-}" "$ids" >>"$FAKE_LOG.retest" ;;
+    esac
     if [ -n "$p95" ]; then
-      printf '{"outcomes": {"%s": "failed"}, "p95_ms": {"%s": %s}}' "$FAKE_P95_ID" "$FAKE_P95_ID" "$p95" >"$out"
+      outcomes= values= sep=
+      for id in $ids; do
+        outcomes="$outcomes$sep\"$id\": \"failed\"" values="$values$sep\"$id\": $p95" sep=", "
+      done
+      printf '{"outcomes": {%s}, "p95_ms": {%s}}' "$outcomes" "$values" >"$out"
       exit 1
     fi
     printf '{"outcomes": {"t.py::a": "passed"}}' >"$out"
@@ -238,6 +249,7 @@ case "$module" in
       if [ "$1" = "-o" ] && [ -z "${out:-}" ]; then out=$2; fi   # 第一個 -o 是 json(第二個是 plain 輸出)
       shift
     done
+    basename "$out" .json >>"$FAKE_LOG.order"
     printf '[{"location": "tests/features/a.feature:1", "status": "passed", "elements": [{"type": "scenario", "name": "s1", "status": "passed", "steps": []}]}]' >"$out"
     ;;
   tests.parity.gate_report)
@@ -611,7 +623,32 @@ def test_p95_other_part_within_limit_does_not_clear(tmp_path):
 
 @pytest.mark.parametrize("status", ["failed", "error", "skipped"])
 def test_p95_retest_without_measurement_does_not_clear(tmp_path, status):
-    assert _over(tmp_path, status)["result"] == "fail"
+    report = _over(tmp_path, status)
+    assert report["result"] == "fail"
+    assert [x["cleared_by_retest"] for x in report["environment"]["p95_over_limit"]] == [False]
+
+
+def test_p95_retest_clears_each_test_separately(tmp_path):
+    """同一次重測中一項正常、一項 skipped:重測段本身不算失敗,但 skipped 的那項沒有解除。"""
+    parts = _limit_parts(tmp_path, p95={P95_IDS[0]: 59.5, P95_IDS[1]: 59.5, P95_IDS[2]: 24.0})
+    parts.append(_pytest_part(tmp_path, "p95_retest_1", {P95_IDS[0]: "failed", P95_IDS[1]: "skipped"}, code=1,
+                              p95={P95_IDS[0]: 24.0}))
+    assert gate_report.retest_ids(parts, CAPS) == [P95_IDS[1]]
+    report = gate_report.build_report(parts, SHA, dirty=False, gap_count=0, env_limited=CAPS)
+    assert report["result"] == "fail" and report["parts"][0]["failed"] == [P95_IDS[1]]
+
+
+def test_p95_failure_is_attributed_to_the_part_that_exceeded(tmp_path):
+    parts = _limit_parts(tmp_path)
+    parts.append(_pytest_part(tmp_path, "pytest_guard", {TASK_ID: "failed"}, code=1, p95={TASK_ID: 59.5}))
+    report = gate_report.build_report(parts, SHA, dirty=False, gap_count=0, env_limited=CAPS)
+    assert report["result"] == "fail"
+    assert {p["name"]: p["failed"] for p in report["parts"]} == {"pytest_full": [], "pytest_guard": [TASK_ID]}
+
+
+def test_report_lists_max_p95_even_when_nothing_exceeds(tmp_path):
+    report = gate_report.build_report(_limit_parts(tmp_path), SHA, dirty=False, gap_count=0, env_limited=CAPS)
+    assert report["environment"]["max_p95_ms"] == CAPS
 
 
 def test_p95_retest_failing_for_another_reason_fails_even_if_next_is_fine(tmp_path):
@@ -693,9 +730,9 @@ def test_p95_tests_attach_measurement_right_before_threshold(test_id):
 needs_wsl = pytest.mark.skipif(gate_report.detect_platform() != "wsl", reason="環境限制只在 WSL 套用")
 
 
-def _retests(repo: _GateRepo) -> list[str]:
-    path = Path(f"{repo.log}.retest")
-    return [line.split()[0] for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+def _lines(repo: _GateRepo, suffix: str) -> list[str]:
+    path = Path(f"{repo.log}.{suffix}")
+    return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
 
 
 @needs_wsl
@@ -706,11 +743,12 @@ def _retests(repo: _GateRepo) -> list[str]:
     (("59.5", "41.0", "36.0"), 1, ["p95_retest_1", "p95_retest_2"]),
 ])
 def test_local_gate_retests_p95_over_limit(gate_repo, values, code, runs):
-    proc = _run_gate(gate_repo, FAKE_P95_ID=TASK_ID, FAKE_P95_FULL=values[0], FAKE_P95_RETEST_1=values[1],
+    """AC-7 與 NFR-1 共用量測,超過時一定同時有兩個 id。重測在全部段落之後、不帶 Rust 側的環境。"""
+    ids = sorted([P95_IDS[0], P95_IDS[2]])
+    proc = _run_gate(gate_repo, FAKE_P95_IDS=" ".join(ids), FAKE_P95_FULL=values[0], FAKE_P95_RETEST_1=values[1],
                      FAKE_P95_RETEST_2=values[2])
     assert proc.returncode == code, proc.stdout + proc.stderr
-    assert _retests(gate_repo) == runs
+    order = _lines(gate_repo, "order")
+    assert order[-1 - len(runs)] == "behave_skeleton_rust" and order[len(order) - len(runs):] == runs
+    assert _lines(gate_repo, "retest") == [f"cmd= impl= ids= {ids[0]} {ids[1]}"] * len(runs)
     assert _gate_report(gate_repo)["result"] == ("pass" if code == 0 else "fail")
-    if runs:
-        line = Path(f"{gate_repo.log}.retest").read_text(encoding="utf-8").splitlines()[0]
-        assert line.endswith(TASK_ID), "只重跑超過上限的測試"

@@ -334,6 +334,8 @@ SPILLWAY_PARITY_CMD_B=~/cargo-target/spillway/release/spillway-rs scripts/local_
 7. `behave tests/parity/skeleton`：Rust 骨架的行程契約（受測為 Python，另一實作為 Rust）。
 8. `pytest tests/parity/test_cross_*.py`：兩個實作開同一資料目錄；Rust 讀出 Python 版建立的成員、群組、route（需要 cargo）。
 
+在 WSL 上，3 項 P95 測試（門檻 20 ms）列為環境限制（`tests/parity/env_limits.toml`），上限 35 ms：超過時在兩側都跑完後只重跑超過的測試，最多 2 次；任一次回到上限內就通過並列出警告，都超過才失敗。各段的 P95 見報告的 `environment.p95_by_part`。
+
 第二側：Rust 冒煙（`tests/parity/rust_smoke.py`）、以 `SPILLWAY_IMPL=rust` 跑 `pytest` 黑箱與驗收、`behave tests/features`、`behave tests/parity/skeleton`；Rust 尚未實作的測試依差距清單預期失敗。
 
 結果寫入 `artifacts/gate/<sha>.json`（不進版控）：git sha、工作目錄是否乾淨、兩側實作標籤、測試 id 集合、各段的狀態計數、skip 清單、差距條數。skip 要列出；`tests/features` 由第 4 段依 CHG-20261107-03 基準要求 0 skipped，其餘各段不要求 0。`git_dirty` 為 true（開始時不乾淨，或執行期間 HEAD、工作目錄有變動）的報告不能當驗收證據。報告的 `rust_side` 記錄第二側，並比對兩側的 id 集合。終端輸出只有測試 id、狀態與計數，不轉印失敗內容；要看細節時單獨重跑該測試。腳本會清除 `SPILLWAY_CMD`、`SPILLWAY_IMPL`；第一側各段看不到 `SPILLWAY_PARITY_CMD_B`，只有需要第二實作的段落明確帶入。

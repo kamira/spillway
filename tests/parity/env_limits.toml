@@ -5,7 +5,7 @@
 # 報告的 environment.measurements 照列 acceptance-results.json 中 `result_key` 的量測值。其他任何失敗照常判失敗。
 #
 # 只接受量到 P95 且不超過 `max_p95_ms` 的失敗;超過時由 scripts/local_gate.sh 在最後重測,最多 2 次都超過才判失敗
-# (CHG-20261229-01 決策 1–3;上限由擁有者決定。依據:24 次閘的中位數約 24 ms、正常最高約 29 ms)。
+# (CHG-20261229-01 決策 1–3;上限由擁有者決定。依據:24 次閘的中位數約 24 ms、排除疑似受負載影響的 5 筆 31–60 ms 後最高約 29 ms)。
 #
 # [[limit]] 欄位(全部必填,不得有其他欄位):id(完整 pytest node id,不可萬用字元)、platform(目前只有 "wsl")、
 # result_key(acceptance-results.json 的鍵)、reason、since(CHG)、
