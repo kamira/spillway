@@ -75,9 +75,10 @@ def test_plugin_records_collection_errors(tmp_path):
     assert _inner_outcomes(tmp_path, {"test_bad.py": "raise RuntimeError('x')\n"}) == {"test_bad.py": "error"}
 
 
-def _pytest_part(tmp_path: Path, name: str, outcomes: dict[str, str], code: int = 0) -> gate_report.Part:
+def _pytest_part(tmp_path: Path, name: str, outcomes: dict[str, str], code: int = 0,
+                 p95: dict[str, object] | None = None) -> gate_report.Part:
     path = tmp_path / f"{name}.json"
-    path.write_text(json.dumps({"outcomes": outcomes}), encoding="utf-8")
+    path.write_text(json.dumps({"outcomes": outcomes} | ({} if p95 is None else {"p95_ms": p95})), encoding="utf-8")
     return gate_report.Part(name, "pytest", code, 3, path)
 
 
@@ -213,6 +214,17 @@ case "$module" in
     for arg in "$@"; do
       case "$arg" in --gate-results=*) out=${arg#--gate-results=} ;; esac
     done
+    case "$(basename "$out" .json)" in
+      pytest_full) p95=${FAKE_P95_FULL:-} ;;
+      p95_retest_1) p95=${FAKE_P95_RETEST_1:-} ;;
+      p95_retest_2) p95=${FAKE_P95_RETEST_2:-} ;;
+      *) p95= ;;
+    esac
+    case "$out" in *p95_retest_*) printf '%s\n' "$(basename "$out" .json) $*" >>"$FAKE_LOG.retest" ;; esac
+    if [ -n "$p95" ]; then
+      printf '{"outcomes": {"%s": "failed"}, "p95_ms": {"%s": %s}}' "$FAKE_P95_ID" "$FAKE_P95_ID" "$p95" >"$out"
+      exit 1
+    fi
     printf '{"outcomes": {"t.py::a": "passed"}}' >"$out"
     printf '%s%s\n' "${PYTEST_ADDOPTS:-}" "${PYTEST_PLUGINS:-}" >>"$FAKE_LOG"
     if [ -n "${FAKE_CHANGE:-}" ] && [ ! -e "$FAKE_LOG.changed" ]; then
@@ -424,13 +436,18 @@ P95_IDS = ("tests/acceptance/test_nfr1_dry_run_p95.py::test_nfr1_routing_decisio
            "tests/acceptance/test_ac07_dry_run_p95.py::test_ac07_dry_run_p95_under_20ms")
 
 
-def _limit_parts(tmp_path: Path, extra: dict[str, str] | None = None, statuses: str = "failed") -> list[gate_report.Part]:
+CAP = 35.0
+CAPS = {i: CAP for i in P95_IDS}
+
+
+def _limit_parts(tmp_path: Path, extra: dict[str, str] | None = None, statuses: str = "failed",
+                 p95: dict[str, object] | None = None) -> list[gate_report.Part]:
     outcomes = {i: statuses for i in P95_IDS} | {"t.py::a": "passed"} | (extra or {})
-    return [_pytest_part(tmp_path, "pytest_full", outcomes, code=1)]
+    return [_pytest_part(tmp_path, "pytest_full", outcomes, code=1, p95={i: 24.0 for i in P95_IDS} if p95 is None else p95)]
 
 
 def test_env_limited_failures_do_not_fail_python_part(tmp_path):
-    report = gate_report.build_report(_limit_parts(tmp_path), SHA, dirty=False, gap_count=0, env_limited=P95_IDS)
+    report = gate_report.build_report(_limit_parts(tmp_path), SHA, dirty=False, gap_count=0, env_limited=CAPS)
     assert report["result"] == "pass", report
     part = report["parts"][0]
     assert part["passed"] is True and part["failed"] == []
@@ -445,21 +462,21 @@ def test_env_limits_not_applied_off_wsl(tmp_path):
 
 def test_env_limits_do_not_hide_other_failures(tmp_path):
     parts = _limit_parts(tmp_path, {"t.py::other": "failed"})
-    report = gate_report.build_report(parts, SHA, dirty=False, gap_count=0, env_limited=P95_IDS)
+    report = gate_report.build_report(parts, SHA, dirty=False, gap_count=0, env_limited=CAPS)
     assert report["result"] == "fail" and report["parts"][0]["failed"] == ["t.py::other"]
 
 
 def test_env_limits_cover_only_failed_not_error(tmp_path):
     """setup/teardown 的 error 不是量測未達標(例如 serve 起不來),不算環境限制。"""
     report = gate_report.build_report(_limit_parts(tmp_path, statuses="error"), SHA, dirty=False, gap_count=0,
-                                      env_limited=P95_IDS)
+                                      env_limited=CAPS)
     assert report["result"] == "fail" and report["parts"][0]["failed"] == sorted(P95_IDS)
 
 
 @pytest.mark.parametrize("code", [2, 3, 4, 5])
 def test_env_limits_accept_only_pytest_exit_one(tmp_path, code):
     parts = [_limit_parts(tmp_path)[0]._replace(exit_code=code)]
-    report = gate_report.build_report(parts, SHA, dirty=False, gap_count=0, env_limited=P95_IDS)
+    report = gate_report.build_report(parts, SHA, dirty=False, gap_count=0, env_limited=CAPS)
     assert report["result"] == "fail"
 
 
@@ -467,7 +484,7 @@ def test_env_limits_do_not_apply_to_rust_side(tmp_path):
     rust = {i: "failed" for i in P95_IDS}
     parts = _all_parts(tmp_path, rust_pytest=rust)
     report = gate_report.build_report(parts, SHA, dirty=False, gap_count=0, required=gate_report.REQUIRED_PARTS,
-                                      env_limited=P95_IDS, registered=list(P95_IDS) + ["tests/blackbox/test_a.py::t"])
+                                      env_limited=CAPS, registered=list(P95_IDS) + ["tests/blackbox/test_a.py::t"])
     entry = {p["name"]: p for p in report["parts"]}["pytest_rust"]
     assert entry["failed"] == sorted(P95_IDS) and entry["env_limited_failures"] == []
 
@@ -475,7 +492,7 @@ def test_env_limits_do_not_apply_to_rust_side(tmp_path):
 def test_env_limit_passing_test_is_just_passed(tmp_path):
     """門檻不變:在 WSL 上若達標就是一般的 passed,不需要任何處理。"""
     report = gate_report.build_report(_limit_parts(tmp_path, statuses="passed")[:1], SHA, dirty=False, gap_count=0,
-                                      env_limited=P95_IDS)
+                                      env_limited=CAPS)
     assert report["parts"][0]["env_limited_failures"] == []
 
 
@@ -486,15 +503,16 @@ def test_env_limits_file_lists_exactly_the_three_p95_tests():
     for x in limits:
         file, name = x.id.split("::")
         assert f"def {name}(" in (REPO / file).read_text(encoding="utf-8"), x.id
+    assert {x.max_p95_ms for x in limits} == {35}, "上限由擁有者決定(CHG-20261229-01 決策 1)"
 
 
 @pytest.mark.parametrize("body", [
-    '[[limit]]\nid = "t.py::a"\nplatform = "macos"\nreason = "r"\nsince = "CHG-1"\nresult_key = "k"\n',
-    '[[limit]]\nid = "t.py"\nplatform = "wsl"\nreason = "r"\nsince = "CHG-1"\nresult_key = "k"\n',
-    '[[limit]]\nid = "t.py::a*"\nplatform = "wsl"\nreason = "r"\nsince = "CHG-1"\nresult_key = "k"\n',
-    '[[limit]]\nid = "t.py::a"\nplatform = "wsl"\nreason = ""\nsince = "CHG-1"\nresult_key = "k"\n',
-    '[[limit]]\nid = "t.py::a"\nplatform = "wsl"\nreason = "r"\nsince = "CHG-1"\nresult_key = "k"\nextra = 1\n',
-    '[[limit]]\nid = "t.py::a"\nplatform = "wsl"\nreason = "r"\nsince = "CHG-1"\nresult_key = "k"\n' * 2,
+    '[[limit]]\nid = "t.py::a"\nplatform = "macos"\nreason = "r"\nsince = "CHG-1"\nresult_key = "k"\nmax_p95_ms = 35\n',
+    '[[limit]]\nid = "t.py"\nplatform = "wsl"\nreason = "r"\nsince = "CHG-1"\nresult_key = "k"\nmax_p95_ms = 35\n',
+    '[[limit]]\nid = "t.py::a*"\nplatform = "wsl"\nreason = "r"\nsince = "CHG-1"\nresult_key = "k"\nmax_p95_ms = 35\n',
+    '[[limit]]\nid = "t.py::a"\nplatform = "wsl"\nreason = ""\nsince = "CHG-1"\nresult_key = "k"\nmax_p95_ms = 35\n',
+    '[[limit]]\nid = "t.py::a"\nplatform = "wsl"\nreason = "r"\nsince = "CHG-1"\nresult_key = "k"\nmax_p95_ms = 35\nextra = 1\n',
+    '[[limit]]\nid = "t.py::a"\nplatform = "wsl"\nreason = "r"\nsince = "CHG-1"\nresult_key = "k"\nmax_p95_ms = 35\n' * 2,
 ])
 def test_env_limits_file_rejects_bad_entries(tmp_path, body):
     path = tmp_path / "env_limits.toml"
@@ -532,3 +550,167 @@ def test_cli_applies_env_limits_on_wsl_and_reports_p95(tmp_path, monkeypatch, ca
     monkeypatch.setattr(gate_report, "detect_platform", lambda path=None: "linux")
     code, out = _cli(tmp_path, parts)
     assert code == 1 and json.loads(out.read_text(encoding="utf-8"))["environment"]["env_limits_applied"] == []
+
+
+# ---------------------------------------------------------------- P95 上限與重測(CHG-20261229-01)
+
+TASK_ID = P95_IDS[1]
+
+
+def _over(tmp_path: Path, *retests: object, first: float = 59.5) -> dict:
+    """pytest_full 段的 task route 為 `first`,其餘未超過;`retests` 為各次重測的 P95(或結果字串)。"""
+    parts = _limit_parts(tmp_path, p95={i: 24.0 for i in P95_IDS} | {TASK_ID: first})
+    for n, value in enumerate(retests, 1):
+        name = f"p95_retest_{n}"
+        if isinstance(value, str):
+            parts.append(_pytest_part(tmp_path, name, {TASK_ID: value}, code=0 if value == "passed" else 1))
+        else:
+            parts.append(_pytest_part(tmp_path, name, {TASK_ID: "failed"}, code=1, p95={TASK_ID: value}))
+    return gate_report.build_report(parts, SHA, dirty=False, gap_count=0, env_limited=CAPS)
+
+
+def test_p95_over_limit_without_retest_fails(tmp_path):
+    report = _over(tmp_path)
+    assert report["result"] == "fail"
+    assert report["parts"][0]["failed"] == [TASK_ID]
+
+
+def test_p95_equal_to_limit_is_accepted(tmp_path):
+    report = _over(tmp_path, first=CAP)
+    assert report["result"] == "pass" and report["environment"]["p95_over_limit"] == []
+
+
+@pytest.mark.parametrize("retests", [(24.1,), (CAP,), (41.0, 24.1), ("passed",)])
+def test_p95_back_under_limit_passes_with_warning(tmp_path, retests):
+    report = _over(tmp_path, *retests)
+    assert report["result"] == "pass", report
+    first = report["environment"]["p95_over_limit"][0]
+    assert first == {"part": "pytest_full", "id": TASK_ID, "p95_ms": 59.5, "max_p95_ms": CAP, "cleared_by_retest": True}
+    assert report["environment"]["p95_by_part"]["pytest_full"][TASK_ID] == 59.5
+
+
+def test_p95_over_limit_in_every_retest_fails(tmp_path):
+    report = _over(tmp_path, 41.0, 35.1)
+    assert report["result"] == "fail"
+    assert [x["p95_ms"] for x in report["environment"]["p95_over_limit"]] == [59.5, 41.0, 35.1]
+    assert not any(x["cleared_by_retest"] for x in report["environment"]["p95_over_limit"])
+
+
+def test_p95_retest_of_another_test_does_not_clear(tmp_path):
+    parts = _limit_parts(tmp_path, p95={i: 24.0 for i in P95_IDS} | {TASK_ID: 59.5})
+    parts.append(_pytest_part(tmp_path, "p95_retest_1", {P95_IDS[0]: "failed"}, code=1, p95={P95_IDS[0]: 24.0}))
+    assert gate_report.build_report(parts, SHA, dirty=False, gap_count=0, env_limited=CAPS)["result"] == "fail"
+
+
+def test_p95_other_part_within_limit_does_not_clear(tmp_path):
+    """只有重測能解除:另一段正常不代表超過的那段是短暫負載。"""
+    parts = _limit_parts(tmp_path, p95={i: 24.0 for i in P95_IDS} | {TASK_ID: 59.5})
+    parts.append(_pytest_part(tmp_path, "pytest_guard", {TASK_ID: "failed"}, code=1, p95={TASK_ID: 24.0}))
+    assert gate_report.build_report(parts, SHA, dirty=False, gap_count=0, env_limited=CAPS)["result"] == "fail"
+
+
+@pytest.mark.parametrize("status", ["failed", "error", "skipped"])
+def test_p95_retest_without_measurement_does_not_clear(tmp_path, status):
+    assert _over(tmp_path, status)["result"] == "fail"
+
+
+def test_p95_retest_failing_for_another_reason_fails_even_if_next_is_fine(tmp_path):
+    report = _over(tmp_path, "failed", 24.0)
+    assert report["result"] == "fail"
+    assert {p["name"]: p["failed"] for p in report["parts"]}["p95_retest_1"] == [TASK_ID]
+
+
+@pytest.mark.parametrize("p95", [{}, {TASK_ID: None}, {TASK_ID: "24"}, {TASK_ID: True}, {TASK_ID: float("nan")}])
+def test_env_limited_failure_without_measurement_fails(tmp_path, p95):
+    """沒有量到 P95 就失敗(例如 HTTP 500)不是環境限制(決策 3)。"""
+    parts = _limit_parts(tmp_path, p95={i: 24.0 for i in P95_IDS if i != TASK_ID} | p95)
+    report = gate_report.build_report(parts, SHA, dirty=False, gap_count=0, env_limited=CAPS)
+    assert report["result"] == "fail" and report["parts"][0]["failed"] == [TASK_ID]
+    assert gate_report.retest_ids(parts, CAPS) == []
+
+
+def test_retest_ids_lists_only_uncleared_over_limit(tmp_path):
+    parts = _limit_parts(tmp_path, p95={P95_IDS[0]: 24.0, P95_IDS[1]: 59.5, P95_IDS[2]: 36.0})
+    assert gate_report.retest_ids(parts, CAPS) == sorted(P95_IDS[1:])
+    parts.append(_pytest_part(tmp_path, "p95_retest_1", {i: "failed" for i in P95_IDS[1:]}, code=1,
+                              p95={P95_IDS[1]: 24.0, P95_IDS[2]: 36.0}))
+    assert gate_report.retest_ids(parts, CAPS) == [P95_IDS[2]]
+
+
+def test_retest_ids_ignores_rust_side(tmp_path):
+    parts = [_pytest_part(tmp_path, "pytest_rust", {TASK_ID: "failed"}, code=1, p95={TASK_ID: 99.0})]
+    assert gate_report.retest_ids(parts, CAPS) == []
+
+
+@pytest.mark.parametrize("platform,expected", [("wsl", f"{TASK_ID}\n"), ("linux", "")])
+def test_cli_lists_retests(tmp_path, monkeypatch, capsys, platform, expected):
+    monkeypatch.setattr(gate_report, "detect_platform", lambda path=None: platform)
+    part = _limit_parts(tmp_path, p95={i: 24.0 for i in P95_IDS} | {TASK_ID: 59.5})[0]
+    table = tmp_path / "parts.tsv"
+    table.write_text(f"{part.name}\t{part.kind}\t{part.exit_code}\t{part.seconds}\t{part.results}\n", encoding="utf-8")
+    assert gate_report.main(["--list-retests", "--parts", str(table)]) == 0
+    assert capsys.readouterr().out == expected
+
+
+def test_summary_prints_p95_of_each_part_and_warning(tmp_path, capsys):
+    gate_report._print_summary(_over(tmp_path, 24.1))
+    printed = capsys.readouterr().out
+    assert f"p95:pytest_full p95_ms=59.5 {TASK_ID}" in printed
+    assert f"p95:p95_retest_1 p95_ms=24.1 {TASK_ID}" in printed
+    assert f"warning:p95_over_limit part=pytest_full p95_ms=59.5 max_p95_ms=35.0 cleared_by_retest=true {TASK_ID}" in printed
+
+
+@pytest.mark.parametrize("value", ["0", "-1", '"35"', "true", "nan", "inf", None])
+def test_env_limits_file_rejects_bad_max_p95(tmp_path, value):
+    path = tmp_path / "env_limits.toml"
+    path.write_text('[[limit]]\nid = "t.py::a"\nplatform = "wsl"\nreason = "r"\nsince = "CHG-1"\nresult_key = "k"\n'
+                    + ("" if value is None else f"max_p95_ms = {value}\n"), encoding="utf-8")
+    with pytest.raises(ValueError):
+        gate_report.load_env_limits(path)
+
+
+def test_plugin_records_p95_property(tmp_path):
+    (tmp_path / "test_p.py").write_text(
+        "def test_measured(record_property):\n    record_property('p95_ms', 24.5)\n    assert False\n"
+        "def test_plain(record_property):\n    record_property('other', 1)\n", encoding="utf-8")
+    out = tmp_path / "out.json"
+    subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "tests.parity.gate_report",
+                    f"--gate-results={out}", "--rootdir", str(tmp_path), str(tmp_path / "test_p.py")],
+                   cwd=REPO, capture_output=True, text=True, timeout=120)
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert {k.split("::")[1]: v for k, v in data["p95_ms"].items()} == {"test_measured": 24.5}
+
+
+@pytest.mark.parametrize("test_id", P95_IDS)
+def test_p95_tests_attach_measurement_right_before_threshold(test_id):
+    """附上量測值的下一行就是門檻比對:其他斷言失敗時沒有量測值,不會被當成環境限制。"""
+    file, name = test_id.split("::")
+    body = (REPO / file).read_text(encoding="utf-8").split(f"def {name}(")[1].split("\ndef ")[0].rstrip().splitlines()
+    assert body[-2].strip() == 'record_property("p95_ms", m["http"]["p95_ms"])'
+    assert body[-1].strip() == 'assert m["http"]["p95_ms"] < DRY_RUN_P95_LIMIT_MS, m'
+
+
+needs_wsl = pytest.mark.skipif(gate_report.detect_platform() != "wsl", reason="環境限制只在 WSL 套用")
+
+
+def _retests(repo: _GateRepo) -> list[str]:
+    path = Path(f"{repo.log}.retest")
+    return [line.split()[0] for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+
+@needs_wsl
+@pytest.mark.parametrize("values,code,runs", [
+    (("24.0", "", ""), 0, []),
+    (("59.5", "24.0", ""), 0, ["p95_retest_1"]),
+    (("59.5", "41.0", "24.0"), 0, ["p95_retest_1", "p95_retest_2"]),
+    (("59.5", "41.0", "36.0"), 1, ["p95_retest_1", "p95_retest_2"]),
+])
+def test_local_gate_retests_p95_over_limit(gate_repo, values, code, runs):
+    proc = _run_gate(gate_repo, FAKE_P95_ID=TASK_ID, FAKE_P95_FULL=values[0], FAKE_P95_RETEST_1=values[1],
+                     FAKE_P95_RETEST_2=values[2])
+    assert proc.returncode == code, proc.stdout + proc.stderr
+    assert _retests(gate_repo) == runs
+    assert _gate_report(gate_repo)["result"] == ("pass" if code == 0 else "fail")
+    if runs:
+        line = Path(f"{gate_repo.log}.retest").read_text(encoding="utf-8").splitlines()[0]
+        assert line.endswith(TASK_ID), "只重跑超過上限的測試"

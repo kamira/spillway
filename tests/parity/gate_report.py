@@ -19,11 +19,16 @@ CHG-20261201-02 T10(CHG-20261108-01「後續 CHG」Rust 骨架段 ① ⑥):
 CHG-20261202-01 決策 3 選項 A(環境限制):`env_limits.toml` 列出的 pytest node id,在 `detect_platform()` 與其 `platform`
 相符時,第一側 pytest 段中狀態為 failed 的這些測試改列 `env_limited_failures`,不使該段失敗;此時 pytest 的結束碼 1 也接受
 (其他結束碼仍判失敗)。門檻與測試本身不變;報告的 `environment` 列出平台、套用的 id 與 `acceptance-results.json` 的量測值。
+
+CHG-20261229-01(P95 上限):環境限制只接受「量到 P95 且不超過 `max_p95_ms`」的失敗。量測值由測試以 `record_property("p95_ms", …)`
+附上,plugin 逐段記錄;沒有量測值的失敗(例如 HTTP 錯誤)照常判失敗。超過上限的 id 由 `--list-retests` 列出,`local_gate.sh`
+在全部段落之後重測(`RETEST_PARTS`,最多 2 次):任一次重測回到上限內就解除並列為警告,否則該段失敗。
 """
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 import tomllib
 from collections.abc import Collection, Iterable, Mapping
@@ -38,11 +43,14 @@ PYTHON_PARTS = ("pytest_full", "pytest_guard", "behave_features", "compare", "py
                 "behave_skeleton", "pytest_cross")
 RUST_PARTS = ("rust_smoke", "pytest_rust", "behave_rust", "behave_skeleton_rust")
 REQUIRED_PARTS = PYTHON_PARTS + RUST_PARTS
+RETEST_PARTS = ("p95_retest_1", "p95_retest_2")   # 只在 P95 超過上限時出現(CHG-20261229-01)
+P95_PROPERTY = "p95_ms"
 ID_PAIRS = (("pytest_guard", "pytest_rust"), ("behave_features", "behave_rust"), ("behave_skeleton", "behave_skeleton_rust"))
 SHARED_PYTEST_ROOTS = ("tests/blackbox/", "tests/acceptance/", "tests/ui/")
 RUST_EXCLUDED = ("tests/blackbox/test_harness.py",)
 _NOT_FAILED = ("passed", "skipped", "xfailed", "xpassed")
 _RESULTS_KEY = pytest.StashKey[dict[str, str]]()
+_P95_KEY = pytest.StashKey[dict[str, float]]()
 _REPO = Path(__file__).resolve().parents[2]
 ENV_LIMITS_FILE = _REPO / "tests" / "parity" / "env_limits.toml"
 ACCEPTANCE_RESULTS = _REPO / "artifacts" / "m2" / "acceptance-results.json"
@@ -57,6 +65,14 @@ class EnvLimit(NamedTuple):
     result_key: str
     reason: str
     since: str
+    max_p95_ms: float
+
+
+def _number(value: Any) -> float | None:
+    """有限的數字才算量測值(bool、NaN、無限大、字串都不算)。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return float(value)
 
 
 def load_env_limits(path: Path) -> list[EnvLimit]:
@@ -71,8 +87,11 @@ def load_env_limits(path: Path) -> list[EnvLimit]:
     for row in rows:
         if not isinstance(row, dict) or set(row) != set(EnvLimit._fields):
             raise ValueError(f"{path}: 欄位必須恰為 {EnvLimit._fields}:{row}")
-        if not all(isinstance(row[f], str) and row[f].strip() for f in EnvLimit._fields):
+        if not all(isinstance(row[f], str) and row[f].strip() for f in EnvLimit._fields if f != "max_p95_ms"):
             raise ValueError(f"{path}: 欄位必須是非空字串:{row}")
+        cap = _number(row["max_p95_ms"])
+        if cap is None or cap <= 0:
+            raise ValueError(f"{path}: max_p95_ms 必須是大於 0 的數字:{row}")
         test_id = row["id"]
         if "::" not in test_id or any(c in test_id for c in "*?"):
             raise ValueError(f"{path}: id 必須是完整的 pytest node id,不可萬用字元:{test_id}")
@@ -80,7 +99,7 @@ def load_env_limits(path: Path) -> list[EnvLimit]:
             raise ValueError(f"{path}: platform 只能是 {PLATFORMS}:{row['platform']}")
         if any(x.id == test_id for x in limits):
             raise ValueError(f"{path}: id 重複:{test_id}")
-        limits.append(EnvLimit(**row))
+        limits.append(EnvLimit(**{**row, "max_p95_ms": cap}))
     return limits
 
 
@@ -117,6 +136,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 def pytest_configure(config: pytest.Config) -> None:
     if config.getoption("--gate-results"):
         config.stash[_RESULTS_KEY] = {}
+        config.stash[_P95_KEY] = {}
         config.pluginmanager.register(_Recorder(config), "spillway-gate-recorder")
 
 
@@ -136,11 +156,14 @@ class _Recorder:
     def __init__(self, config: pytest.Config) -> None:
         self.path = Path(config.getoption("--gate-results")).resolve()
         self.outcomes = config.stash[_RESULTS_KEY]
+        self.p95 = config.stash[_P95_KEY]
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
         outcome = _outcome(report)
         if outcome is not None:
             self.outcomes[report.nodeid] = outcome
+        if report.when == "call":
+            self.p95.update({report.nodeid: v for k, v in report.user_properties if k == P95_PROPERTY})
 
     def pytest_collectreport(self, report: pytest.CollectReport) -> None:
         if report.failed:
@@ -150,7 +173,7 @@ class _Recorder:
 
     def pytest_sessionfinish(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps({"outcomes": self.outcomes}, ensure_ascii=False), encoding="utf-8")
+        self.path.write_text(json.dumps({"outcomes": self.outcomes, "p95_ms": self.p95}, ensure_ascii=False), encoding="utf-8")
 
 
 # ---------------------------------------------------------------- 報告
@@ -179,10 +202,44 @@ def _load_outcomes(part: Part) -> dict[str, str] | None:
         return None
 
 
+def _load_p95(part: Part) -> dict[str, float]:
+    """該段 pytest 結果檔中附上的 P95;沒有或不是有限數字的項目略過。"""
+    if part.kind != "pytest" or part.results is None:
+        return {}
+    try:
+        values = json.loads(part.results.read_text(encoding="utf-8")).get("p95_ms", {})
+        return {str(k): n for k, v in values.items() if (n := _number(v)) is not None}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def _over_limit(parts: Iterable[Part], limits: Mapping[str, float]) -> list[dict[str, Any]]:
+    """第一側各段中 P95 超過上限的失敗;`cleared_by_retest` 表示有一次重測回到上限內。"""
+    over: list[dict[str, Any]] = []
+    cleared: set[str] = set()
+    for part in parts:
+        if part.kind != "pytest" or part.name in RUST_PARTS:
+            continue
+        outcomes, p95 = _load_outcomes(part) or {}, _load_p95(part)
+        for test_id, limit in sorted(limits.items()):
+            status, value = outcomes.get(test_id), p95.get(test_id)
+            if status == "failed" and value is not None and value > limit:
+                over.append({"part": part.name, "id": test_id, "p95_ms": value, "max_p95_ms": limit})
+            elif part.name in RETEST_PARTS and (status == "passed" or (status == "failed" and value is not None)):
+                cleared.add(test_id)
+    return [{**x, "cleared_by_retest": x["id"] in cleared} for x in over]
+
+
+def retest_ids(parts: Iterable[Part], limits: Mapping[str, float]) -> list[str]:
+    """P95 超過上限、尚未被重測解除的測試 id。"""
+    return sorted({x["id"] for x in _over_limit(parts, limits) if not x["cleared_by_retest"]})
+
+
 def _part_entry(part: Part, outcomes: dict[str, str] | None, expected: Collection[str] = (),
                 env_limited: Collection[str] = ()) -> dict[str, Any]:
     """`expected`:第二側 behave 段的差距情境 id(其失敗已由 behave_gate 驗證為預期失敗,不算入 `failed`)。
-    `env_limited`:第一側 pytest 段套用中的環境限制 id;其中狀態為 failed 的不算入 `failed`(CHG-20261202-01)。"""
+    `env_limited`:第一側 pytest 段套用中的環境限制 id;其中狀態為 failed 的不算入 `failed`(CHG-20261202-01)。
+    呼叫端只傳有量到 P95、且未超過上限或已由重測解除的 id(CHG-20261229-01)。"""
     needs_results = part.kind != "plain"
     found = outcomes or {}
     counts: dict[str, int] = {}
@@ -247,23 +304,31 @@ def _id_differences(first: Mapping[str, Collection[str]], second: Mapping[str, C
 def build_report(parts: Iterable[Part], sha: str, *, dirty: bool, gap_count: int,
                  second_ids: Mapping[str, Collection[str]] | None = None, registered: Collection[str] = (),
                  expected_behave: Collection[str] = (), required: Collection[str] = (),
-                 deselected_behave: Collection[str] = (), env_limited: Collection[str] = (),
+                 deselected_behave: Collection[str] = (), env_limited: Mapping[str, float] | None = None,
                  environment: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """`registered` 是兩側差異已登記的 id(差距清單,以及 `impl_dependent.toml` 中 rust 下不適用或已替代的項目);
     `expected_behave` 是差距清單內的 behave 情境 id;`required` 是必須出現的段名(命令列傳 `REQUIRED_PARTS`)。
+    `env_limited` 是套用中的環境限制:id → P95 上限(毫秒)。
     有第二側(Rust)段落且未給 `second_ids` 時,依 `ID_PAIRS` 自行配對。"""
+    limits = dict(env_limited or {})
     entries = []
+    p95_by_part: dict[str, dict[str, float]] = {}
     first: dict[str, set[str]] = {"pytest": set(), "behave": set()}
     by_part: dict[str, dict[str, str]] = {}
     parts = list(parts)
+    over_limit = _over_limit(parts, limits)
+    uncleared = {x["id"] for x in over_limit if not x["cleared_by_retest"]}
     for part in parts:
+        if p95 := _load_p95(part):
+            p95_by_part[part.name] = p95
         outcomes = _load_outcomes(part)
         is_rust = part.name in RUST_PARTS
         if is_rust and part.kind == "behave" and outcomes is not None:
             # behave_gate 已把 Rust 下不適用或已替代的情境移除;報告同樣不列(CHG-20261201-02 T10)
             outcomes = {i: s for i, s in outcomes.items() if not _is_registered(i, deselected_behave)}
         entries.append(_part_entry(part, outcomes, expected_behave if is_rust and part.kind == "behave" else (),
-                                   env_limited if not is_rust and part.kind == "pytest" else ()))
+                                   [i for i in limits if i in p95 and i not in uncleared]
+                                   if not is_rust and part.kind == "pytest" else ()))
         by_part[part.name] = outcomes or {}
         if outcomes is not None and part.kind in first and not is_rust:
             first[part.kind] |= set(outcomes)
@@ -293,8 +358,9 @@ def build_report(parts: Iterable[Part], sha: str, *, dirty: bool, gap_count: int
         "rust_side": ({"exists": True, "parts": [p.name for p in parts if p.name in RUST_PARTS]} if rust_present else
                       {"exists": False, "note": "本次未執行 Rust 版段落"}),
         "missing_parts": missing,
-        "environment": dict(environment) if environment is not None else
-                       {"platform": None, "env_limits_applied": sorted(env_limited), "measurements": {}},
+        "environment": {**(environment if environment is not None else
+                           {"platform": None, "env_limits_applied": sorted(limits), "measurements": {}}),
+                        "p95_by_part": p95_by_part, "p95_over_limit": over_limit},
         "gap_count": gap_count,
         "parts": entries,
         "test_ids": {"first": {k: sorted(v) for k, v in first.items()},
@@ -334,6 +400,12 @@ def _print_summary(report: dict[str, Any]) -> None:
     env = report.get("environment", {})
     for key, values in env.get("measurements", {}).items():
         print(f"env_measurement:{key} " + " ".join(f"{k}={v}" for k, v in sorted(values.items())))
+    for name, values in env.get("p95_by_part", {}).items():
+        for test_id, value in sorted(values.items()):
+            print(f"p95:{name} p95_ms={value} {test_id}")
+    for x in env.get("p95_over_limit", []):
+        print(f'warning:p95_over_limit part={x["part"]} p95_ms={x["p95_ms"]} max_p95_ms={x["max_p95_ms"]} '
+              f'cleared_by_retest={str(x["cleared_by_retest"]).lower()} {x["id"]}')
     side = "present" if report["rust_side"]["exists"] else "none"
     print(f'local_gate: sha={report["git_sha"]} dirty={str(report["git_dirty"]).lower()} gaps={report["gap_count"]} '
           f'rust_side={side} result={report["result"]}')
@@ -343,11 +415,14 @@ def main(argv: list[str] | None = None) -> int:
     from tests.parity.gaps import IMPL_DEPENDENT_FILE, RUST_GAPS_FILE, GapFileError, load_gaps, load_impl_dependent
 
     ap = argparse.ArgumentParser(prog="tests.parity.gate_report")
-    ap.add_argument("--sha", required=True)
-    ap.add_argument("--dirty", required=True, choices=("0", "1"))
+    ap.add_argument("--sha")
+    ap.add_argument("--dirty", choices=("0", "1"))
     ap.add_argument("--parts", required=True, type=Path)
-    ap.add_argument("--out", required=True, type=Path)
+    ap.add_argument("--out", type=Path)
+    ap.add_argument("--list-retests", action="store_true", help="只列出 P95 超過上限、需要重測的測試 id,每行一個;不寫報告")
     args = ap.parse_args(argv)
+    if not args.list_retests and None in (args.sha, args.dirty, args.out):
+        ap.error("需要 --sha、--dirty 與 --out")
     try:
         parts = _read_parts(args.parts)
         gaps = load_gaps(RUST_GAPS_FILE)
@@ -356,15 +431,20 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError, GapFileError) as exc:   # tomllib.TOMLDecodeError 是 ValueError
         print(f"gate_report:{type(exc).__name__}", file=sys.stderr)
         return 2
-    registered = [g.id for g in gaps] + [e.id for e in impl_dep if e.action in ("not_applicable", "replace")]
     platform = detect_platform()
     applied = [x for x in env_limits if x.platform == platform]
+    caps = {x.id: x.max_p95_ms for x in applied}
+    if args.list_retests:
+        for test_id in retest_ids(parts, caps):
+            print(test_id)
+        return 0
+    registered = [g.id for g in gaps] + [e.id for e in impl_dep if e.action in ("not_applicable", "replace")]
     environment = {"platform": platform, "env_limits_applied": sorted(x.id for x in applied),
                    "measurements": _measurements(applied, ACCEPTANCE_RESULTS)}
     report = build_report(parts, args.sha, dirty=args.dirty == "1", gap_count=len(gaps), registered=registered,
                           expected_behave=[g.id for g in gaps if g.kind == "behave"], required=REQUIRED_PARTS,
                           deselected_behave=[e.id for e in impl_dep if e.kind == "behave" and e.action == "not_applicable"],
-                          env_limited=[x.id for x in applied], environment=environment)
+                          env_limited=caps, environment=environment)
     text = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
     if any(s in text for s in _sentinels()):
         print("gate_report:報告含金鑰或 token 值,不寫檔", file=sys.stderr)
