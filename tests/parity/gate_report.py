@@ -24,7 +24,8 @@ CHG-20261202-01 決策 3 選項 A(環境限制):`env_limits.toml` 列出的 pyte
 CHG-20261229-01(P95 上限):環境限制只接受「量到 P95 且不超過 `max_p95_ms`」的失敗。量測值由測試以 `record_property("p95_ms", …)`
 附上,plugin 逐段記錄;沒有量測值的失敗(例如 HTTP 錯誤)照常判失敗。超過上限的 id 由 `--list-retests` 列出,`local_gate.sh`
 在全部段落之後重測(`RETEST_PARTS`,最多 2 次):任一次重測回到上限內就解除並列為警告,否則該段失敗。
-報告的 `environment.p95_by_part` 是各段的 P95,以它為準;`measurements` 只有最後一次量測(有重測時是重測的數字)。
+報告的 `environment.p95_by_part` 是各段的 P95,以它為準;`measurements` 只有最後一次量測(有重測時是重測的數字;
+這次沒有量到時,可能是前一次執行留下的數字)。
 """
 from __future__ import annotations
 

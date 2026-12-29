@@ -495,6 +495,9 @@ def test_env_limits_accept_only_pytest_exit_one(tmp_path, code):
 def test_env_limits_do_not_apply_to_rust_side(tmp_path):
     rust = {i: "failed" for i in P95_IDS}
     parts = _all_parts(tmp_path, rust_pytest=rust)
+    # 附上未超過上限的 P95,確保是因為 Rust 側不適用才判失敗,不是因為沒有量測值(CHG-20261229-01)
+    parts = [_pytest_part(tmp_path, p.name, rust, p95={i: 24.0 for i in P95_IDS}) if p.name == "pytest_rust" else p
+             for p in parts]
     report = gate_report.build_report(parts, SHA, dirty=False, gap_count=0, required=gate_report.REQUIRED_PARTS,
                                       env_limited=CAPS, registered=list(P95_IDS) + ["tests/blackbox/test_a.py::t"])
     entry = {p["name"]: p for p in report["parts"]}["pytest_rust"]
