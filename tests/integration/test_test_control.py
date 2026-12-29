@@ -25,7 +25,6 @@ import logging
 import os
 import shlex
 import signal
-import socket
 import sqlite3
 import subprocess
 import sys
@@ -52,6 +51,7 @@ from spillway.clock import SystemClock, from_iso, to_iso
 from spillway.store import db as store_db
 from spillway.store import repo
 from spillway.store.db import connect
+from tests.blackbox.ports import free_port as _free_port
 from tests.contract.fakemods import write_module
 from tests.fakes.cli_upstream import FAKE_MARKER, FAKE_SCRIPT, install, safe_subprocess_env
 
@@ -742,12 +742,6 @@ def test_migrations_sql_is_package_data():
 
 
 # ================================================================ L2:子行程 serve
-
-
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 def _base_env(tmp_path: Path, fake_bin: Path | None = None) -> dict[str, str]:

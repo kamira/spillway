@@ -37,7 +37,9 @@
   原始位元組留在記憶體(`stderr_bytes()`、`stdout_bytes()`),兩者寫入 `log_path` 的副本都把 token 換成
   `***`。stdout 含 uvicorn access log(方法、路徑與查詢字串),token 外洩掃描必須涵蓋它(施工審議 T3 F1);
   `stop()` 的問題掃描只看 stderr。
-- 就緒(spec 14.4):`GET /api/settings/context` 回 200 且行程仍在執行;不看 pid、lsof。
+- 就緒(spec 14.4):`GET /api/settings/context` 回 200 且行程仍在執行;不看 pid、lsof。另核對 `GET /api/settings` 的
+  `data_dir`(spec 9.2.7):是別的目錄表示埠上是另一個 serve,不算就緒(CHG-20261229-02);回應沒有可辨識的 `data_dir`
+  時(測試用的假 serve)不核對。埠上的 serve 用同一個資料目錄時無法分辨。
 - token 只從 spec 14.2 的 `TOKEN_NOTICE` 單行解析(`token`;未簽發時 None)。
 - `adapter_paths` 非空時,就緒後以 `GET /api/adapters` 斷言每個路徑下的每個模組資料夾(含 `__init__.py`
   的子目錄,spec 7.6.1)都已被列出(`builtin` 為 false),且除 `allowed_unavailable_adapters` 外皆可用;
@@ -576,12 +578,21 @@ class Serve:
                 continue
             try:
                 r = httpx.get(self.url("/api/settings/context"), timeout=2, trust_env=False)
-                if r.status_code == 200 and self.proc.poll() is None:
+                if r.status_code == 200 and not self._is_another_serve() and self.proc.poll() is None:
                     return
             except httpx.TransportError:
                 pass
             time.sleep(0.05)
         raise ServeStartError(f"serve 未在 {timeout} 秒內就緒\n{self.stderr_text()[-4000:]}", kind="timeout", timeout=timeout)
+
+    def _is_another_serve(self) -> bool:
+        """埠上的 serve 是否使用別的資料目錄;回應沒有可辨識的 `data_dir` 時視為否。"""
+        r = httpx.get(self.url("/api/settings"), timeout=2, trust_env=False)
+        try:
+            data_dir = r.json()["data_dir"]
+        except (ValueError, LookupError, TypeError):
+            return False
+        return isinstance(data_dir, str) and Path(data_dir).resolve() != self.home.resolve()
 
     def _check_adapters(self) -> None:
         expected = sorted({d.name for p in self.adapter_paths if p.is_dir() for d in p.iterdir()

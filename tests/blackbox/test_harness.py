@@ -14,6 +14,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import hashlib
+import http.server
 import json
 import os
 import shlex
@@ -22,6 +23,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import tomllib
 import types
@@ -30,7 +32,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.blackbox import guard, harness, plugin
+from tests.blackbox import guard, harness, plugin, ports
 from tests.blackbox.control import iso
 from tests.blackbox.db import read_db, snapshot
 from tests.blackbox.fakemods import write_module
@@ -207,15 +209,6 @@ def test_real_serve_access_log_lands_in_stdout(serve_factory):
     assert "probe=***" in saved and s.token not in saved
 
 
-def test_free_port_never_returns_default_serve_port(monkeypatch):
-    """施工審議 T4 F6:作業系統剛好配到 8787 時重抽。"""
-    from tests.blackbox import ports
-
-    seq = iter([ports.DEFAULT_SERVE_PORT, ports.DEFAULT_SERVE_PORT, 40123])
-    monkeypatch.setattr(ports, "_os_free_port", lambda: next(seq))
-    assert ports.free_port() == 40123
-
-
 def test_no_token_knob_leaves_token_none(serve_factory):
     s = serve_factory(no_token=True)
     assert s.token is None
@@ -315,16 +308,26 @@ def test_restart_keeps_the_port_held_while_down(tmp_path, monkeypatch):
         s.kill()
 
 
-def test_reserve_port_never_returns_default_serve_port(monkeypatch):
-    from tests.blackbox import ports
-
+@pytest.mark.parametrize("take", [lambda: ports.reserve_port()[0], ports.free_port], ids=["reserve_port", "free_port"])
+def test_ports_never_return_default_serve_port(monkeypatch, take):
+    """擁有者自己的 serve 可能在用 8787:作業系統剛好配到時重抽(施工審議 T4 F6)。"""
     real, forced = socket.socket.getsockname, [ports.DEFAULT_SERVE_PORT]
     monkeypatch.setattr(socket.socket, "getsockname",
                         lambda self: ("127.0.0.1", forced.pop()) if forced else real(self), raising=False)
-    port, hold = ports.reserve_port()
-    if hold is not None:
-        hold.close()
-    assert not forced and port != ports.DEFAULT_SERVE_PORT
+    assert take() != ports.DEFAULT_SERVE_PORT and not forced
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="保留埠只在 Linux 啟用")
+def test_free_port_stays_held_but_usable_by_serve():
+    """CHG-20261229-02:指定埠的呼叫端在 serve 綁定前,別的程式拿不到這個埠;沒有人監聽,所以連線被拒。"""
+    port = ports.free_port()
+    assert not _can_bind(port), "取埠後沒有持有"
+    with pytest.raises(ConnectionRefusedError):
+        socket.create_connection(("127.0.0.1", port), timeout=2)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as serve:   # 兩個實作都這樣綁定
+        serve.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        serve.bind(("127.0.0.1", port))
+        serve.listen()
 
 
 def test_occupied_port_is_replaced_and_serve_starts(tmp_path, monkeypatch, occupied_port):
@@ -351,6 +354,93 @@ def test_explicit_port_is_not_retried(tmp_path, occupied_port):
         s.kill()   # 測試失敗時不留下 serve
     assert (e.value.kind, e.value.returncode, e.value.port_in_use) == ("early_exit", 1, True)
     assert s.port == occupied_port
+
+
+# ---------------------------------------------------------------- 埠上是別的伺服器(CHG-20261229-02)
+
+
+@pytest.mark.parametrize("control", [True, False], ids=["control", "plain"])
+def test_another_serve_on_explicit_port_is_not_ready(tmp_path, serve_factory, control):
+    other = serve_factory(control=control)
+    s = Serve(tmp_path / "mine", port=other.port, control=control)
+    try:
+        with pytest.raises(harness.ServeStartError) as e:
+            s.start()
+    finally:
+        s.kill()
+    assert (e.value.kind, e.value.returncode, e.value.port_in_use) == ("early_exit", 1, True)
+
+
+@pytest.mark.parametrize("control", [True, False], ids=["control", "plain"])
+def test_another_serve_on_auto_port_is_replaced(tmp_path, monkeypatch, serve_factory, control):
+    other = serve_factory(control=control)
+    _unheld_first(monkeypatch, other.port)
+    s = Serve(tmp_path / "mine", control=control)
+    assert s.port == other.port
+    try:
+        s.start()
+        assert s.port != other.port
+        assert s.request("GET", "/api/settings").json()["data_dir"] == str(s.home)
+    finally:
+        s.kill()
+
+
+@pytest.fixture
+def settings_server():
+    """在一個埠上對 `/api/settings` 回指定的 body,其他路徑回空的 200;yield `(埠, bodies)`。"""
+    bodies: list[bytes] = [b""]
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = bodies[0] if self.path == "/api/settings" else b""
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield srv.server_address[1], bodies
+    srv.shutdown()
+    srv.server_close()
+
+
+_IDLE = [sys.executable, "-c", "import time; time.sleep(60)"]   # 自己的行程還在執行,但沒有監聽
+
+
+def test_response_from_another_data_dir_is_not_ready(tmp_path, settings_server):
+    port, bodies = settings_server
+    bodies[0] = json.dumps({"data_dir": str(tmp_path / "other")}).encode()
+    s = Serve(tmp_path / "mine", port=port, control=False, cmd=_IDLE)
+    with pytest.raises(harness.ServeStartError) as e:
+        s.start(timeout=2)
+    assert e.value.kind == "timeout"
+
+
+@pytest.mark.parametrize("body", [b"", b"not json", b"[]", b"{}", b'{"data_dir": null}'])
+def test_response_without_data_dir_keeps_the_plain_rule(tmp_path, settings_server, body):
+    port, bodies = settings_server
+    bodies[0] = body
+    s = Serve(tmp_path / "mine", port=port, control=False, cmd=_IDLE)
+    try:
+        s.start(timeout=5)
+    finally:
+        s.kill()
+
+
+def test_data_dir_is_compared_after_resolving_symlinks(tmp_path, settings_server):
+    port, bodies = settings_server
+    (tmp_path / "real").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+    bodies[0] = json.dumps({"data_dir": str(tmp_path / "real")}).encode()
+    s = Serve(tmp_path / "link", port=port, control=False, cmd=_IDLE)
+    try:
+        s.start(timeout=5)
+    finally:
+        s.kill()
 
 
 @pytest.mark.parametrize("message, code, in_use", [
