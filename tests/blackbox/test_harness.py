@@ -18,6 +18,7 @@ import json
 import os
 import shlex
 import signal
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -247,6 +248,174 @@ def test_home_must_be_under_tempdir():
         Serve(Path.home() / "spillway-not-tmp")
     with pytest.raises(RuntimeError, match="暫存目錄"):
         child_env(Path.home() / "spillway-not-tmp")
+
+
+# ================================================================ Serve:埠競爭(CHG-20261228-01)
+
+
+def _can_bind(port: int) -> bool:
+    """一般綁定(不設 `SO_REUSEADDR`),等同別的程式要拿這個埠。"""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        try:
+            s.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True
+
+
+@pytest.fixture
+def occupied_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        s.listen()
+        yield s.getsockname()[1]
+
+
+def _unheld_first(monkeypatch, port: int) -> None:
+    """讓 `Serve` 第一次拿到 `port`(沒有保留到),之後照常取埠:重現取埠後被別人占用。"""
+    real, first = harness.reserve_port, [(port, None)]
+    monkeypatch.setattr(harness, "reserve_port", lambda: first.pop() if first else real())
+
+
+def _failing_cmd(tmp_path: Path, message: str, code: int) -> tuple[str, Path]:
+    """每次啟動記一行後,在 stderr 印 `message` 並以 `code` 結束。"""
+    log = tmp_path / "launches.txt"
+    return _py_wrapper(tmp_path, "failing", (
+        f"with open({str(log)!r}, 'a') as f:\n    f.write(ARGS[ARGS.index('--port') + 1] + '\\n')\n"
+        f"sys.stderr.write({message!r} + '\\n')\nsys.exit({code})\n")), log
+
+
+IN_USE = "spillway: 無法綁定 127.0.0.1:1(Address already in use);未開啟資料庫、未執行 migration"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="保留埠只在 Linux 啟用")
+def test_port_is_held_from_construction_until_stop(tmp_path):
+    s = Serve(tmp_path / "home")
+    assert not _can_bind(s.port), "啟動前埠沒有被保留"
+    s.start()
+    port = s.port
+    s.stop()
+    assert s._hold is None
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as other:   # TIME_WAIT 不算占用
+        other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        other.bind(("127.0.0.1", port))
+        other.listen()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="保留埠只在 Linux 啟用")
+def test_restart_keeps_the_port_held_while_down(tmp_path, monkeypatch):
+    s = Serve(tmp_path / "home").start()
+    port, seen, real = s.port, [], Serve.start
+    monkeypatch.setattr(Serve, "start", lambda self, **kw: (   # TIME_WAIT 也會讓一般綁定失敗,所以直接看保留的 socket
+        seen.append(self._hold and self._hold.getsockname()[1]), real(self, **kw))[1])
+    try:
+        s.restart()
+        assert seen == [port] and s.port == port
+    finally:
+        s.kill()
+
+
+def test_reserve_port_never_returns_default_serve_port(monkeypatch):
+    from tests.blackbox import ports
+
+    real, forced = socket.socket.getsockname, [ports.DEFAULT_SERVE_PORT]
+    monkeypatch.setattr(socket.socket, "getsockname",
+                        lambda self: ("127.0.0.1", forced.pop()) if forced else real(self), raising=False)
+    port, hold = ports.reserve_port()
+    if hold is not None:
+        hold.close()
+    assert not forced and port != ports.DEFAULT_SERVE_PORT
+
+
+def test_occupied_port_is_replaced_and_serve_starts(tmp_path, monkeypatch, occupied_port):
+    _unheld_first(monkeypatch, occupied_port)
+    s = Serve(tmp_path / "home")
+    assert s.port == occupied_port
+    s.start()
+    try:
+        assert s.port != occupied_port and str(s.port) in s.log_path.name
+        assert s.token is not None
+        assert s.request("GET", "/api/settings").json()["port"] == s.port
+    except BaseException:
+        s.kill()
+        raise
+    s.stop()
+
+
+def test_explicit_port_is_not_retried(tmp_path, occupied_port):
+    s = Serve(tmp_path / "home", port=occupied_port)
+    try:
+        with pytest.raises(harness.ServeStartError, match="無法綁定") as e:
+            s.start()
+    finally:
+        s.kill()   # 測試失敗時不留下 serve
+    assert (e.value.kind, e.value.returncode, e.value.port_in_use) == ("early_exit", 1, True)
+    assert s.port == occupied_port
+
+
+@pytest.mark.parametrize("message, code, in_use", [
+    ("spillway: 開始監聽時無法綁定 127.0.0.1:1(Address already in use (os error 98))", 3, True),
+    ("ERROR:    [Errno 98] error while attempting to bind on address ('127.0.0.1', 1): address already in use", 3, True),
+    ("spillway: 無法綁定 127.0.0.1:1(Permission denied);未開啟資料庫、未執行 migration", 1, False),
+    ("OSError: [Errno 98] Address already in use", 1, True),   # 不是前置檢查的訊息
+    ("spillway: 資料目錄已被占用;未執行 migration", 1, False),
+    ("usage error", 2, False),
+], ids=["rust-listen", "python-listen", "bind-other", "not-preflight", "lock", "usage"])
+def test_other_start_failures_are_not_retried(tmp_path, monkeypatch, message, code, in_use):
+    cmd, log = _failing_cmd(tmp_path, message, code)
+    monkeypatch.setenv("SPILLWAY_CMD", cmd)
+    with pytest.raises(harness.ServeStartError) as e:
+        Serve(tmp_path / "home").start()
+    assert (e.value.kind, e.value.returncode, e.value.port_in_use) == ("early_exit", code, in_use)
+    assert len(log.read_text().splitlines()) == 1
+
+
+def test_port_retries_are_bounded(tmp_path, monkeypatch):
+    cmd, log = _failing_cmd(tmp_path, IN_USE, 1)
+    monkeypatch.setenv("SPILLWAY_CMD", cmd)
+    with pytest.raises(harness.ServeStartError, match="無法綁定"):
+        Serve(tmp_path / "home").start()
+    ports_used = log.read_text().splitlines()
+    assert len(ports_used) == 1 + harness.PORT_RETRIES == 4 and len(set(ports_used)) == 4
+
+
+def test_restart_failure_is_not_retried(tmp_path, monkeypatch):
+    s = Serve(tmp_path / "home").start()
+    port = s.port
+    cmd, log = _failing_cmd(tmp_path, IN_USE, 1)
+    monkeypatch.setenv("SPILLWAY_CMD", cmd)
+    try:
+        with pytest.raises(harness.ServeStartError):
+            s.restart()
+    finally:
+        s.kill()   # 測試失敗時不留下 serve
+    assert log.read_text().splitlines() == [str(port)] and s.port == port
+
+
+def test_restart_releases_the_port_when_stop_fails(tmp_path, monkeypatch):
+    s = Serve(tmp_path / "home").start()
+    hold = s._hold
+
+    def fail(**kw):
+        raise AssertionError("停機失敗")
+
+    monkeypatch.setattr(s, "stop", fail)
+    try:
+        with pytest.raises(AssertionError, match="停機失敗"):
+            s.restart()
+    finally:
+        s.kill()
+    assert hold is None or hold.fileno() == -1
+
+
+def test_start_timeout_is_reported_and_not_retried(tmp_path, monkeypatch):
+    log = tmp_path / "launches.txt"
+    monkeypatch.setenv("SPILLWAY_CMD", _py_wrapper(
+        tmp_path, "sleeper", f"open({str(log)!r}, 'a').write('x')\ntime.sleep(60)\n"))
+    with pytest.raises(harness.ServeStartError, match="未在 2 秒內就緒") as e:
+        Serve(tmp_path / "home").start(timeout=2)
+    assert (e.value.kind, e.value.returncode, e.value.timeout) == ("timeout", None, 2)
+    assert log.read_text() == "x"
 
 
 # ================================================================ Serve:stop() 的斷言
