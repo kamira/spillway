@@ -3,7 +3,7 @@
 `snapshot()` 在計時迴圈的前後各呼叫一次,`between()` 算出 `FIELDS` 的數字。讀不到或格式不對的項目就少那個欄位、不丟例外
 (例如 macOS 沒有 `/proc`、核心沒有 PSI):負載紀錄不得使量測失敗,也不參與判定。
 
-- 累計值取前後的差:`cpu_busy_pct`、`cpu_iowait_pct`(占全機 CPU 時間的百分比)、`stall_*_ms`(PSI some:有行程因等待該資源
+- 累計值取前後的差:`cpu_busy_pct`(含 steal)、`cpu_iowait_pct`(占全機 CPU 時間的百分比)、`stall_*_ms`(PSI some:有行程因等待該資源
   而停頓的毫秒數)。都包含 serve 與測試自己的用量,要與同一次閘的其他量測比較。
 - 在 WSL 只看得到虛擬機內部,看不到 Windows 主機的負載。
 """
@@ -37,7 +37,7 @@ def snapshot(proc: Path = PROC) -> dict[str, float]:
     def add(read: Callable[[], dict[str, float]]) -> None:
         try:
             out.update(read())
-        except (OSError, ValueError, IndexError, StopIteration):
+        except (OSError, ValueError, OverflowError, IndexError, StopIteration):
             pass
 
     def loadavg() -> dict[str, float]:

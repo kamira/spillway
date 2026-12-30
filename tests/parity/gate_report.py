@@ -80,9 +80,13 @@ class EnvLimit(NamedTuple):
 
 def _number(value: Any) -> float | None:
     """有限的數字才算量測值(bool、NaN、無限大、字串都不算)。"""
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return float(value)
+    try:
+        number = float(value)
+    except OverflowError:   # 超出 float 範圍的整數
+        return None
+    return number if math.isfinite(number) else None
 
 
 def load_env_limits(path: Path) -> list[EnvLimit]:

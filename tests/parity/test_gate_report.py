@@ -781,18 +781,19 @@ def _measured(tmp_path: Path, before: dict[str, str | None], after: dict[str, st
                                 machine_load.snapshot(_proc(tmp_path, "after", **after)))
 
 
-def test_machine_load_computes_numbers_from_proc(tmp_path):
+def test_machine_load_computes_numbers_from_proc(tmp_path, monkeypatch):
     """累計值(CPU 時間、停頓時間)取前後的差,其餘取量測開始時的值。"""
+    unix, monotonic = iter([1_800_000_000.25, 1_800_000_020.25]), iter([50.0, 70.5])
+    monkeypatch.setattr(machine_load.time, "time", lambda: next(unix))
+    monkeypatch.setattr(machine_load.time, "monotonic", lambda: next(monotonic))
     load = _measured(tmp_path, {}, {
         "loadavg": "2.25 1.00 0.30 2/700 1234\n", "uptime": "1020.50 9300.00\n",
-        "stat": "cpu  220 10 90 1040 90 0 0 0 0 0\n", "meminfo": "MemAvailable: 1024 kB\n",
+        "stat": "cpu  220 10 80 1040 90 0 0 10 70 0\n", "meminfo": "MemAvailable: 1024 kB\n",
         "cpu": "some avg10=0.00 avg60=0.00 avg300=0.00 total=255000\n",
         "io": "some avg10=0.00 avg60=0.00 avg300=0.00 total=3500\n"})
-    assert load.pop("started_unix_s") > 1_700_000_000
-    assert load.pop("elapsed_s") >= 0
     assert load.pop("cpu_count") == os.cpu_count()
-    # CPU 差:user 120、nice 10、system 40、idle 240、iowait 40,共 450
-    assert load == {"uptime_s": 1000.5, "load1_before": 1.5, "load5_before": 0.75, "load1_after": 2.25,
+    # CPU 差:user 120、nice 10、system 30、idle 240、iowait 40、steal 10,共 450;guest 70 已含在 user 內,不重複計
+    assert load == {"started_unix_s": 1_800_000_000.25, "elapsed_s": 20.5, "uptime_s": 1000.5, "load1_before": 1.5, "load5_before": 0.75, "load1_after": 2.25,
                     "cpu_busy_pct": 37.8, "cpu_iowait_pct": 8.9, "mem_available_mb": 10240.0,
                     "stall_cpu_ms": 250.0, "stall_io_ms": 2.5, "stall_memory_ms": 0.0}
 
@@ -810,11 +811,23 @@ def test_machine_load_fields_are_all_produced(tmp_path):
     ({"stat": "cpu  1 2\n"}, {"cpu_busy_pct", "cpu_iowait_pct"}),
     ({"meminfo": "MemTotal: 5 kB\n"}, {"mem_available_mb"}),
     ({"io": "full total=9\n"}, {"stall_io_ms"}),
+    ({"io": f"some total={'9' * 400}\n"}, {"stall_io_ms"}),
 ])
 def test_machine_load_omits_unreadable_values(tmp_path, broken, missing):
     """讀不到或格式不對時只少那些欄位,不丟例外:負載紀錄不得使 P95 測試失敗。"""
     good = {"stat": "cpu  200 0 50 900 50 0 0 0 0 0\n"}
     assert set(machine_load.FIELDS) - set(_measured(tmp_path, broken, good | broken)) == missing
+
+
+def test_machine_load_omits_values_missing_only_after(tmp_path):
+    lost = {"stat": None, "cpu": None, "io": None, "memory": None}
+    assert set(machine_load.FIELDS) - set(_measured(tmp_path, {}, lost)) == {
+        "cpu_busy_pct", "cpu_iowait_pct", "stall_cpu_ms", "stall_io_ms", "stall_memory_ms"}
+
+
+def test_machine_load_without_elapsed_cpu_ticks(tmp_path):
+    """前後的 CPU 時間相同時沒有百分比可算,不得除以 0。"""
+    assert set(machine_load.FIELDS) - set(_measured(tmp_path, {}, {})) == {"cpu_busy_pct", "cpu_iowait_pct"}
 
 
 def test_machine_load_without_proc(tmp_path):
@@ -832,6 +845,7 @@ def test_machine_load_is_read_right_around_the_timed_loop(file):
     assert lines[start - 1].strip() == "before = machine_load.snapshot()"
     assert lines[end].strip() == "load = machine_load.between(before, machine_load.snapshot())"
     assert "machine_load" not in "".join(lines[start:end])
+    assert sum('{"http": summary(http), "load": load, ' in x for x in lines) == 1   # 量到的負載真的交給測試
 
 
 @pytest.mark.parametrize("test_id", P95_IDS)
@@ -856,11 +870,15 @@ def test_plugin_records_machine_load_property(tmp_path):
 def test_report_lists_load_of_each_part_including_retest(tmp_path, capsys):
     parts = [_pytest_part(tmp_path, "pytest_full", {TASK_ID: "failed"}, code=1, p95={TASK_ID: 59.5},
                           load={TASK_ID: {"load1_before": 9.5, "cpu_busy_pct": 80.0}}),
+             _pytest_part(tmp_path, "pytest_guard", {TASK_ID: "failed"}, code=1, p95={TASK_ID: 24.0},
+                          load={TASK_ID: {"load1_before": 2.5}}),
+             _pytest_part(tmp_path, "pytest_rust", {TASK_ID: "xfailed"}, load={TASK_ID: {"load1_before": 3.5}}),
              _pytest_part(tmp_path, "p95_retest_1", {TASK_ID: "failed"}, code=1, p95={TASK_ID: 24.0},
                           load={TASK_ID: {"load1_before": 0.5}})]
     report = gate_report.build_report(parts, SHA, dirty=False, gap_count=0, env_limited=CAPS)
     assert report["environment"]["load_by_part"] == {
-        "pytest_full": {TASK_ID: {"load1_before": 9.5, "cpu_busy_pct": 80.0}}, "p95_retest_1": {TASK_ID: {"load1_before": 0.5}}}
+        "pytest_full": {TASK_ID: {"load1_before": 9.5, "cpu_busy_pct": 80.0}}, "pytest_guard": {TASK_ID: {"load1_before": 2.5}},
+        "pytest_rust": {TASK_ID: {"load1_before": 3.5}}, "p95_retest_1": {TASK_ID: {"load1_before": 0.5}}}
     gate_report._print_summary(report)
     printed = capsys.readouterr().out.splitlines()
     assert f"load:pytest_full cpu_busy_pct=80.0 load1_before=9.5 {TASK_ID}" in printed
@@ -869,7 +887,8 @@ def test_report_lists_load_of_each_part_including_retest(tmp_path, capsys):
 
 def test_report_keeps_only_known_numeric_load_fields(tmp_path):
     """報告只有數字(15.10.4):不認得的欄位、字串與非有限數字一律丟棄。"""
-    load = {TASK_ID: {"load1_before": 1.5, "hostname": 7, "load5_before": "secret", "load1_after": float("nan"), "uptime_s": True},
+    load = {TASK_ID: {"load1_before": 1.5, "hostname": 7, "load5_before": "secret", "load1_after": float("nan"), "uptime_s": True,
+                      "elapsed_s": 10 ** 400},
             "t.py::text": "secret", "t.py::empty": {"other": 1}}
     report = gate_report.build_report([_pytest_part(tmp_path, "pytest_full", {"t.py::a": "passed"}, load=load)],
                                       SHA, dirty=False, gap_count=0)
