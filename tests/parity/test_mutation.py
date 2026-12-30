@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import shlex
+import socket
+import subprocess
 import sys
 from dataclasses import replace
 from typing import Any
@@ -10,13 +12,14 @@ from typing import Any
 import pytest
 
 from tests.blackbox.mask import MASK
-from tests.parity import test_normalize
+from tests.blackbox.ports import DEFAULT_SERVE_PORT, free_port
+from tests.parity import mutant_wrapper, test_normalize
 from tests.parity.corpus import CORPUS_KEYS, SCENARIOS, sample_capture
 from tests.parity.normalize import (
     CONTRACT_HEADERS, DB_COLUMN_RULES, DB_ROWS, DB_SURFACE, ERRORS, HEADERS, JSON_BODY, PATH_RULES, STATUS, UPSTREAM, Capture, Exchange,
     PathRule, Report, compare_captures, scan_capture,
 )
-from tests.parity.runner import CMD_B_ENV, mutant_cmd, run_pair
+from tests.parity.runner import CMD_B_ENV, WRAPPER, mutant_cmd, run_pair
 
 KEY = CORPUS_KEYS[0]
 _JSON = (("content-type", "application/json"),)
@@ -500,3 +503,40 @@ def test_wrapper_key_in_response_mutation_detected():
     result = run_pair(_by_name("json_body"), cmd_b=mutant_cmd("key_in_response"))
     assert any(d.kind == "sentinel" and d.path == "$.leaked" for d in result.report.differences), result.report.text()
     assert KEY not in result.report.text()
+
+
+# ---------------------------------------------------------------- wrapper 的內層埠(CHG-20261229-02)
+
+_PORT_PROBE = """
+import errno, json, socket, sys
+port, out = int(sys.argv[sys.argv.index("--port") + 1]), {}
+for name, reuse in (("other", 0), ("serve", 1)):
+    with socket.socket() as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, reuse)
+        try:
+            s.bind(("127.0.0.1", port))
+            s.listen()
+            out[name] = "ok"
+        except OSError as exc:
+            out[name] = errno.errorcode[exc.errno]
+print(json.dumps(out))
+"""
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="保留埠只在 Linux 啟用")
+def test_wrapper_holds_the_inner_port_for_the_implementation():
+    """實作綁定之前,別的程式拿不到內層埠;實作(設 `SO_REUSEADDR`)仍可綁定並監聽。"""
+    r = subprocess.run([sys.executable, str(WRAPPER), "--mutation", "none", "--", sys.executable, "-c", _PORT_PROBE,
+                        "serve", "--port", str(free_port())], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout) == {"other": "EADDRINUSE", "serve": "ok"}
+
+
+def test_wrapper_inner_port_is_never_the_default_serve_port(monkeypatch):
+    real, forced = socket.socket.getsockname, [DEFAULT_SERVE_PORT]
+    monkeypatch.setattr(socket.socket, "getsockname",
+                        lambda self: ("127.0.0.1", forced.pop()) if forced else real(self), raising=False)
+    port, hold = mutant_wrapper._reserve_port()
+    if hold is not None:
+        hold.close()
+    assert port != DEFAULT_SERVE_PORT and not forced
