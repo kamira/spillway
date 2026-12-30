@@ -24,6 +24,7 @@ import pytest
 
 from spillway import cli
 from spillway.app import create_app
+from tests.blackbox.ports import free_port as _free_port
 from tests.helpers import dead_base, local_member
 
 pytestmark = pytest.mark.anyio
@@ -335,12 +336,6 @@ def test_run_server_passes_port_to_create_app(monkeypatch):
 
 
 # ---- L2:子行程 serve(非 8787 埠) --------------------------------------------------------------
-
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
 
 def _raw_http10(port: int, path: str) -> bytes:
     with socket.create_connection(("127.0.0.1", port), timeout=10) as s:

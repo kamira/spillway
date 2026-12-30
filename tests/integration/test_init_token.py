@@ -29,6 +29,7 @@ from spillway import app as app_module
 from spillway import cli, settings
 from spillway.store import db as store_db
 from spillway.store.db import LOCK_FILENAME, acquire_data_dir_lock, connect, release_data_dir_lock
+from tests.blackbox.ports import free_port as _free_port
 from tests.fakes.cli_upstream import safe_subprocess_env
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -39,12 +40,6 @@ EXISTS_MSG = "已存在,未變更"
 
 
 # ---- 輔助 ---------------------------------------------------------------------------------
-
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
 
 @contextmanager
 def _occupied_port() -> Iterator[int]:

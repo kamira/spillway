@@ -25,7 +25,6 @@ from __future__ import annotations
 import os
 import shutil
 import signal
-import socket
 import subprocess
 import sys
 import threading
@@ -40,6 +39,7 @@ from spillway import cli
 from spillway.adapters.base import DEFAULT_TERM_GRACE
 from spillway.store import repo
 from spillway.store.db import connect
+from tests.blackbox.ports import free_port as _free_port
 from tests.fakes.cli_upstream import FakeCli, install, safe_subprocess_env
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -168,12 +168,6 @@ async def test_new_task_request_while_shutting_down_is_503(spillway, fake_cli, m
 # ---- L2:子行程 ----------------------------------------------------------------------------
 
 skip_without_pgrep = pytest.mark.skipif(shutil.which("pgrep") is None, reason="需要 pgrep(macOS 驗收平台)")
-
-
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 def _group_alive(pgid: int) -> bool:

@@ -19,18 +19,13 @@ import pytest
 from spillway import cli
 from spillway.store import repo
 from spillway.store.db import connect
+from tests.blackbox.ports import free_port as _free_port
 from tests.contract.fakemods import write_module
 from tests.helpers import local_member
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SRC = REPO_ROOT / "src"
 BAD_HOSTS = ["0.0.0.0", "localhost", "::1", "::", "192.168.1.10"]
-
-
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 def _env(home: Path) -> dict[str, str]:

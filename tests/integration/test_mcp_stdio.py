@@ -38,6 +38,7 @@ from mcp import ClientSession, McpError
 from mcp.client.stdio import StdioServerParameters, stdio_client
 
 from spillway.clock import SystemRng
+from tests.blackbox.ports import free_port as _free_port
 from tests.helpers.live_gateway import LiveGateway, start_live_gateway
 from tests.integration.mcp.conftest import seed_basic
 
@@ -106,12 +107,6 @@ def listener():
         yield lst
     finally:
         lst.close()
-
-
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 def _env(tmp_path: Path, token: str | None = None, depth: str | None = None,

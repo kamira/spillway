@@ -37,10 +37,19 @@ KEY_ENV = "SPILLWAY_PARITY_KEY_OPENAI"
 HOP_BY_HOP = {"connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "content-length"}
 
 
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+def _reserve_port() -> tuple[int, socket.socket | None]:
+    """取內部埠並持有(綁定但不監聽),同 `tests.blackbox.ports.reserve_port`(本檔不 import tests):實作綁定前別的程式拿不到它。
+    只有 Linux 允許這種共用,其他系統取得後即關閉,回傳 `(埠, None)`。不回 serve 的預設埠 8787。"""
+    while True:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+        port = s.getsockname()[1]
+        if port != 8787 and sys.platform == "linux":
+            return port, s
+        s.close()
+        if port != 8787:
+            return port, None
 
 
 def _db_row_mutation() -> None:
@@ -130,7 +139,7 @@ def _parse(argv: list[str]) -> tuple[str, list[str], int]:
 
 def main(argv: list[str]) -> int:
     mutation, cmd, outer_port = _parse(argv)
-    inner_port = _free_port()
+    inner_port, _hold = _reserve_port()   # 持有到 wrapper 結束
     server = _QuietServer(("127.0.0.1", outer_port), make_handler(mutation, inner_port, outer_port))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     proc = subprocess.Popen([str(inner_port) if a == "<inner>" else a for a in cmd], start_new_session=True)
