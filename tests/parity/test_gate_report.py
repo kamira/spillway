@@ -6,7 +6,9 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import NamedTuple
 
 import pytest
@@ -784,8 +786,9 @@ def _measured(tmp_path: Path, before: dict[str, str | None], after: dict[str, st
 def test_machine_load_computes_numbers_from_proc(tmp_path, monkeypatch):
     """累計值(CPU 時間、停頓時間)取前後的差,其餘取量測開始時的值。"""
     unix, monotonic = iter([1_800_000_000.25, 1_800_000_020.25]), iter([50.0, 70.5])
-    monkeypatch.setattr(machine_load.time, "time", lambda: next(unix))
-    monkeypatch.setattr(machine_load.time, "monotonic", lambda: next(monotonic))
+    # 只換這個模組看到的 `time`:改全域的時鐘會讓同一行程裡常駐的假上游執行緒中止
+    monkeypatch.setattr(machine_load, "time", SimpleNamespace(time=lambda: next(unix), monotonic=lambda: next(monotonic)))
+    time.monotonic()   # 若又改到全域時鐘,這裡會多取走一個值,下面的 elapsed_s 就不對
     load = _measured(tmp_path, {}, {
         "loadavg": "2.25 1.00 0.30 2/700 1234\n", "uptime": "1020.50 9300.00\n",
         "stat": "cpu  220 10 80 1040 90 0 0 10 70 0\n", "meminfo": "MemAvailable: 1024 kB\n",
