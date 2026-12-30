@@ -16,6 +16,7 @@ from __future__ import annotations
 import time
 from datetime import timedelta
 
+from tests.acceptance import machine_load
 from tests.acceptance.perf import (
     BASELINE_EXCLUDED,
     DRY_RUN_COUNT,
@@ -40,6 +41,7 @@ def test_nfr1_routing_decision_p95_under_20ms(serve_factory, fake_api, test_key_
     assert m["http"]["n"] == DRY_RUN_COUNT
     assert m["candidates"] + m["excluded"] == 100
     assert m["excluded_reasons"] == BASELINE_EXCLUDED and m["local_health"] == ["healthy"], m
+    record_property("machine_load", m["load"])
     record_property("p95_ms", m["http"]["p95_ms"])
     assert m["http"]["p95_ms"] < DRY_RUN_P95_LIMIT_MS, m
 
@@ -72,20 +74,23 @@ def test_nfr1_task_route_with_cli_members_p95_under_20ms(serve_factory, fake_api
             assert all(e["health"] == "healthy" for e in entries if e["kind"] == "local"), entries
 
             http: list[float] = []
+            before = machine_load.snapshot()
             for _ in range(DRY_RUN_COUNT):
                 t0 = time.perf_counter()
                 r = c.post(url, json=body)
                 http.append((time.perf_counter() - t0) * 1000)
                 assert r.status_code == 200
+            load = machine_load.between(before, machine_load.snapshot())
         slots = {s["deployment"]: s["in_flight"] for s in h.control.cli_slots()}
         assert slots[codex_id] == 1          # dry-run 不佔、不釋放名額
     finally:
         h.control.release(codex_id)
-    m = {"http": summary(http), "transport": TRANSPORT, "route_mode": "task",
+    m = {"http": summary(http), "load": load, "transport": TRANSPORT, "route_mode": "task",
          "candidates": len(entries), "excluded": len(plan["excluded"]),
          "cli_excluded": {claude_id: excluded[claude_id], codex_id: excluded[codex_id]}}
     record_result("nfr1_task_route_dry_run", m)
     assert m["candidates"] + m["excluded"] == 100
     assert m["http"]["n"] == DRY_RUN_COUNT
+    record_property("machine_load", m["load"])
     record_property("p95_ms", m["http"]["p95_ms"])
     assert m["http"]["p95_ms"] < DRY_RUN_P95_LIMIT_MS, m

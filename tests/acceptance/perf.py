@@ -18,6 +18,7 @@ dry-run 量測(AC-7 與 NFR-1 為同一量測,`dry_run_measurement()` 在同一�
 - 前置檢查:100 個成員都出現在 Plan;excluded 的 reason 分布等於轉換前的基準 `BASELINE_EXCLUDED`
   (兩個 cli 成員在 chat route 被 `mode_chat_excludes_cli` 篩除;artifacts/m2/acceptance-results.json
   轉換前的 `excluded: 2`);local 成員皆為 `healthy`。
+- 計時迴圈的前後各讀一次機器負載(`machine_load.py`,不在計時範圍內),只供報告參考,不影響判定(CHG-20261230-01)。
 - 閘門:HTTP 量測的 nearest-rank P95 < 20 ms(spec 11 NFR-1;AC-7)。
 
 dashboard 量測(NFR-2):暖機 `DASHBOARD_WARMUP` 次後連續 `DASHBOARD_COUNT` 次 `GET /api/dashboard`,
@@ -33,6 +34,7 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 
+from tests.acceptance import machine_load
 from tests.acceptance.results import p95, record_result
 from tests.acceptance.seed import seed_nfr_dataset
 
@@ -89,15 +91,17 @@ def _measure_dry_run(h: Any, ds: Any) -> dict[str, Any]:
         assert excluded == BASELINE_EXCLUDED, excluded
 
         http: list[float] = []
+        before = machine_load.snapshot()
         for _ in range(DRY_RUN_COUNT):
             t0 = time.perf_counter()
             r = c.post(url, json=body)
             http.append((time.perf_counter() - t0) * 1000)
             assert r.status_code == 200
+        load = machine_load.between(before, machine_load.snapshot())
 
     with h.db() as conn:
         n_ledger = conn.execute("SELECT COUNT(*) FROM usage_ledger").fetchone()[0]
-    return {"http": summary(http), "transport": TRANSPORT,
+    return {"http": summary(http), "load": load, "transport": TRANSPORT,
             "candidates": len(entries), "excluded": len(plan["excluded"]), "excluded_reasons": excluded,
             "local_health": sorted({e["health"] for e in entries if e["kind"] == "local"}),
             "ledger_rows": n_ledger, "warmup": DRY_RUN_WARMUP}

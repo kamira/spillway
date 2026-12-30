@@ -11,7 +11,7 @@ from typing import NamedTuple
 
 import pytest
 
-from tests.acceptance import results
+from tests.acceptance import machine_load, results
 from tests.parity import gate_report
 from tests.parity.corpus import CORPUS_KEYS
 
@@ -76,9 +76,10 @@ def test_plugin_records_collection_errors(tmp_path):
 
 
 def _pytest_part(tmp_path: Path, name: str, outcomes: dict[str, str], code: int = 0,
-                 p95: dict[str, object] | None = None) -> gate_report.Part:
+                 p95: dict[str, object] | None = None, load: object = None) -> gate_report.Part:
     path = tmp_path / f"{name}.json"
-    path.write_text(json.dumps({"outcomes": outcomes} | ({} if p95 is None else {"p95_ms": p95})), encoding="utf-8")
+    path.write_text(json.dumps({"outcomes": outcomes} | ({} if p95 is None else {"p95_ms": p95})
+                               | ({} if load is None else {"machine_load": load})), encoding="utf-8")
     return gate_report.Part(name, "pytest", code, 3, path)
 
 
@@ -229,11 +230,11 @@ case "$module" in
       printf 'cmd=%s impl=%s ids=%s\n' "${SPILLWAY_CMD:-}" "${SPILLWAY_IMPL:-}" "$ids" >>"$FAKE_LOG.retest" ;;
     esac
     if [ -n "$p95" ]; then
-      outcomes= values= sep=
+      outcomes= values= loads= sep=
       for id in $ids; do
-        outcomes="$outcomes$sep\"$id\": \"failed\"" values="$values$sep\"$id\": $p95" sep=", "
+        outcomes="$outcomes$sep\"$id\": \"failed\"" values="$values$sep\"$id\": $p95" loads="$loads$sep\"$id\": {\"cpu_busy_pct\": $p95}" sep=", "
       done
-      printf '{"outcomes": {%s}, "p95_ms": {%s}}' "$outcomes" "$values" >"$out"
+      printf '{"outcomes": {%s}, "p95_ms": {%s}, "machine_load": {%s}}' "$outcomes" "$values" "$loads" >"$out"
       exit 1
     fi
     printf '{"outcomes": {"t.py::a": "passed"}}' >"$out"
@@ -755,3 +756,138 @@ def test_local_gate_retests_p95_over_limit(gate_repo, values, code, runs):
     assert order[-1 - len(runs)] == "behave_skeleton_rust" and order[len(order) - len(runs):] == runs
     assert _lines(gate_repo, "retest") == [f"cmd= impl= ids= {ids[0]} {ids[1]}"] * len(runs)
     assert _gate_report(gate_repo)["result"] == ("pass" if code == 0 else "fail")
+
+
+# ---------------------------------------------------------------- 量測 P95 時的機器負載(CHG-20261230-01)
+
+def _proc(root: Path, name: str, **files: str | None) -> Path:
+    """假的 `/proc`;值為 None 的檔案不建立。"""
+    contents = {"uptime": "1000.50 9000.00\n", "loadavg": "1.50 0.75 0.25 2/700 1234\n",
+                "stat": "cpu  100 0 50 800 50 0 0 0 0 0\ncpu0 100 0 50 800 50 0 0 0 0 0\nprocs_running 1\n",
+                "meminfo": "MemTotal:       14311300 kB\nMemAvailable:   10485760 kB\n",
+                "cpu": "some avg10=0.00 avg60=0.00 avg300=0.00 total=5000\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=9\n",
+                "io": "some avg10=0.00 avg60=0.00 avg300=0.00 total=1000\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=9\n",
+                "memory": "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"} | files
+    proc = root / name
+    (proc / "pressure").mkdir(parents=True)
+    for key, text in contents.items():
+        if text is not None:
+            (proc / "pressure" / key if key in ("cpu", "io", "memory") else proc / key).write_text(text, encoding="utf-8")
+    return proc
+
+
+def _measured(tmp_path: Path, before: dict[str, str | None], after: dict[str, str | None]) -> dict:
+    return machine_load.between(machine_load.snapshot(_proc(tmp_path, "before", **before)),
+                                machine_load.snapshot(_proc(tmp_path, "after", **after)))
+
+
+def test_machine_load_computes_numbers_from_proc(tmp_path):
+    """累計值(CPU 時間、停頓時間)取前後的差,其餘取量測開始時的值。"""
+    load = _measured(tmp_path, {}, {
+        "loadavg": "2.25 1.00 0.30 2/700 1234\n", "uptime": "1020.50 9300.00\n",
+        "stat": "cpu  220 10 90 1040 90 0 0 0 0 0\n", "meminfo": "MemAvailable: 1024 kB\n",
+        "cpu": "some avg10=0.00 avg60=0.00 avg300=0.00 total=255000\n",
+        "io": "some avg10=0.00 avg60=0.00 avg300=0.00 total=3500\n"})
+    assert load.pop("started_unix_s") > 1_700_000_000
+    assert load.pop("elapsed_s") >= 0
+    assert load.pop("cpu_count") == os.cpu_count()
+    # CPU 差:user 120、nice 10、system 40、idle 240、iowait 40,共 450
+    assert load == {"uptime_s": 1000.5, "load1_before": 1.5, "load5_before": 0.75, "load1_after": 2.25,
+                    "cpu_busy_pct": 37.8, "cpu_iowait_pct": 8.9, "mem_available_mb": 10240.0,
+                    "stall_cpu_ms": 250.0, "stall_io_ms": 2.5, "stall_memory_ms": 0.0}
+
+
+def test_machine_load_fields_are_all_produced(tmp_path):
+    """報告只收 `FIELDS`:兩邊不一致時,會有數字悄悄消失。"""
+    assert set(_measured(tmp_path, {}, {"stat": "cpu  200 0 50 900 50 0 0 0 0 0\n"})) == set(machine_load.FIELDS)
+
+
+@pytest.mark.parametrize("broken,missing", [
+    ({"cpu": None, "io": None, "memory": None}, {"stall_cpu_ms", "stall_io_ms", "stall_memory_ms"}),
+    ({"loadavg": ""}, {"load1_before", "load5_before", "load1_after"}),
+    ({"uptime": "x y\n"}, {"uptime_s"}),
+    ({"stat": "intr 5\n"}, {"cpu_busy_pct", "cpu_iowait_pct"}),
+    ({"stat": "cpu  1 2\n"}, {"cpu_busy_pct", "cpu_iowait_pct"}),
+    ({"meminfo": "MemTotal: 5 kB\n"}, {"mem_available_mb"}),
+    ({"io": "full total=9\n"}, {"stall_io_ms"}),
+])
+def test_machine_load_omits_unreadable_values(tmp_path, broken, missing):
+    """讀不到或格式不對時只少那些欄位,不丟例外:負載紀錄不得使 P95 測試失敗。"""
+    good = {"stat": "cpu  200 0 50 900 50 0 0 0 0 0\n"}
+    assert set(machine_load.FIELDS) - set(_measured(tmp_path, broken, good | broken)) == missing
+
+
+def test_machine_load_without_proc(tmp_path):
+    none = machine_load.snapshot(tmp_path / "nonexistent")
+    assert set(machine_load.between(none, none)) == {"started_unix_s", "elapsed_s", "cpu_count"}
+
+
+@pytest.mark.parametrize("file", ["tests/acceptance/perf.py", "tests/acceptance/test_nfr1_dry_run_p95.py"])
+def test_machine_load_is_read_right_around_the_timed_loop(file):
+    """緊貼計時迴圈的前後,迴圈內不讀:不影響計時,數字也不含種子資料與暖機。"""
+    lines = (REPO / file).read_text(encoding="utf-8").splitlines()
+    start = next(i for i, x in enumerate(lines) if x.strip() == "for _ in range(DRY_RUN_COUNT):")
+    indent = len(lines[start]) - len(lines[start].lstrip())
+    end = next(i for i in range(start + 1, len(lines)) if len(lines[i]) - len(lines[i].lstrip()) <= indent)
+    assert lines[start - 1].strip() == "before = machine_load.snapshot()"
+    assert lines[end].strip() == "load = machine_load.between(before, machine_load.snapshot())"
+    assert "machine_load" not in "".join(lines[start:end])
+
+
+@pytest.mark.parametrize("test_id", P95_IDS)
+def test_p95_tests_attach_machine_load(test_id):
+    file, name = test_id.split("::")
+    body = (REPO / file).read_text(encoding="utf-8").split(f"def {name}(")[1].split("\ndef ")[0].rstrip().splitlines()
+    assert body[-3].strip() == 'record_property("machine_load", m["load"])'
+
+
+def test_plugin_records_machine_load_property(tmp_path):
+    (tmp_path / "test_p.py").write_text(
+        "def test_measured(record_property):\n    record_property('machine_load', {'load1_before': 1.5})\n    assert False\n"
+        "def test_plain(): pass\n", encoding="utf-8")
+    out = tmp_path / "out.json"
+    subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "tests.parity.gate_report",
+                    f"--gate-results={out}", "--rootdir", str(tmp_path), str(tmp_path / "test_p.py")],
+                   cwd=REPO, capture_output=True, text=True, timeout=120)
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert {k.split("::")[1]: v for k, v in data["machine_load"].items()} == {"test_measured": {"load1_before": 1.5}}
+
+
+def test_report_lists_load_of_each_part_including_retest(tmp_path, capsys):
+    parts = [_pytest_part(tmp_path, "pytest_full", {TASK_ID: "failed"}, code=1, p95={TASK_ID: 59.5},
+                          load={TASK_ID: {"load1_before": 9.5, "cpu_busy_pct": 80.0}}),
+             _pytest_part(tmp_path, "p95_retest_1", {TASK_ID: "failed"}, code=1, p95={TASK_ID: 24.0},
+                          load={TASK_ID: {"load1_before": 0.5}})]
+    report = gate_report.build_report(parts, SHA, dirty=False, gap_count=0, env_limited=CAPS)
+    assert report["environment"]["load_by_part"] == {
+        "pytest_full": {TASK_ID: {"load1_before": 9.5, "cpu_busy_pct": 80.0}}, "p95_retest_1": {TASK_ID: {"load1_before": 0.5}}}
+    gate_report._print_summary(report)
+    printed = capsys.readouterr().out.splitlines()
+    assert f"load:pytest_full cpu_busy_pct=80.0 load1_before=9.5 {TASK_ID}" in printed
+    assert f"load:p95_retest_1 load1_before=0.5 {TASK_ID}" in printed
+
+
+def test_report_keeps_only_known_numeric_load_fields(tmp_path):
+    """報告只有數字(15.10.4):不認得的欄位、字串與非有限數字一律丟棄。"""
+    load = {TASK_ID: {"load1_before": 1.5, "hostname": 7, "load5_before": "secret", "load1_after": float("nan"), "uptime_s": True},
+            "t.py::text": "secret", "t.py::empty": {"other": 1}}
+    report = gate_report.build_report([_pytest_part(tmp_path, "pytest_full", {"t.py::a": "passed"}, load=load)],
+                                      SHA, dirty=False, gap_count=0)
+    assert report["environment"]["load_by_part"] == {"pytest_full": {TASK_ID: {"load1_before": 1.5}}}
+
+
+@pytest.mark.parametrize("load", [None, {}, [], "x", {TASK_ID: {"load1_before": 999.0, "cpu_busy_pct": 100.0}}])
+@pytest.mark.parametrize("p95,result", [(24.0, "pass"), (59.5, "fail")])
+def test_load_never_changes_the_verdict(tmp_path, load, p95, result):
+    parts = [_pytest_part(tmp_path, "pytest_full", {TASK_ID: "failed"}, code=1, p95={TASK_ID: p95}, load=load)]
+    report = gate_report.build_report(parts, SHA, dirty=False, gap_count=0, env_limited=CAPS)
+    assert report["result"] == result and "load_by_part" in report["environment"]
+    assert gate_report.retest_ids(parts, CAPS) == ([TASK_ID] if result == "fail" else [])
+
+
+@needs_wsl
+def test_local_gate_reports_load_of_retest(gate_repo):
+    proc = _run_gate(gate_repo, FAKE_P95_IDS=TASK_ID, FAKE_P95_FULL="59.5", FAKE_P95_RETEST_1="24.0")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert _gate_report(gate_repo)["environment"]["load_by_part"] == {
+        "pytest_full": {TASK_ID: {"cpu_busy_pct": 59.5}}, "p95_retest_1": {TASK_ID: {"cpu_busy_pct": 24.0}}}
