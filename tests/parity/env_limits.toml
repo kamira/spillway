@@ -4,8 +4,12 @@
 # 屬於第一側(Python)的 pytest 段、狀態為 failed(不含 error)時,失敗改列在報告的 env_limited_failures,不使該段失敗,
 # 報告的 environment.measurements 照列 acceptance-results.json 中 `result_key` 的量測值。其他任何失敗照常判失敗。
 #
+# 只接受量到 P95 且不超過 `max_p95_ms` 的失敗;超過時由 scripts/local_gate.sh 在最後重測,最多 2 次都超過才判失敗
+# (CHG-20261229-01 決策 1–3;上限由擁有者決定。依據:24 次閘的中位數約 24 ms、排除疑似受負載影響的 5 筆 31–60 ms 後最高約 29 ms)。
+#
 # [[limit]] 欄位(全部必填,不得有其他欄位):id(完整 pytest node id,不可萬用字元)、platform(目前只有 "wsl")、
-# result_key(acceptance-results.json 的鍵)、reason、since(CHG)。新增項目要開 CHG 並經擁有者決定,不得用來藏缺陷。
+# result_key(acceptance-results.json 的鍵)、reason、since(CHG)、
+# max_p95_ms(毫秒,大於 0)。新增項目要開 CHG 並經擁有者決定,不得用來藏缺陷。
 
 [[limit]]
 id = "tests/acceptance/test_nfr1_dry_run_p95.py::test_nfr1_routing_decision_p95_under_20ms"
@@ -13,6 +17,7 @@ platform = "wsl"
 result_key = "nfr1_ac07_dry_run"
 reason = "WSL 上 HTTP dry-run 的 P95 約 23–28 ms(P50 約 21–22 ms),為 WSL 與 macOS 的固定差距;NFR-1 對 Python 版的驗收紀錄維持 ACC-20261031-01(macOS,12.763 ms)"
 since = "CHG-20261202-01"
+max_p95_ms = 35
 
 [[limit]]
 id = "tests/acceptance/test_nfr1_dry_run_p95.py::test_nfr1_task_route_with_cli_members_p95_under_20ms"
@@ -20,6 +25,7 @@ platform = "wsl"
 result_key = "nfr1_task_route_dry_run"
 reason = "同上一項的量測方式(task route 變體);WSL 上 P95 約 23–28 ms"
 since = "CHG-20261202-01"
+max_p95_ms = 35
 
 [[limit]]
 id = "tests/acceptance/test_ac07_dry_run_p95.py::test_ac07_dry_run_p95_under_20ms"
@@ -27,3 +33,4 @@ platform = "wsl"
 result_key = "nfr1_ac07_dry_run"
 reason = "AC-7 與 NFR-1 為同一量測;AC-7 對 Python 版的驗收紀錄維持 ACC-20261031-01(macOS)"
 since = "CHG-20261202-01"
+max_p95_ms = 35

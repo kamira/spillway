@@ -13,8 +13,11 @@
 # 第二實作(DIR-5 規則 5 (c)):未設 SPILLWAY_PARITY_CMD_B、或其執行檔不存在、不可執行,判失敗(結束碼 1),不得略過。
 # 第一側(Python)各段看不到 SPILLWAY_PARITY_CMD_B 與 SPILLWAY_CMD;需要第二實作的段落(skeleton、cross-open、Rust 側)明確帶入。
 #
-# 環境限制(CHG-20261202-01):在 WSL 上,tests/parity/env_limits.toml 列出的 3 個 P95 測試照常執行;其 failed 由 gate_report
-# 列為 env_limited,不使 Python 段失敗,報告照列 P95。效能測試會受同機負載影響(重負載下 P95 曾到 50–60 ms):
+# 環境限制(CHG-20261202-01):在 WSL 上,tests/parity/env_limits.toml 列出的 3 個 P95 測試照常執行;其 failed 在量到 P95 且
+# 不超過 max_p95_ms 時由 gate_report 列為 env_limited,不使 Python 段失敗;沒有量到 P95 的失敗照常判失敗。
+# P95 超過 max_p95_ms 時,全部段落跑完後只重跑超過的測試,最多 2 次(p95_retest_1、p95_retest_2):
+# 任一次回到上限內就只列警告,都超過才判失敗(CHG-20261229-01)。
+# 效能測試會受同機負載影響(重負載下 P95 曾到 50–60 ms):
 # 跑閘時不要同時跑其他重負載(建置、其他專案的容器或測試)。
 
 set -u
@@ -134,6 +137,15 @@ SPILLWAY_CMD=$B SPILLWAY_IMPL=rust SPILLWAY_BLACKBOX_GUARD=1 SPILLWAY_PARITY_CMD
   tests/parity/test_rust_compare.py
 SPILLWAY_CMD=$B SPILLWAY_IMPL=rust run_behave behave_rust tests/features
 SPILLWAY_CMD=$B SPILLWAY_IMPL=rust run_behave behave_skeleton_rust tests/parity/skeleton
+
+# ---- P95 超過上限時重測(CHG-20261229-01 決策 2):放在最後,讓短暫的機器負載有時間結束。
+# 列不出清單時不重測;超過上限的項目沒有被解除,仍由最後的彙整判失敗。
+for n in 1 2; do
+  RETEST=$("$PY" -m tests.parity.gate_report --list-retests --parts "$PARTS") || break
+  [ -n "$RETEST" ] || break
+  mapfile -t RETEST_IDS <<<"$RETEST"
+  run_pytest "p95_retest_$n" "${RETEST_IDS[@]}"
+done
 
 # 全程超過 10 分鐘:期間 HEAD 或工作目錄有變動時,報告不能代表 $SHA
 if [ "$(git rev-parse HEAD)" != "$SHA" ] || [ "$(git status --porcelain)" != "$START_STATUS" ]; then

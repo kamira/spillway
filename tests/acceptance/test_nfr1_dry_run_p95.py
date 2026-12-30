@@ -35,15 +35,16 @@ TASK_ROUTE = "nfr-task"
 TASK_META = {"mode": "task"}
 
 
-def test_nfr1_routing_decision_p95_under_20ms(serve_factory, fake_api, test_key_env):
+def test_nfr1_routing_decision_p95_under_20ms(serve_factory, fake_api, test_key_env, record_property):
     m = dry_run_measurement(serve_factory, fake_api)
     assert m["http"]["n"] == DRY_RUN_COUNT
     assert m["candidates"] + m["excluded"] == 100
     assert m["excluded_reasons"] == BASELINE_EXCLUDED and m["local_health"] == ["healthy"], m
+    record_property("p95_ms", m["http"]["p95_ms"])
     assert m["http"]["p95_ms"] < DRY_RUN_P95_LIMIT_MS, m
 
 
-def test_nfr1_task_route_with_cli_members_p95_under_20ms(serve_factory, fake_api, test_key_env):
+def test_nfr1_task_route_with_cli_members_p95_under_20ms(serve_factory, fake_api, test_key_env, record_property):
     h = open_serve(serve_factory)
     ds = prepare(h, fake_api.base_url)
     claude_id, codex_id = ds.cli_ids
@@ -86,4 +87,5 @@ def test_nfr1_task_route_with_cli_members_p95_under_20ms(serve_factory, fake_api
     record_result("nfr1_task_route_dry_run", m)
     assert m["candidates"] + m["excluded"] == 100
     assert m["http"]["n"] == DRY_RUN_COUNT
+    record_property("p95_ms", m["http"]["p95_ms"])
     assert m["http"]["p95_ms"] < DRY_RUN_P95_LIMIT_MS, m
