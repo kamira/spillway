@@ -26,6 +26,9 @@ CHG-20261229-01(P95 上限):環境限制只接受「量到 P95 且不超過 `max
 在全部段落之後重測(`RETEST_PARTS`,最多 2 次):任一次重測回到上限內就解除並列為警告,否則該段失敗。
 報告的 `environment.p95_by_part` 是各段的 P95,以它為準;`measurements` 只有最後一次量測(有重測時是重測的數字;
 這次沒有量到時,可能是前一次執行留下的數字)。
+
+CHG-20261230-01(機器負載):P95 測試另以 `record_property("machine_load", …)` 附上計時期間的負載,逐段列在
+`environment.load_by_part`。只收 `tests/acceptance/machine_load.py` 的 `FIELDS` 中有限的數字;只供查原因,判定不讀它。
 """
 from __future__ import annotations
 
@@ -41,6 +44,8 @@ from typing import Any, NamedTuple
 
 import pytest
 
+from tests.acceptance.machine_load import FIELDS as LOAD_FIELDS
+
 FORMAT = "spillway-local-gate/1"
 PYTHON_PARTS = ("pytest_full", "pytest_guard", "behave_features", "compare", "pytest_parity", "behave_parity",
                 "behave_skeleton", "pytest_cross")
@@ -48,12 +53,14 @@ RUST_PARTS = ("rust_smoke", "pytest_rust", "behave_rust", "behave_skeleton_rust"
 REQUIRED_PARTS = PYTHON_PARTS + RUST_PARTS
 RETEST_PARTS = ("p95_retest_1", "p95_retest_2")   # 只在 P95 超過上限時出現(CHG-20261229-01)
 P95_PROPERTY = "p95_ms"
+LOAD_PROPERTY = "machine_load"
 ID_PAIRS = (("pytest_guard", "pytest_rust"), ("behave_features", "behave_rust"), ("behave_skeleton", "behave_skeleton_rust"))
 SHARED_PYTEST_ROOTS = ("tests/blackbox/", "tests/acceptance/", "tests/ui/")
 RUST_EXCLUDED = ("tests/blackbox/test_harness.py",)
 _NOT_FAILED = ("passed", "skipped", "xfailed", "xpassed")
 _RESULTS_KEY = pytest.StashKey[dict[str, str]]()
 _P95_KEY = pytest.StashKey[dict[str, float]]()
+_LOAD_KEY = pytest.StashKey[dict[str, dict[str, float]]]()
 _REPO = Path(__file__).resolve().parents[2]
 ENV_LIMITS_FILE = _REPO / "tests" / "parity" / "env_limits.toml"
 ACCEPTANCE_RESULTS = _REPO / "artifacts" / "m2" / "acceptance-results.json"
@@ -73,9 +80,13 @@ class EnvLimit(NamedTuple):
 
 def _number(value: Any) -> float | None:
     """有限的數字才算量測值(bool、NaN、無限大、字串都不算)。"""
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return float(value)
+    try:
+        number = float(value)
+    except OverflowError:   # 超出 float 範圍的整數
+        return None
+    return number if math.isfinite(number) else None
 
 
 def load_env_limits(path: Path) -> list[EnvLimit]:
@@ -140,6 +151,7 @@ def pytest_configure(config: pytest.Config) -> None:
     if config.getoption("--gate-results"):
         config.stash[_RESULTS_KEY] = {}
         config.stash[_P95_KEY] = {}
+        config.stash[_LOAD_KEY] = {}
         config.pluginmanager.register(_Recorder(config), "spillway-gate-recorder")
 
 
@@ -160,6 +172,7 @@ class _Recorder:
         self.path = Path(config.getoption("--gate-results")).resolve()
         self.outcomes = config.stash[_RESULTS_KEY]
         self.p95 = config.stash[_P95_KEY]
+        self.load = config.stash[_LOAD_KEY]
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
         outcome = _outcome(report)
@@ -167,6 +180,7 @@ class _Recorder:
             self.outcomes[report.nodeid] = outcome
         if report.when == "call":
             self.p95.update({report.nodeid: v for k, v in report.user_properties if k == P95_PROPERTY})
+            self.load.update({report.nodeid: v for k, v in report.user_properties if k == LOAD_PROPERTY})
 
     def pytest_collectreport(self, report: pytest.CollectReport) -> None:
         if report.failed:
@@ -176,7 +190,8 @@ class _Recorder:
 
     def pytest_sessionfinish(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps({"outcomes": self.outcomes, "p95_ms": self.p95}, ensure_ascii=False), encoding="utf-8")
+        data = {"outcomes": self.outcomes, "p95_ms": self.p95, "machine_load": self.load}
+        self.path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
 
 # ---------------------------------------------------------------- 報告
@@ -214,6 +229,19 @@ def _load_p95(part: Part) -> dict[str, float]:
         return {str(k): n for k, v in values.items() if (n := _number(v)) is not None}
     except (OSError, ValueError, AttributeError):
         return {}
+
+
+def _load_machine_load(part: Part) -> dict[str, dict[str, float]]:
+    """該段 pytest 結果檔中附上的機器負載;只留 `LOAD_FIELDS` 中有限的數字,其他一律丟棄。"""
+    if part.kind != "pytest" or part.results is None:
+        return {}
+    try:
+        rows = json.loads(part.results.read_text(encoding="utf-8")).get("machine_load", {}).items()
+    except (OSError, ValueError, AttributeError):
+        return {}
+    found = {str(test_id): {k: n for k in LOAD_FIELDS if (n := _number(values.get(k))) is not None}
+             for test_id, values in rows if isinstance(values, dict)}
+    return {test_id: values for test_id, values in found.items() if values}
 
 
 def _over_limit(parts: Iterable[Part], limits: Mapping[str, float]) -> list[dict[str, Any]]:
@@ -316,6 +344,7 @@ def build_report(parts: Iterable[Part], sha: str, *, dirty: bool, gap_count: int
     limits = dict(env_limited or {})
     entries = []
     p95_by_part: dict[str, dict[str, float]] = {}
+    load_by_part: dict[str, dict[str, dict[str, float]]] = {}
     first: dict[str, set[str]] = {"pytest": set(), "behave": set()}
     by_part: dict[str, dict[str, str]] = {}
     parts = list(parts)
@@ -324,6 +353,8 @@ def build_report(parts: Iterable[Part], sha: str, *, dirty: bool, gap_count: int
     for part in parts:
         if p95 := _load_p95(part):
             p95_by_part[part.name] = p95
+        if load := _load_machine_load(part):
+            load_by_part[part.name] = load
         outcomes = _load_outcomes(part)
         is_rust = part.name in RUST_PARTS
         if is_rust and part.kind == "behave" and outcomes is not None:
@@ -363,7 +394,8 @@ def build_report(parts: Iterable[Part], sha: str, *, dirty: bool, gap_count: int
         "missing_parts": missing,
         "environment": {**(environment if environment is not None else
                            {"platform": None, "env_limits_applied": sorted(limits), "measurements": {}}),
-                        "max_p95_ms": limits, "p95_by_part": p95_by_part, "p95_over_limit": over_limit},
+                        "max_p95_ms": limits, "p95_by_part": p95_by_part, "p95_over_limit": over_limit,
+                        "load_by_part": load_by_part},
         "gap_count": gap_count,
         "parts": entries,
         "test_ids": {"first": {k: sorted(v) for k, v in first.items()},
@@ -406,6 +438,9 @@ def _print_summary(report: dict[str, Any]) -> None:
     for name, values in env.get("p95_by_part", {}).items():
         for test_id, value in sorted(values.items()):
             print(f"p95:{name} p95_ms={value} {test_id}")
+    for name, tests in env.get("load_by_part", {}).items():
+        for test_id, values in sorted(tests.items()):
+            print(f"load:{name} " + " ".join(f"{k}={v}" for k, v in sorted(values.items())) + f" {test_id}")
     for x in env.get("p95_over_limit", []):
         print(f'warning:p95_over_limit part={x["part"]} p95_ms={x["p95_ms"]} max_p95_ms={x["max_p95_ms"]} '
               f'cleared_by_retest={str(x["cleared_by_retest"]).lower()} {x["id"]}')

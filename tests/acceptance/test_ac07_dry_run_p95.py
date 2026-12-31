@@ -12,5 +12,6 @@ def test_ac07_dry_run_p95_under_20ms(serve_factory, fake_api, test_key_env, reco
     m = dry_run_measurement(serve_factory, fake_api)
     assert m["http"]["n"] == DRY_RUN_COUNT
     assert m["ledger_rows"] >= 10_000
+    record_property("machine_load", m["load"])
     record_property("p95_ms", m["http"]["p95_ms"])
     assert m["http"]["p95_ms"] < DRY_RUN_P95_LIMIT_MS, m
